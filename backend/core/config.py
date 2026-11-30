@@ -56,6 +56,10 @@ class Settings(BaseSettings):
     # instead of silently truncating the search index.
     BM25_MAX_CHUNKS: int = 0
 
+    # BM25 语料缓存 TTL（秒）：过期才在请求内重建索引（十秒级）。
+    # 单用户工具语料每天最多变几次，30 分钟足够；太短会导致高频请求反复重建。
+    KNOWLEDGE_BM25_TTL: int = 1800
+
     # --- Market ---
     AKSHARE_ENABLED: bool = True
     YFINANCE_ENABLED: bool = True

@@ -111,6 +111,7 @@ _QUERY_EXPANSION: dict[str, list[str]] = {
     "收益": ["收益率"],
 }
 
+
 def _expand_tokens(tokens: list[str]) -> list[str]:
     """Append synonym terms so short-form query tokens match report terms.
 
@@ -178,9 +179,15 @@ def _make_snippet(content: str, query_tokens: list[str]) -> tuple[str, list[str]
 
 # Module-level BM25 cache (shared across requests, rebuilt on TTL expiry).
 # This avoids loading all chunks from DB on every search request.
+# TTL 走配置（默认 1800s）：重建是十秒级同步操作，太短会高频重复。
 _bm25_cache: dict[str, BM25Okapi] = {}
 _bm25_cache_time: dict[str, float] = {}
-BM25_CACHE_TTL = 300  # seconds before rebuild
+
+
+def _bm25_ttl() -> int:
+    from core.config import settings
+
+    return settings.KNOWLEDGE_BM25_TTL
 
 
 class KnowledgeService:
@@ -374,7 +381,7 @@ class KnowledgeService:
             else float("inf")
         )
 
-        if collection in _bm25_cache and cache_age < BM25_CACHE_TTL:
+        if collection in _bm25_cache and cache_age < _bm25_ttl():
             return _bm25_cache[collection]
 
         logger.info(
@@ -416,9 +423,7 @@ class KnowledgeService:
             rows = await self.session.execute(
                 select(Document.id, Document.company_id).where(Document.id.in_(doc_ids))
             )
-            company_by_doc = {
-                str(did): (str(cid) if cid else None) for did, cid in rows.all()
-            }
+            company_by_doc = {str(did): (str(cid) if cid else None) for did, cid in rows.all()}
 
         bm25 = BM25Okapi(tokenized_corpus)
         bm25.ids = [c.embedding_id for c in chunks]
