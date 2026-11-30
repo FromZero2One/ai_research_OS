@@ -2,6 +2,12 @@ services:
   postgres:
     image: pgvector/pgvector:pg16
     container_name: airesearch-postgres
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       POSTGRES_DB: airesearch
       POSTGRES_USER: airesearch
@@ -18,8 +24,15 @@ services:
       retries: 5
 
   qdrant:
-    image: qdrant/qdrant:latest
+    # 固定版本（曾用 latest）：升级可能改存储格式导致数据卷不兼容
+    image: qdrant/qdrant:1.18.3
     container_name: airesearch-qdrant
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "6333:6333"
       - "6334:6334"
@@ -35,6 +48,12 @@ services:
   redis:
     image: redis:7-alpine
     container_name: airesearch-redis
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "6380:6379"
     volumes:
