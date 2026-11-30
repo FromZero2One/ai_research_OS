@@ -100,8 +100,10 @@ def parse_zcfz_row(row: dict, fiscal_year: int, fiscal_period: str) -> list[Fina
         if value is not None:
             entries.append(
                 FinancialMetricEntry(
-                    fiscal_year=fiscal_year, fiscal_period=fiscal_period,
-                    metric_name=metric, metric_value=value,
+                    fiscal_year=fiscal_year,
+                    fiscal_period=fiscal_period,
+                    metric_name=metric,
+                    metric_value=value,
                     announcement_date=notice,
                 )
             )
@@ -126,14 +128,18 @@ def parse_xjll_row(row: dict, fiscal_year: int, fiscal_period: str) -> list[Fina
         return []
     return [
         FinancialMetricEntry(
-            fiscal_year=fiscal_year, fiscal_period=fiscal_period,
-            metric_name="operating_cash_flow", metric_value=v,
+            fiscal_year=fiscal_year,
+            fiscal_period=fiscal_period,
+            metric_name="operating_cash_flow",
+            metric_value=v,
             announcement_date=notice,
         )
     ]
 
 
-def parse_yjbb_rows(rows: list[dict], fiscal_year: int, fiscal_period: str) -> list[FinancialMetricEntry]:
+def parse_yjbb_rows(
+    rows: list[dict], fiscal_year: int, fiscal_period: str
+) -> list[FinancialMetricEntry]:
     """业绩报表行列表 → 指标 entries（缺值跳过；net_margin 可推算时附带）。"""
     entries: list[FinancialMetricEntry] = []
     for row in rows:
@@ -152,8 +158,10 @@ def _parse_one_yjbb(
         if v is not None:
             entries.append(
                 FinancialMetricEntry(
-                    fiscal_year=fiscal_year, fiscal_period=fiscal_period,
-                    metric_name=metric, metric_value=v,
+                    fiscal_year=fiscal_year,
+                    fiscal_period=fiscal_period,
+                    metric_name=metric,
+                    metric_value=v,
                     announcement_date=notice,
                 )
             )
@@ -161,7 +169,8 @@ def _parse_one_yjbb(
     if values.get("net_income") is not None and values.get("revenue"):
         entries.append(
             FinancialMetricEntry(
-                fiscal_year=fiscal_year, fiscal_period=fiscal_period,
+                fiscal_year=fiscal_year,
+                fiscal_period=fiscal_period,
                 metric_name="net_margin",
                 metric_value=values["net_income"] / values["revenue"] * 100,
                 announcement_date=notice,
@@ -202,7 +211,9 @@ MAIN_FINANCE_ROW_MAP: dict[str, str] = {
 }
 
 
-def parse_main_finance_row(row: dict, fiscal_year: int, fiscal_period: str) -> list[FinancialMetricEntry]:
+def parse_main_finance_row(
+    row: dict, fiscal_year: int, fiscal_period: str
+) -> list[FinancialMetricEntry]:
     """F10 主要指标行 → eps / 流动比率 / 速动比率 / 周转率 / 成长率。"""
     entries: list[FinancialMetricEntry] = []
     notice = _notice_date(row)
@@ -366,7 +377,7 @@ async def ingest_marketwide_yjbb(db, date: str) -> int:
 
     raw = await fetch_yjbb_raw(date)
     year, period = _fiscal(f"{date[:4]}-{date[4:6]}-{date[6:8]} 00:00:00")
-    ok = 0
+    collected: dict[str, list] = {}
     for row in raw:
         ticker = str(row.get("股票代码") or "").strip()
         if len(ticker) != 6 or not ticker.isdigit():
@@ -374,12 +385,12 @@ async def ingest_marketwide_yjbb(db, date: str) -> int:
         try:
             entries = parse_yjbb_rows([row], fiscal_year=year, fiscal_period=period)
             if entries:
-                await upsert_metrics(db, ticker, entries)
-                ok += 1
+                collected.setdefault(ticker, []).extend(entries)
         except Exception as e:  # noqa: BLE001 — 单行失败不阻塞全市场
             logger.warning("yjbb 行入库失败 %s: %s", ticker, e)
-    logger.info("全市场业绩报表入库: %d/%d 家", ok, len(raw))
-    return ok
+    ok = await upsert_metrics_batch(db, collected)
+    logger.info("全市场业绩报表入库: %d/%d 家（%d 行）", len(collected), len(raw), ok)
+    return len(collected)
 
 
 def _latest_report_date(today: _date | None = None) -> str:
@@ -401,20 +412,24 @@ async def ingest_marketwide_zcfz(db, date: str) -> int:
     from core.logging import logger
 
     raw = await fetch_zcfz_raw(date)
-    ok = 0
+    collected: dict[str, list] = {}
     for row in raw:
         ticker = str(row.get("股票代码") or "").strip()
         if len(ticker) != 6 or not ticker.isdigit():
             continue
         try:
-            entries = parse_zcfz_row(row, fiscal_year=int(date[:4]), fiscal_period=_fiscal(f"{date[:4]}-{date[4:6]}-{date[6:8]} 00:00:00")[1])
+            entries = parse_zcfz_row(
+                row,
+                fiscal_year=int(date[:4]),
+                fiscal_period=_fiscal(f"{date[:4]}-{date[4:6]}-{date[6:8]} 00:00:00")[1],
+            )
             if entries:
-                await upsert_metrics(db, ticker, entries)
-                ok += 1
+                collected.setdefault(ticker, []).extend(entries)
         except Exception as e:  # noqa: BLE001 — 单行失败不阻塞全市场
             logger.warning("zcfz 行入库失败 %s: %s", ticker, e)
-    logger.info("全市场资产负债表入库: %d/%d 家", ok, len(raw))
-    return ok
+    ok = await upsert_metrics_batch(db, collected)
+    logger.info("全市场资产负债表入库: %d/%d 家（%d 行）", len(collected), len(raw), ok)
+    return len(collected)
 
 
 async def ingest_marketwide_xjll(db, date: str) -> int:
@@ -422,20 +437,24 @@ async def ingest_marketwide_xjll(db, date: str) -> int:
     from core.logging import logger
 
     raw = await fetch_xjll_raw(date)
-    ok = 0
+    collected: dict[str, list] = {}
     for row in raw:
         ticker = str(row.get("股票代码") or "").strip()
         if len(ticker) != 6 or not ticker.isdigit():
             continue
         try:
-            entries = parse_xjll_row(row, fiscal_year=int(date[:4]), fiscal_period=_fiscal(f"{date[:4]}-{date[4:6]}-{date[6:8]} 00:00:00")[1])
+            entries = parse_xjll_row(
+                row,
+                fiscal_year=int(date[:4]),
+                fiscal_period=_fiscal(f"{date[:4]}-{date[4:6]}-{date[6:8]} 00:00:00")[1],
+            )
             if entries:
-                await upsert_metrics(db, ticker, entries)
-                ok += 1
+                collected.setdefault(ticker, []).extend(entries)
         except Exception as e:  # noqa: BLE001 — 单行失败不阻塞全市场
             logger.warning("xjll 行入库失败 %s: %s", ticker, e)
-    logger.info("全市场现金流量表入库: %d/%d 家", ok, len(raw))
-    return ok
+    ok = await upsert_metrics_batch(db, collected)
+    logger.info("全市场现金流量表入库: %d/%d 家（%d 行）", len(collected), len(raw), ok)
+    return len(collected)
 
 
 # 当前选股池只覆盖 A 股（沪/深/北交所）；F10 全市场接口还含新三板，入库前过滤。
@@ -452,7 +471,7 @@ async def ingest_marketwide_main_finance(db, date: str | None = None) -> int:
 
     date = date or _latest_report_date()
     raw = await fetch_main_finance_raw(date)
-    ok = 0
+    collected: dict[str, list] = {}
     for row in raw:
         ticker = str(row.get("SECURITY_CODE") or "").strip()
         if len(ticker) != 6 or not ticker.isdigit() or not ticker.startswith(_A_SHARE_PREFIXES):
@@ -463,12 +482,12 @@ async def ingest_marketwide_main_finance(db, date: str | None = None) -> int:
             )
             entries = parse_main_finance_row(row, year, period)
             if entries:
-                await upsert_metrics(db, ticker, entries)
-                ok += 1
+                collected.setdefault(ticker, []).extend(entries)
         except Exception as e:  # noqa: BLE001 — 单行失败不阻塞全市场
             logger.warning("F10 主要指标行入库失败 %s: %s", ticker, e)
-    logger.info("全市场 F10 主要指标入库: %d/%d 家", ok, len(raw))
-    return ok
+    ok = await upsert_metrics_batch(db, collected)
+    logger.info("全市场 F10 主要指标入库: %d/%d 家（%d 行）", len(collected), len(raw), ok)
+    return len(collected)
 
 
 async def ingest_marketwide_bs_cf(db, date: str | None = None) -> int:
@@ -497,20 +516,41 @@ async def ingest_marketwide_bs_cf(db, date: str | None = None) -> int:
 
 # 指标 → 单位（FinancialMetricUnit 值）
 _UNIT_MAP = {
-    "roe": "%", "gross_margin": "%", "net_margin": "%",
-    "revenue": "元", "net_income": "元", "eps": "元", "operating_cash_flow": "元",
-    "total_assets": "元", "total_liabilities": "元",
-    "debt_to_equity": "%", "current_ratio": "倍", "quick_ratio": "倍",
-    "asset_turnover": "次", "inventory_turnover": "次", "receivables_turnover": "次",
-    "revenue_growth": "%", "net_income_growth": "%",
-    "roic": "%", "interest_coverage": "倍", "cash_ratio": "倍",
-    "fcff": "元", "cfo_to_operating_profit": "倍",
-    "tax_rate": "%", "interest_debt_ratio": "%",
-    "peg": "倍", "fcf_yield": "%",
-    "net_interest_margin": "%", "non_performing_loan": "元",
-    "gross_loans": "元", "loan_provision_ratio": "%",
-    "first_adequacy_ratio": "%", "net_roi": "%",
-    "earned_premium": "元", "solvency_ar": "%", "npl_ratio": "%",
+    "roe": "%",
+    "gross_margin": "%",
+    "net_margin": "%",
+    "revenue": "元",
+    "net_income": "元",
+    "eps": "元",
+    "operating_cash_flow": "元",
+    "total_assets": "元",
+    "total_liabilities": "元",
+    "debt_to_equity": "%",
+    "current_ratio": "倍",
+    "quick_ratio": "倍",
+    "asset_turnover": "次",
+    "inventory_turnover": "次",
+    "receivables_turnover": "次",
+    "revenue_growth": "%",
+    "net_income_growth": "%",
+    "roic": "%",
+    "interest_coverage": "倍",
+    "cash_ratio": "倍",
+    "fcff": "元",
+    "cfo_to_operating_profit": "倍",
+    "tax_rate": "%",
+    "interest_debt_ratio": "%",
+    "peg": "倍",
+    "fcf_yield": "%",
+    "net_interest_margin": "%",
+    "non_performing_loan": "元",
+    "gross_loans": "元",
+    "loan_provision_ratio": "%",
+    "first_adequacy_ratio": "%",
+    "net_roi": "%",
+    "earned_premium": "元",
+    "solvency_ar": "%",
+    "npl_ratio": "%",
 }
 
 
@@ -590,7 +630,7 @@ async def upsert_metrics_batch(db, data: dict[str, list]) -> int:
 
     # 按 (ticker, year, period) 分组删除旧行
     groups: dict[tuple, set[str]] = defaultdict(set)
-    for (ticker, year, period, metric) in unique:
+    for ticker, year, period, metric in unique:
         groups[(ticker, year, period)].add(metric)
     for (ticker, year, period), metrics in groups.items():
         await db.execute(
