@@ -8,10 +8,12 @@ Data sources (2-layer fallback):
 
 from __future__ import annotations
 
+import time
 from datetime import date
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core import background as _background
 from core.event_service import EventLogger
 from core.logging import logger
 from market.akshare_executor import (
@@ -23,6 +25,23 @@ from market.akshare_executor import (
 from market.domain import PriceEntry
 from market.repositories import PriceRepository
 from market.service.shared import record_freshness
+
+# 无数据票负缓存：{ticker: 记录时间}。缓存 miss 且抓取无果的票 24h 内
+# 直接返回空，不再为同一张前端图表页反复起 akshare 子进程。
+_NEGATIVE_CACHE: dict[str, float] = {}
+_NEGATIVE_TTL = 24 * 3600
+
+
+def _is_negatively_cached(ticker: str) -> bool:
+    """命中返回 True；过期条目顺带清除。"""
+    ts = _NEGATIVE_CACHE.get(ticker.upper())
+    if ts is None:
+        return False
+    if time.time() - ts > _NEGATIVE_TTL:
+        del _NEGATIVE_CACHE[ticker.upper()]
+        return False
+    return True
+
 
 _AKSHARE_PRICE_CODE_HK = (
     "import json, os, sys\nimport akshare as ak\ntry:\n"
@@ -90,25 +109,33 @@ class PriceService:
         if result:
             return result
 
-        # Layer 2: akshare subprocess (A-stock + HK/all) —
-        # upsert_prices 内部已记录 freshness，这里读回缓存不再重复记录
+        # Layer 2: 缓存 miss 不再请求内同步抓取——akshare 子进程要
+        # 3-10 秒，串在 HTTP 请求里会把前端图表页卡死。改为起后台协程
+        # 补采（upsert_prices 自记 freshness），本次请求直接返回空。
+        if _is_negatively_cached(ticker_upper):
+            return []
+
+        _background.spawn_bg(self._background_refill(ticker))
+        return []
+
+    async def _background_refill(self, ticker: str) -> None:
+        """后台补采：成功后清负缓存，无数据/失败记 24h 负缓存。"""
         try:
             fetched, _warns = await self.fetch_akshare(ticker)
             if fetched:
                 await self.upsert_prices(ticker, fetched)
-                result = await self._get_prices_from_pg(ticker_upper, start_date, end_date, limit)
-                if result:
-                    return result
+                _NEGATIVE_CACHE.pop(ticker.upper(), None)
+            else:
+                _NEGATIVE_CACHE[ticker.upper()] = time.time()
         except Exception as e:
-            logger.warning("Failed to fetch prices from akshare for %s: %s", ticker, e)
+            logger.warning("Background price refill failed for %s: %s", ticker, e)
             # 采集失败也要落 freshness error：质量看板才能显出陈旧，
             # 而不是只在日志里留一句 warning（失败静默问题）。
             try:
                 await record_freshness(self.session, ticker, "prices", status="error")
-            except Exception:  # noqa: BLE001 — 记状态失败不改变原返回
+            except Exception:  # noqa: BLE001 — 记状态失败不影响后台任务
                 logger.warning("Failed to record freshness error for %s", ticker)
-
-        return []
+            _NEGATIVE_CACHE[ticker.upper()] = time.time()
 
     async def _get_prices_from_pg(
         self,

@@ -6,6 +6,8 @@ akshare venv，因此采集路径断言空结果不报错即可）。
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -70,8 +72,8 @@ class TestFreshnessOnError:
         monkeypatch.setattr(ps.PriceService, "_get_prices_from_pg", _no_cache)
 
         svc = ps.PriceService(SimpleNamespace())  # session 不会被真正用到
-        out = await svc.get_prices("600519")
-        assert out == []
+        # 失败路径已移入后台补采协程（GET /prices 不再同步抓取）——直接调它
+        await svc._background_refill("600519")
         assert len(recorded) == 1
         assert recorded[0]["status"] == "error"
         assert recorded[0]["ticker"] == "600519"
@@ -128,3 +130,84 @@ class TestFreshnessOnError:
         out = ae.run_akshare("print(1)")
         assert out is None
         assert any("uv not found" in w for w in warned)
+
+
+class TestNegativeCache:
+    """GET /prices 缓存 miss → 后台补采不阻塞请求；无数据票 24h 负缓存
+    防止前端一张图表页对几十只票各起一个 akshare 子进程。"""
+
+    @pytest.fixture(autouse=True)
+    def _clean_negative_cache(self):
+        from market.service import price_service as ps
+
+        ps._NEGATIVE_CACHE.clear()
+        yield
+        ps._NEGATIVE_CACHE.clear()
+
+    @pytest.mark.asyncio
+    async def test_cache_miss_spawns_background_not_inline(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from market.service import price_service as ps
+
+        spawned: list = []
+
+        class _FakeBg:
+            @staticmethod
+            def spawn_bg(coro):
+                spawned.append(coro)
+                coro.close()  # 不真正执行，防测试外泄 IO
+
+        monkeypatch.setattr(ps, "_background", _FakeBg)
+        monkeypatch.setattr(ps.PriceService, "_get_prices_from_pg", AsyncMock(return_value=[]))
+
+        svc = ps.PriceService(SimpleNamespace())
+        fetch_spy = AsyncMock(return_value=([], []))
+        monkeypatch.setattr(svc, "fetch_akshare", fetch_spy)
+
+        out = await svc.get_prices("600519")
+        assert out == []
+        fetch_spy.assert_not_awaited()  # 请求内不再同步抓取
+        assert len(spawned) == 1  # 而是起了后台协程
+
+    @pytest.mark.asyncio
+    async def test_negative_cache_blocks_subsequent_fetch(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from market.service import price_service as ps
+
+        # 预置负缓存
+        ps._NEGATIVE_CACHE["600520"] = __import__("time").time()
+
+        spawned: list = []
+
+        class _FakeBg:
+            @staticmethod
+            def spawn_bg(coro):
+                spawned.append(coro)
+                coro.close()
+
+        monkeypatch.setattr(ps, "_background", _FakeBg)
+        monkeypatch.setattr(ps.PriceService, "_get_prices_from_pg", AsyncMock(return_value=[]))
+
+        svc = ps.PriceService(SimpleNamespace())
+        fetch_spy = AsyncMock(return_value=([], []))
+        monkeypatch.setattr(svc, "fetch_akshare", fetch_spy)
+
+        out = await svc.get_prices("600520")
+        assert out == []
+        assert spawned == []  # 负缓存期内连后台协程都不起
+        fetch_spy.assert_not_awaited()
+
+    def test_negative_cache_expiry(self):
+        """过期条目自动清除，不永久累积。"""
+        import time
+
+        from market.service import price_service as ps
+
+        ps._NEGATIVE_CACHE.clear()
+        ps._NEGATIVE_CACHE["OLD"] = time.time() - 25 * 3600
+        assert ps._is_negatively_cached("OLD") is False
+        assert "OLD" not in ps._NEGATIVE_CACHE  # 过期即清理
+        ps._NEGATIVE_CACHE["NEW"] = time.time()
+        assert ps._is_negatively_cached("NEW") is True
