@@ -5,11 +5,10 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from market.models import FinancialMetric, StockPrice
+from market.models import StockPrice
 from screener.backtest_data import (
     ensure_financial_periods,
     fetch_daily_from_mysql,
@@ -33,7 +32,7 @@ class FakeCursor:
     def close(self) -> None:
         pass
 
-    def __enter__(self) -> "FakeCursor":
+    def __enter__(self) -> FakeCursor:
         return self
 
     def __exit__(self, *exc: Any) -> None:
@@ -74,41 +73,85 @@ def _patch_pymysql(monkeypatch, rows: list[tuple]) -> FakeCursor:
 
 class TestFetchDailyFromMysql:
     async def test_fetch_one_sync_one(self, test_session: AsyncSession, monkeypatch):
-        """逐只拉取+立即落库：每只票一次查询，拉一只灌一只，返回落库票数。"""
-        from core.config import settings
+        """批量拉取：一批票一次查询、复用一个连接，拉完即灌，返回落库票数。"""
         from sqlalchemy import select
 
         import screener.backtest_data as bd
+        from core.config import settings
         from market.models import StockPrice
 
-        monkeypatch.setattr(settings, "BACKTEST_MYSQL_URL", "mysql+pymysql://u:p@fakehost:3306/akshare")
+        monkeypatch.setattr(
+            settings, "BACKTEST_MYSQL_URL", "mysql+pymysql://u:p@fakehost:3306/akshare"
+        )
         calls: list[list[str]] = []
 
         def _fake_sync(url, tickers, start, end):
             calls.append(list(tickers))
-            return [("600519", dt.date(2021, 1, 4), 1.0, 2.0, 3.0, 0.5, 10.0)] if tickers == ["600519"] else []
+            rows = []
+            for t in tickers:
+                if t == "600519":
+                    rows.append(("600519", dt.date(2021, 1, 4), 1.0, 2.0, 3.0, 0.5, 10.0))
+            return rows
 
         monkeypatch.setattr(bd, "_fetch_daily_sync", _fake_sync)
         n = await fetch_daily_from_mysql(
             test_session, ["600519", "300750", "000001"], dt.date(2021, 1, 1), dt.date(2021, 1, 31)
         )
-        assert calls == [["600519"], ["300750"], ["000001"]]
+        # 一批（<500 只）只调用一次，且传入的是整批票
+        assert calls == [["600519", "300750", "000001"]]
         assert n == 1
-        rows = (await test_session.execute(select(StockPrice).where(StockPrice.ticker == "600519"))).scalars().all()
+        rows = (
+            (await test_session.execute(select(StockPrice).where(StockPrice.ticker == "600519")))
+            .scalars()
+            .all()
+        )
         assert len(rows) == 1 and rows[0].close == 2.0
+
+    async def test_batching_over_500(self, test_session: AsyncSession, monkeypatch):
+        """超 500 只按 500 一批分批查询。"""
+        import screener.backtest_data as bd
+        from core.config import settings
+
+        monkeypatch.setattr(
+            settings, "BACKTEST_MYSQL_URL", "mysql+pymysql://u:p@fakehost:3306/akshare"
+        )
+        calls: list[list[str]] = []
+
+        def _fake_sync(url, tickers, start, end):
+            calls.append(list(tickers))
+            return []
+
+        monkeypatch.setattr(bd, "_fetch_daily_sync", _fake_sync)
+        tickers = [f"{600000 + i:06d}" for i in range(1201)]
+        n = await fetch_daily_from_mysql(
+            test_session, tickers, dt.date(2021, 1, 1), dt.date(2021, 1, 31)
+        )
+        assert len(calls) == 3  # 500 + 500 + 201
+        assert len(calls[0]) == 500 and len(calls[2]) == 201
+        assert n == 0
 
     async def test_resumes_skipping_synced_tickers(self, test_session: AsyncSession, monkeypatch):
         """断点续传：本地已有完整数据（≥200 根）的票不再拉取。"""
-        from core.config import settings
         import screener.backtest_data as bd
+        from core.config import settings
         from market.models import StockPrice
 
         start = dt.date(2021, 1, 1)
         end = dt.date(2021, 12, 31)
-        monkeypatch.setattr(settings, "BACKTEST_MYSQL_URL", "mysql+pymysql://u:p@fakehost:3306/akshare")
+        monkeypatch.setattr(
+            settings, "BACKTEST_MYSQL_URL", "mysql+pymysql://u:p@fakehost:3306/akshare"
+        )
         # 预置 600519 窗口内 210 个不同交易日（视为完整）
         test_session.add_all(
-            StockPrice(ticker="600519", date=start + dt.timedelta(days=i), open=1, close=1, high=1, low=1, volume=1)
+            StockPrice(
+                ticker="600519",
+                date=start + dt.timedelta(days=i),
+                open=1,
+                close=1,
+                high=1,
+                low=1,
+                volume=1,
+            )
             for i in range(210)
         )
         await test_session.flush()
@@ -125,10 +168,12 @@ class TestFetchDailyFromMysql:
 
     async def test_retry_on_transient_failure(self, test_session: AsyncSession, monkeypatch):
         """网络抖动重试：前两次抛错、第三次成功 → 最终拿到数据。"""
-        from core.config import settings
         import screener.backtest_data as bd
+        from core.config import settings
 
-        monkeypatch.setattr(settings, "BACKTEST_MYSQL_URL", "mysql+pymysql://u:p@fakehost:3306/akshare")
+        monkeypatch.setattr(
+            settings, "BACKTEST_MYSQL_URL", "mysql+pymysql://u:p@fakehost:3306/akshare"
+        )
         calls = {"n": 0}
 
         def _flaky(url, tickers, start, end):
@@ -139,16 +184,22 @@ class TestFetchDailyFromMysql:
 
         monkeypatch.setattr(bd, "_fetch_daily_sync", _flaky)
         monkeypatch.setattr(bd.asyncio, "sleep", _noop_sleep)
-        n = await fetch_daily_from_mysql(test_session, ["600519"], dt.date(2021, 1, 1), dt.date(2021, 1, 31))
+        n = await fetch_daily_from_mysql(
+            test_session, ["600519"], dt.date(2021, 1, 1), dt.date(2021, 1, 31)
+        )
         assert calls["n"] == 3
         assert n == 1
 
     async def test_empty_result(self, test_session: AsyncSession, monkeypatch):
         from core.config import settings
 
-        monkeypatch.setattr(settings, "BACKTEST_MYSQL_URL", "mysql+pymysql://u:p@fakehost:3306/akshare")
+        monkeypatch.setattr(
+            settings, "BACKTEST_MYSQL_URL", "mysql+pymysql://u:p@fakehost:3306/akshare"
+        )
         _patch_pymysql(monkeypatch, [])
-        n = await fetch_daily_from_mysql(test_session, ["600519"], dt.date(2021, 1, 1), dt.date(2021, 1, 31))
+        n = await fetch_daily_from_mysql(
+            test_session, ["600519"], dt.date(2021, 1, 1), dt.date(2021, 1, 31)
+        )
         assert n == 0
 
 
@@ -157,8 +208,22 @@ class TestSyncDailyToPg:
         """灌库幂等（先删后插）；close 值透传不自造。"""
         daily = {
             "600519": [
-                {"date": dt.date(2021, 1, 4), "open": 1800.0, "close": 1806.75, "high": 1810.0, "low": 1795.0, "volume": 406318.0},
-                {"date": dt.date(2021, 1, 5), "open": 1860.0, "close": 1869.2, "high": 1875.0, "low": 1855.0, "volume": 129647.0},
+                {
+                    "date": dt.date(2021, 1, 4),
+                    "open": 1800.0,
+                    "close": 1806.75,
+                    "high": 1810.0,
+                    "low": 1795.0,
+                    "volume": 406318.0,
+                },
+                {
+                    "date": dt.date(2021, 1, 5),
+                    "open": 1860.0,
+                    "close": 1869.2,
+                    "high": 1875.0,
+                    "low": 1855.0,
+                    "volume": 129647.0,
+                },
             ],
         }
         n1 = await sync_daily_to_pg(test_session, daily)
@@ -170,7 +235,11 @@ class TestSyncDailyToPg:
         await test_session.flush()
         assert n2 == 2
 
-        rows = (await test_session.execute(select(StockPrice).where(StockPrice.ticker == "600519"))).scalars().all()
+        rows = (
+            (await test_session.execute(select(StockPrice).where(StockPrice.ticker == "600519")))
+            .scalars()
+            .all()
+        )
         assert len(rows) == 2
         by_date = {r.date: r for r in rows}
         assert by_date[dt.date(2021, 1, 4)].close == 1806.75
@@ -178,7 +247,9 @@ class TestSyncDailyToPg:
 
 
 class TestEnsureFinancialPeriods:
-    async def test_calls_ingest_for_missing_periods_only(self, test_session: AsyncSession, monkeypatch):
+    async def test_calls_ingest_for_missing_periods_only(
+        self, test_session: AsyncSession, monkeypatch
+    ):
         """缺失报告期调 ingest；已有数据的期跳过。"""
         import screener.backtest_data as bd
 

@@ -93,10 +93,10 @@ def _parse_port(url: str) -> int:
 async def fetch_daily_from_mysql(
     db: AsyncSession, tickers: list[str], start: dt.date, end: dt.date
 ) -> int:
-    """外部 MySQL 前复权日线 → 逐只拉取并立即落库（拉一只灌一只）。
+    """外部 MySQL 前复权日线 → 批量拉取并落库（500 只/批）。
 
-    内存占用恒定（单票 ~1200 行）；本地表行数即真实进度，中断可续
-    （已落库的票跳过）。同票同日重复行去重；date 升序。
+    内存占用：单批 ~500 票 × ~1200 行 ≈ 60 万行，可接受；本地表行数即
+    真实进度，中断可续（已落库的票跳过）。同票同日重复行去重；date 升序。
     返回本次新落库的票数。BACKTEST_MYSQL_URL 为空 → raise RuntimeError。
     """
     from core.config import settings
@@ -127,22 +127,31 @@ async def fetch_daily_from_mysql(
     )
 
     synced = 0
-    for idx, ticker in enumerate(pending, 1):
+    # 批量拉取：500 只/批，每批一个外部 MySQL 连接、一条 IN 查询
+    # （逐只拉取在 5000 只票池上是 5000 次连接+查询，外部公共库扛不住）。
+    # 落库仍按票分组去重灌入，每批提交一次：本地库即进度，崩溃不丢已完成批次。
+    batch_size = 500
+    total_batches = (len(pending) + batch_size - 1) // batch_size
+    for batch_idx in range(total_batches):
+        batch = pending[batch_idx * batch_size : (batch_idx + 1) * batch_size]
         rows: list[tuple] = []
         for attempt in range(3):
             try:
                 rows = await asyncio.to_thread(
-                    _fetch_daily_sync, settings.BACKTEST_MYSQL_URL, [ticker], start, end
+                    _fetch_daily_sync, settings.BACKTEST_MYSQL_URL, batch, start, end
                 )
                 break
-            except Exception as e:  # noqa: BLE001 — 网络抖动重试（逐只拉取下单次失败不应毁掉整个 run）
+            except Exception as e:  # noqa: BLE001 — 网络抖动重试（单批失败不应毁掉整个 run）
                 if attempt == 2:
                     raise
-                logger.warning("回测日线拉取重试 %d/3 %s: %s", attempt + 1, ticker, str(e)[:120])
+                logger.warning(
+                    "回测日线拉取重试 %d/3 批 %d: %s", attempt + 1, batch_idx + 1, str(e)[:120]
+                )
                 await asyncio.sleep(2 * (attempt + 1))
         if rows:
-            bars: dict[dt.date, dict] = {}
+            by_ticker: dict[str, dict[dt.date, dict]] = {}
             for symbol, date, open_, close, high, low, volume in rows:
+                bars = by_ticker.setdefault(symbol, {})
                 bars[date] = {
                     "date": date,
                     "open": open_,
@@ -151,11 +160,17 @@ async def fetch_daily_from_mysql(
                     "low": low,
                     "volume": volume,
                 }
-            await sync_daily_to_pg(db, {ticker: [bars[d] for d in sorted(bars)]})
-            synced += 1
-            await db.commit()  # 每只票立即提交：本地库即进度，崩溃不丢已完成部分
-        if idx % 50 == 0 or idx == len(pending):
-            logger.info("回测日线逐只拉取 %d/%d（累计落库 %d 只）", idx, len(pending), synced)
+            daily = {t: [bars[d] for d in sorted(bars)] for t, bars in by_ticker.items() if bars}
+            await sync_daily_to_pg(db, daily)
+            synced += len(daily)
+        await db.commit()  # 每批立即提交：本地库即进度，崩溃不丢已完成部分
+        logger.info(
+            "回测日线批量拉取 批 %d/%d（%d 只，累计落库 %d 只）",
+            batch_idx + 1,
+            total_batches,
+            len(batch),
+            synced,
+        )
     return synced
 
 
