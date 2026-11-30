@@ -10,7 +10,13 @@ from screener.models import CriteriaPreset, ScreenerJudgement
 from screener.service import run_screener, trigger_run
 
 SPOT = [
-    {"ticker": "600519", "name": "贵州茅台", "price": 1500.0, "turnover": 0.3, "market_cap": 1.88e12},
+    {
+        "ticker": "600519",
+        "name": "贵州茅台",
+        "price": 1500.0,
+        "turnover": 0.3,
+        "market_cap": 1.88e12,
+    },
     {"ticker": "300750", "name": "宁德时代", "price": 200.0, "turnover": 1.0, "market_cap": 8.8e11},
 ]
 
@@ -18,6 +24,7 @@ SPOT = [
 @pytest.fixture
 def screener_env(monkeypatch):
     """mock 全市场快照（无 LLM 桩 — 运行链路已零 LLM）。"""
+
     async def _spot():
         return SPOT
 
@@ -32,12 +39,16 @@ def screener_env(monkeypatch):
 
 async def _builtin_ids(db: AsyncSession, tags: list[str]) -> list:
     rows = (
-        await db.execute(
-            select(CriteriaPreset).where(
-                CriteriaPreset.is_builtin.is_(True), CriteriaPreset.style_tag.in_(tags)
+        (
+            await db.execute(
+                select(CriteriaPreset).where(
+                    CriteriaPreset.is_builtin.is_(True), CriteriaPreset.style_tag.in_(tags)
+                )
             )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return [r.id for r in rows], {r.style_tag: r for r in rows}
 
 
@@ -60,8 +71,11 @@ async def test_presets_mode_end_to_end(test_session: AsyncSession, screener_env,
         ):
             test_session.add(
                 FinancialMetric(
-                    ticker=t, metric_name=metric, metric_value=value,
-                    fiscal_year=year, fiscal_period=period,
+                    ticker=t,
+                    metric_name=metric,
+                    metric_value=value,
+                    fiscal_year=year,
+                    fiscal_period=period,
                 )
             )
     await test_session.flush()
@@ -83,8 +97,14 @@ async def test_presets_mode_end_to_end(test_session: AsyncSession, screener_env,
     assert done.status == "completed"
 
     judgements = (
-        await test_session.execute(select(ScreenerJudgement).where(ScreenerJudgement.run_id == run.id))
-    ).scalars().all()
+        (
+            await test_session.execute(
+                select(ScreenerJudgement).where(ScreenerJudgement.run_id == run.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
     # 财务数据齐备 → 两只票同时命中 core/garp → 2 候选、2 条深判
     assert done.candidate_count == 2
     assert len(judgements) == 2
@@ -111,9 +131,7 @@ async def test_presets_mode_without_financial_data_fails_explicitly(
     assert "roe" in (done.error or "")
 
 
-async def test_quant_only_preset_skips_llm(
-    test_session: AsyncSession, screener_env, monkeypatch
-):
+async def test_quant_only_preset_skips_llm(test_session: AsyncSession, screener_env, monkeypatch):
     """预设没有定性条目时，确定性初筛就是结论（运行链路零 LLM，判定照常落库）。"""
     from market.models import FinancialMetric
     from screener.service import _latest_fiscal
@@ -130,8 +148,11 @@ async def test_quant_only_preset_skips_llm(
         ):
             test_session.add(
                 FinancialMetric(
-                    ticker=t, metric_name=metric, metric_value=value,
-                    fiscal_year=year, fiscal_period=period,
+                    ticker=t,
+                    metric_name=metric,
+                    metric_value=value,
+                    fiscal_year=year,
+                    fiscal_period=period,
                 )
             )
     await test_session.flush()
@@ -148,10 +169,14 @@ async def test_quant_only_preset_skips_llm(
     assert done.result_count == 2
 
     judgements = (
-        await test_session.execute(
-            select(ScreenerJudgement).where(ScreenerJudgement.run_id == run.id)
+        (
+            await test_session.execute(
+                select(ScreenerJudgement).where(ScreenerJudgement.run_id == run.id)
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     assert all(j.recommend is True for j in judgements)
     assert all(j.verdict == "recommend" for j in judgements)
     assert all(j.confidence is None for j in judgements)  # confidence 已退役
@@ -167,6 +192,10 @@ async def test_presets_union_with_financials(test_session: AsyncSession, screene
 
     monkeypatch.setattr("screener.ingest.ingest_marketwide_bs_cf", _noop_ingest)
     ids, by_tag = await _builtin_ids(test_session, ["cycle"])  # 周期反转只看市值+负债率
+    # 报告期动态取最新已披露期：硬编码年份/季度会随季度滚动腐烂
+    from screener.service import _latest_fiscal
+
+    _, fiscal_year, fiscal_period = _latest_fiscal()
     for t in ("600519", "300750"):
         for metric, value in (
             ("debt_to_equity", 30.0),
@@ -176,8 +205,11 @@ async def test_presets_union_with_financials(test_session: AsyncSession, screene
         ):
             test_session.add(
                 FinancialMetric(
-                    ticker=t, metric_name=metric, metric_value=value,
-                    fiscal_year=2026, fiscal_period="Q2",
+                    ticker=t,
+                    metric_name=metric,
+                    metric_value=value,
+                    fiscal_year=fiscal_year,
+                    fiscal_period=fiscal_period,
                 )
             )
     await test_session.flush()
@@ -191,8 +223,14 @@ async def test_presets_union_with_financials(test_session: AsyncSession, screene
     assert done.candidate_count == 2
 
     judgements = (
-        await test_session.execute(select(ScreenerJudgement).where(ScreenerJudgement.run_id == run.id))
-    ).scalars().all()
+        (
+            await test_session.execute(
+                select(ScreenerJudgement).where(ScreenerJudgement.run_id == run.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
     assert len(judgements) == 2
     for j in judgements:
         assert j.snapshot["presets"] == ["周期反转"]
@@ -206,5 +244,10 @@ async def test_trigger_unknown_preset_raises(test_session: AsyncSession):
     with pytest.raises(ValueError, match="预设"):
         await trigger_run(
             test_session,
-            params={"mode": "presets", "pool": "all", "preset_ids": [_uuid.uuid4()], "combine": "union"},
+            params={
+                "mode": "presets",
+                "pool": "all",
+                "preset_ids": [_uuid.uuid4()],
+                "combine": "union",
+            },
         )

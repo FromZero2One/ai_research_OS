@@ -11,13 +11,17 @@ from market.models import FinancialMetric
 
 
 async def _seed(db: AsyncSession, metric: str, value: float = 1.0) -> None:
+    # 报告期从 _latest_fiscal 动态取：硬编码年份/季度会随季度滚动腐烂
+    from screener.service import _latest_fiscal
+
+    _, year, period = _latest_fiscal()
     db.add(
         FinancialMetric(
             ticker="600519",
             metric_name=metric,
             metric_value=value,
-            fiscal_year=2026,
-            fiscal_period="Q2",
+            fiscal_year=year,
+            fiscal_period=period,
         )
     )
     await db.flush()
@@ -34,7 +38,9 @@ class TestEnsureMarketData:
         assert changed is False
         main.assert_not_awaited()
 
-    async def test_triggers_main_finance_when_missing(self, test_session: AsyncSession, monkeypatch):
+    async def test_triggers_main_finance_when_missing(
+        self, test_session: AsyncSession, monkeypatch
+    ):
         main = AsyncMock(return_value=0)
         monkeypatch.setattr("screener.ingest.ingest_marketwide_main_finance", main)
 
