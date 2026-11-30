@@ -21,7 +21,13 @@ _LOADERS: tuple[tuple[str, str], ...] = (
 async def _run(db: AsyncSession) -> dict:
     from screener import ingest
 
-    report_date = ingest._latest_report_date()
+    # _latest_report_date() 依赖交易日历，可能因数据源故障抛异常——
+    # 它不属于任何一类数据源，失败不应炸掉整个调度任务。
+    try:
+        report_date = ingest._latest_report_date()
+    except Exception as e:  # noqa: BLE001 — 与数据源故障同等隔离
+        logger.warning("报告期推算失败: %s", e)
+        return {"report_date": None, "families": {}, "error": f"latest_report_date: {e}"}
     families: dict[str, dict] = {}
 
     for name, attr in _LOADERS:
@@ -32,9 +38,7 @@ async def _run(db: AsyncSession) -> dict:
                 count = await loader(db, report_date)
             await db.commit()
             families[name] = {"status": "ok", "count": count}
-            logger.info(
-                "财务数据更新 %s 完成：%d 条（报告期 %s）", name, count, report_date
-            )
+            logger.info("财务数据更新 %s 完成：%d 条（报告期 %s）", name, count, report_date)
         except Exception as e:  # noqa: BLE001 — 数据源故障不应中断调度
             logger.warning("财务数据更新 %s 失败: %s", name, e)
             families[name] = {"status": "failed", "error": str(e)[:300]}

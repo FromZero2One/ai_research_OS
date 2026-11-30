@@ -99,8 +99,14 @@ class PriceService:
                 result = await self._get_prices_from_pg(ticker_upper, start_date, end_date, limit)
                 if result:
                     return result
-        except Exception:
-            logger.warning("Failed to fetch prices from akshare for %s", ticker)
+        except Exception as e:
+            logger.warning("Failed to fetch prices from akshare for %s: %s", ticker, e)
+            # 采集失败也要落 freshness error：质量看板才能显出陈旧，
+            # 而不是只在日志里留一句 warning（失败静默问题）。
+            try:
+                await record_freshness(self.session, ticker, "prices", status="error")
+            except Exception:  # noqa: BLE001 — 记状态失败不改变原返回
+                logger.warning("Failed to record freshness error for %s", ticker)
 
         return []
 

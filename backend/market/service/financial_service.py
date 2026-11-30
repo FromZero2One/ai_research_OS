@@ -101,9 +101,13 @@ class FinancialService:
             if fetched:
                 await self.upsert_financials(ticker, fetched)
                 return await self.repo.get_for_ticker(ticker_upper, metric, fiscal_year)
-        except Exception:
-            logger.warning("Failed to fetch financials from akshare for %s", ticker)
-            pass
+        except Exception as e:
+            logger.warning("Failed to fetch financials from akshare for %s: %s", ticker, e)
+            # 同价格：失败落 freshness error，看板可见
+            try:
+                await record_freshness(self.session, ticker, "financials", status="error")
+            except Exception:  # noqa: BLE001
+                logger.warning("Failed to record freshness error for %s", ticker)
 
         return []
 

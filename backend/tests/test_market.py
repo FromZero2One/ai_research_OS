@@ -4,6 +4,9 @@ MySQL 镜像层已移除：全部走 PG 缓存 + akshare subprocess（测试环�
 akshare venv，因此采集路径断言空结果不报错即可）。
 """
 
+from __future__ import annotations
+
+import pytest
 from fastapi.testclient import TestClient
 
 
@@ -39,3 +42,89 @@ class TestMarketData:
         data = resp.json()
         if data["count"] > 0:
             assert any(r["symbol"] == "AAPL" for r in data["results"])
+
+
+class TestFreshnessOnError:
+    """采集失败时 freshness 落 error 状态——数据质量看板能显出陈旧，
+    不再只在日志里留一句 warning（失败被静默的问题）。"""
+
+    @pytest.mark.asyncio
+    async def test_price_fetch_failure_records_freshness_error(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from market.service import price_service as ps
+
+        recorded: list[dict] = []
+
+        async def _fake_record(session, ticker, data_type, record_count=None, status="ok"):
+            recorded.append({"ticker": ticker, "data_type": data_type, "status": status})
+
+        async def _fail_fetch(ticker):
+            raise RuntimeError("akshare subprocess exploded")
+
+        async def _no_cache(*a, **k):
+            return []
+
+        monkeypatch.setattr(ps, "record_freshness", _fake_record)
+        monkeypatch.setattr(ps.PriceService, "fetch_akshare", _fail_fetch)
+        monkeypatch.setattr(ps.PriceService, "_get_prices_from_pg", _no_cache)
+
+        svc = ps.PriceService(SimpleNamespace())  # session 不会被真正用到
+        out = await svc.get_prices("600519")
+        assert out == []
+        assert len(recorded) == 1
+        assert recorded[0]["status"] == "error"
+        assert recorded[0]["ticker"] == "600519"
+        assert recorded[0]["data_type"] == "prices"
+
+    @pytest.mark.asyncio
+    async def test_financial_fetch_failure_records_freshness_error(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from market.service import financial_service as fs
+
+        recorded: list[dict] = []
+
+        async def _fake_record(session, ticker, data_type, record_count=None, status="ok"):
+            recorded.append({"ticker": ticker, "data_type": data_type, "status": status})
+
+        async def _fail_fetch(ticker):
+            raise RuntimeError("akshare down")
+
+        async def _no_cache(*a, **k):
+            return []
+
+        monkeypatch.setattr(fs, "record_freshness", _fake_record)
+        monkeypatch.setattr(fs.FinancialService, "_fetch_akshare_financials", _fail_fetch)
+
+        svc = fs.FinancialService(SimpleNamespace())
+        svc.repo = SimpleNamespace(get_for_ticker=_no_cache)
+        out = await svc.get_financials("600519")
+        assert out == []
+        assert len(recorded) == 1
+        assert recorded[0]["status"] == "error"
+        assert recorded[0]["data_type"] == "financials"
+
+    def test_akshare_executor_logs_exception(self, monkeypatch):
+        """akshare_executor 的裸 except 必须留下日志——否则子进程层
+        失败时连一行线索都没有。（structlog 直写 stdout，用 spy 断言）"""
+        from market import akshare_executor as ae
+
+        warned: list[str] = []
+        monkeypatch.setattr(
+            ae,
+            "logger",
+            type(
+                "_Spy",
+                (),
+                {"warning": staticmethod(lambda m, *a: warned.append(str(m % a) if a else str(m)))},
+            )(),
+        )
+
+        def _boom(*a, **k):
+            raise OSError("uv not found")
+
+        monkeypatch.setattr(ae._sp, "run", _boom)
+        out = ae.run_akshare("print(1)")
+        assert out is None
+        assert any("uv not found" in w for w in warned)
