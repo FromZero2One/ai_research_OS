@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import date
-
 import pytest
 
 from market.domain import FinancialMetricEntry
@@ -16,11 +14,19 @@ from screener.screening import (
 
 
 def _entry(year: int, period: str, name: str, value: float | None) -> FinancialMetricEntry:
-    return FinancialMetricEntry(fiscal_year=year, fiscal_period=period, metric_name=name, metric_value=value)
+    return FinancialMetricEntry(
+        fiscal_year=year, fiscal_period=period, metric_name=name, metric_value=value
+    )
 
 
 def _c(ticker: str, price: float = 10.0, market_cap: float = 100.0, turnover: float = 1.5) -> dict:
-    return {"ticker": ticker, "name": ticker, "price": price, "turnover": turnover, "market_cap": market_cap}
+    return {
+        "ticker": ticker,
+        "name": ticker,
+        "price": price,
+        "turnover": turnover,
+        "market_cap": market_cap,
+    }
 
 
 RULE_ROE = {"metric": "roe", "op": ">", "value": 15.0, "missing_data_policy": "exclude"}
@@ -53,7 +59,9 @@ class TestEvaluateQuantRules:
         assert excluded[0]["missing"] == ["roe", "eps"]
 
     def test_snapshot_field(self):
-        passed, _ = evaluate_quant_rules([_c("600519", price=8.0), _c("300750", price=25.0)], [RULE_PRICE], {})
+        passed, _ = evaluate_quant_rules(
+            [_c("600519", price=8.0), _c("300750", price=25.0)], [RULE_PRICE], {}
+        )
         assert [c["ticker"] for c in passed] == ["600519"]
 
     def test_missing_data_include(self):
@@ -97,10 +105,20 @@ class TestFetchMarketSpot:
     async def test_parse_ok(self, monkeypatch):
         import json
 
-        sample = [{"ticker": "600519", "name": "贵州茅台", "price": 1500.5, "turnover": 0.32, "market_cap": 1.88e12}]
+        sample = [
+            {
+                "ticker": "600519",
+                "name": "贵州茅台",
+                "price": 1500.5,
+                "turnover": 0.32,
+                "market_cap": 1.88e12,
+            }
+        ]
         monkeypatch.setattr(
             "screener.screening.run_akshare",
-            lambda code, env_args=None, timeout=60: "__R__:" + json.dumps(sample, ensure_ascii=False),
+            lambda code, env_args=None, timeout=60: (
+                "__R__:" + json.dumps(sample, ensure_ascii=False)
+            ),
         )
         spot = await fetch_market_spot(force_refresh=True)
         assert spot[0]["ticker"] == "600519"
@@ -111,7 +129,15 @@ class TestFetchMarketSpot:
         """akshare 对停牌股返回 '-' / NaN → 数值字段清洗为 None（走缺数据路径）。"""
         import json
 
-        sample = [{"ticker": "000001", "name": "平安银行", "price": "-", "turnover": None, "market_cap": "NaN"}]
+        sample = [
+            {
+                "ticker": "000001",
+                "name": "平安银行",
+                "price": "-",
+                "turnover": None,
+                "market_cap": "NaN",
+            }
+        ]
         monkeypatch.setattr(
             "screener.screening.run_akshare",
             lambda code, env_args=None, timeout=60: "__R__:" + json.dumps(sample),
@@ -122,7 +148,9 @@ class TestFetchMarketSpot:
         assert spot[0]["market_cap"] is None
 
     async def test_akshare_none_raises(self, monkeypatch):
-        monkeypatch.setattr("screener.screening.run_akshare", lambda code, env_args=None, timeout=60: None)
+        monkeypatch.setattr(
+            "screener.screening.run_akshare", lambda code, env_args=None, timeout=60: None
+        )
         with pytest.raises(Exception):
             await fetch_market_spot(force_refresh=True)
 
@@ -130,10 +158,14 @@ class TestFetchMarketSpot:
 class TestValuationRules:
     def test_pe_rule_and_missing_data(self):
         financials = {
-            "AAA": [_entry(2026, "Q2", "net_income", 5e8)],   # PE 10
-            "BBB": [_entry(2026, "Q2", "net_income", 1e8)],   # PE 50
+            "AAA": [_entry(2026, "Q2", "net_income", 5e8)],  # PE 10
+            "BBB": [_entry(2026, "Q2", "net_income", 1e8)],  # PE 50
         }
-        candidates = [_c("AAA", market_cap=1e10), _c("BBB", market_cap=1e10), _c("CCC", market_cap=1e10)]
+        candidates = [
+            _c("AAA", market_cap=1e10),
+            _c("BBB", market_cap=1e10),
+            _c("CCC", market_cap=1e10),
+        ]
         rule = {"metric": "pe", "op": "<", "value": 15.0, "missing_data_policy": "exclude"}
         passed, excluded = evaluate_quant_rules(candidates, [rule], financials)
 
@@ -176,3 +208,23 @@ class TestValuationRules:
         rule = {"metric": "pb", "op": "<", "value": 2.2, "missing_data_policy": "exclude"}
         passed, _ = evaluate_quant_rules(candidates, [rule], financials)
         assert [c["ticker"] for c in passed] == ["AAA"]
+
+
+class TestBadRuleValues:
+    """坏规则值/操作符：求值时友好报错，不再裸 ValueError/KeyError 冒 500。"""
+
+    def test_non_numeric_value_raises_validation_error(self):
+        from core.exceptions import ValidationError
+
+        rule = {"metric": "roe", "op": ">", "value": "abc", "missing_data_policy": "exclude"}
+        with pytest.raises(ValidationError) as ei:
+            evaluate_quant_rules([_c("600519")], [rule], FIN)
+        assert "roe" in str(ei.value) and "abc" in str(ei.value)
+
+    def test_unknown_op_raises_validation_error(self):
+        from core.exceptions import ValidationError
+
+        rule = {"metric": "roe", "op": "≈", "value": 15.0, "missing_data_policy": "exclude"}
+        with pytest.raises(ValidationError) as ei:
+            evaluate_quant_rules([_c("600519")], [rule], FIN)
+        assert "≈" in str(ei.value) and "roe" in str(ei.value)

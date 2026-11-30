@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 
-from core.exceptions import DataSourceError
+from core.exceptions import DataSourceError, ValidationError
 from core.logging import logger
 from market.akshare_executor import run_akshare
 from market.domain import FinancialMetricEntry
@@ -202,11 +202,27 @@ def _rule_value(
 
 
 def _rule_hit(rule: dict, candidate: dict, fin_entries: list[FinancialMetricEntry]) -> bool | None:
-    """单条规则求值：True=命中，False=不命中，None=数据缺失。"""
+    """单条规则求值：True=命中，False=不命中，None=数据缺失。
+
+    规则字段非法（value 非数值、op 不在支持集）抛 ValidationError——
+    把坏规则的失败从 run 中途 500 提前到可读的校验错误。
+    """
     value = _rule_value(rule, candidate, fin_entries)
     if value is None:
         return None
-    return _OPS[rule["op"]](value, float(rule["value"]))
+    op = rule.get("op")
+    op_fn = _OPS.get(op)
+    if op_fn is None:
+        raise ValidationError(
+            f"预设规则操作符非法: metric={rule.get('metric')!r} op={op!r}（支持: {sorted(_OPS)}）"
+        )
+    try:
+        threshold = float(rule["value"])
+    except (TypeError, ValueError) as e:
+        raise ValidationError(
+            f"预设规则阈值非法: metric={rule.get('metric')!r} value={rule.get('value')!r}"
+        ) from e
+    return op_fn(value, threshold)
 
 
 def evaluate_quant_rules(
