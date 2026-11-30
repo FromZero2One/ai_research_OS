@@ -21,8 +21,7 @@ from market.models import StockPrice
 
 _HEADERS = {
     "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "Chrome/120 Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"
     ),
     "Referer": "https://finance.sina.com.cn",
 }
@@ -44,7 +43,10 @@ async def _fetch_snapshot(client: httpx.AsyncClient) -> list[dict]:
     """全市场 A 股快照（分页，每页 80 只）：code/open/high/low/close/volume。"""
     rows: list[dict] = []
     page = 1
+    max_pages = 200  # ~16,000 stocks; a non-terminating feed is an API glitch
     while True:
+        if page > max_pages:
+            raise RuntimeError(f"Sina snapshot exceeded {max_pages} pages — feed looks broken")
         data = None
         for attempt in range(3):
             try:
@@ -91,9 +93,21 @@ async def market_data_update() -> dict:
 
     幂等：(ticker, date) 唯一约束 + ON CONFLICT DO NOTHING。
     非交易日/数据已最新 → 直接跳过，不制造假 bar。
+
+    「已最新」判断只看 A 股票、且只看 <= 目标日的 bar：库里可能有
+    非A股历史票（如遗留美股）或外部灌入的未来日期脏 bar（如 2099），
+    全表 max(date) 会被它们顶掉导致日更永远跳过（历史故障根因）。
     """
     async with managed_session() as session:
-        latest = (await session.execute(select(func.max(StockPrice.date)))).scalar()
+        today = dt.date.today()
+        latest = (
+            await session.execute(
+                select(func.max(StockPrice.date)).where(
+                    StockPrice.ticker.op("~")(r"^[603]"),
+                    StockPrice.date <= today,
+                )
+            )
+        ).scalar()
 
     async with httpx.AsyncClient(headers=_HEADERS, timeout=20, trust_env=False) as client:
         target = await _latest_trading_date(client)
@@ -115,8 +129,10 @@ async def market_data_update() -> dict:
 
     payload = [{**row, "date": target, "adjusted_close": None} for row in rows]
     async with managed_session() as session:
-        stmt = pg_insert(StockPrice).values(payload).on_conflict_do_nothing(
-            index_elements=["ticker", "date"]
+        stmt = (
+            pg_insert(StockPrice)
+            .values(payload)
+            .on_conflict_do_nothing(index_elements=["ticker", "date"])
         )
         await session.execute(stmt)
         await session.commit()
