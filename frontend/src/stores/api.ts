@@ -24,8 +24,16 @@ async function fetchApi<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 // ── Generic hooks ──
-export function useList<T>(key: string[], url: string, opts?: Partial<UseQueryOptions<T>>) {
-  return useQuery<T>({ queryKey: key, queryFn: () => fetchApi<T>(url), ...opts })
+export function useList<T>(
+  key: MaybeRefOrGetter<string[]>,
+  url: MaybeRefOrGetter<string>,
+  opts?: Partial<UseQueryOptions<T>>,
+) {
+  return useQuery<T>({
+    queryKey: computed(() => toValue(key)),
+    queryFn: () => fetchApi<T>(toValue(url)),
+    ...opts,
+  })
 }
 
 export function useGet<T>(key: MaybeRefOrGetter<string[]>, url: MaybeRefOrGetter<string>, opts?: Partial<UseQueryOptions<T>>) {
@@ -58,7 +66,6 @@ export interface Company {
   id: string; ticker: string; name: string
   description: string | null; sector: string | null; industry: string | null
   headquarters: string | null; website: string | null; is_active: boolean
-  priority: number; target_price: number | null; reason: string | null
   created_at: string
 }
 
@@ -72,9 +79,12 @@ export interface Document {
   company_id: string | null; is_indexed: boolean; chunk_count: number | null; created_at: string
 }
 
-export function useDocuments(docType?: string) {
-  const params = docType ? `?doc_type=${docType}` : ''
-  return useList<{ items: Document[]; total: number }>(['documents', docType || 'all'], `/documents${params}`)
+export function useDocuments(docType?: MaybeRefOrGetter<string | undefined>) {
+  const filter = computed(() => toValue(docType))
+  return useList<{ items: Document[]; total: number }>(
+    computed(() => ['documents', filter.value || 'all']),
+    computed(() => (filter.value ? `/documents?doc_type=${filter.value}` : '/documents')),
+  )
 }
 
 export function useUploadDocument() {
@@ -189,7 +199,9 @@ export interface ScreenerRunSummary {
   created_at: string | null; finished_at: string | null
 }
 export interface ScreenerJudgement {
-  ticker: string; name: string; recommend: boolean | null
+  ticker: string; name: string
+  /** 确定性三态判定（后端 verdict）：recommend/reject/insufficient/failed */
+  verdict: string | null
   reasons: string[]; criteria_hits: { criterion: string; hit: boolean; evidence?: string }[]
   confidence: number | null; snapshot: Record<string, any> | null
   status: string; error: string | null

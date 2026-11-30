@@ -25,7 +25,9 @@ const fileInputRef = useTemplateRef<HTMLInputElement>('fileInput')
 // otherwise).
 const autoCompanyId = route.query.company ? String(route.query.company) : null
 
-const { data, isLoading } = useDocuments(docType.value === 'all' ? undefined : docType.value)
+const { data, isLoading } = useDocuments(
+  computed(() => (docType.value === 'all' ? undefined : docType.value)),
+)
 const { data: companies } = useCompanies()
 const uploadDoc = useUploadDocument()
 const updateCompany = useUpdateDocumentCompany()
