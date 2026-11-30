@@ -224,6 +224,35 @@ make ingest-sample # 加载示例数据
 
 ---
 
+### 数据库备份与恢复
+
+全库备份脚本：`backend/tools/backup_db.ps1`（容器内 pg_dump + gzip → `backups/`，保留最近 4 份）。
+
+```powershell
+# 手动备份（依赖栈须在运行）
+powershell -ExecutionPolicy Bypass -File backend\tools\backup_db.ps1
+```
+
+建议用 **Windows 任务计划程序**每日自动执行：操作 → 启动程序 `powershell.exe`，参数
+`-ExecutionPolicy Bypass -File E:\Project\ai_research_OS\backend\tools\backup_db.ps1`，每日一次。
+
+**恢复**（备份含 `--clean --if-exists`，直接覆盖式导入）：
+
+```powershell
+# 1) 解压（容器内自带 gunzip，宿主机没有 gzip）
+docker exec -i airesearch-postgres sh -c "gunzip > /tmp/restore.sql" < backups\airesearch_YYYYMMDD_HHMMSS.sql.gz
+# 2) 导入
+docker exec -i airesearch-postgres psql -U airesearch -d airesearch < backups\restore.sql   # 不行则改用：
+docker cp backups\restore.sql airesearch-postgres:/tmp/restore.sql
+docker exec airesearch-postgres psql -U airesearch -d airesearch -f /tmp/restore.sql
+# 3) 清理
+docker exec airesearch-postgres rm /tmp/restore.sql
+```
+
+> 备份只覆盖 PostgreSQL（行情/财务/筛选/文档元数据）；Qdrant 向量库由文档重索引天然重建，不纳入备份。
+
+---
+
 ## 三、访问地址
 
 | 服务 | 地址 | 说明 |
