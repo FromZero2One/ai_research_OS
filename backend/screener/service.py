@@ -641,7 +641,6 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
             financial_asof=_financial_asof(financials),
             spot_taken_at=spot_taken_at,
             pool_stats=pool_stats,
-            knowledge_docs=None,
             has_qualitative=bool(fact_checks),
             prev_recommendations=prev_recommendations,
             prev_finished_at=prev_finished_at,

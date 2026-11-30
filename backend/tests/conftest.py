@@ -76,8 +76,14 @@ def _ensure_test_db() -> None:
     admin_engine.dispose()
 
     # 2. Extensions + schemas (models reference e.g. company.*) then
-    #    create tables. Models are already registered on Base.metadata by the
-    #    `from api.app import create_app` import above.
+    #    create tables. The api.app import chain registers only part of the
+    #    metadata — import every model module (same set as alembic/env.py)
+    #    or their tables are silently missing from the test DB.
+    import company.models  # noqa: F401
+    import core.event_log  # noqa: F401
+    import document.models  # noqa: F401
+    import market.models  # noqa: F401
+
     test_engine = create_engine(_sync(TEST_DATABASE_URL), pool_pre_ping=True)
     with test_engine.begin() as conn:
         conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
@@ -188,8 +194,6 @@ ALL_TABLES = [
     "core.event_log",
     "screener.screener_judgements",
     "screener.screener_runs",
-    "screener.screener_rules",
-    "screener.backtest_runs",
 ]
 
 
@@ -306,4 +310,3 @@ async def test_session() -> AsyncGenerator[AsyncSession, None]:
     """Test DB session bound to the isolated test engine — for direct service calls."""
     async for session in _get_test_db():
         yield session
-

@@ -19,7 +19,6 @@ from core.logging import logger
 from market.akshare_executor import (
     build_akshare_env,
     fetch_prices_via_mcp_cloud,
-    is_a_stock,
     run_akshare,
 )
 from market.domain import PriceEntry
@@ -249,46 +248,3 @@ class PriceService:
                     r["date"] = _date.fromisoformat(r["date"])
                 return data
         return []
-
-    # ── yfinance fallback ───────────────────────────────────────────
-
-    async def fetch_yfinance(self, ticker: str) -> list[dict]:
-        """Fetch prices via yfinance (US stocks, needs proxy)."""
-        import asyncio
-
-        import yfinance as yf
-
-        yf_ticker = ticker
-        if is_a_stock(ticker):
-            yf_ticker = f"{ticker}.SS" if ticker.startswith("6") else f"{ticker}.SZ"
-
-        def _fetch():
-            from core.proxy_cleanup import clean_proxy_env
-
-            # yfinance 走网络，剥离干扰代理（与 app 启动同一套逻辑，含 no_proxy 设置）
-            clean_proxy_env()
-            stock = yf.Ticker(yf_ticker)
-            from datetime import date as _d
-            from datetime import timedelta as _td
-
-            end = _d.today()
-            start = end - _td(days=400)
-            hist = stock.history(start=start.isoformat(), end=end.isoformat())
-            results = []
-            for idx, row in hist.iterrows():
-                close = float(row["Close"])
-                if close != close:
-                    continue
-                results.append(
-                    {
-                        "date": idx.date(),
-                        "open": float(row["Open"]),
-                        "high": float(row["High"]),
-                        "low": float(row["Low"]),
-                        "close": close,
-                        "volume": int(row["Volume"]),
-                    }
-                )
-            return results
-
-        return await asyncio.to_thread(_fetch)

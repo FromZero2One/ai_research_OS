@@ -41,7 +41,7 @@ def _normalize_criterion_with_presets(text: str, preset_names: list[str]) -> str
     s = re.sub(r"^\[[^\]]+\]\s*", "", s)
     for name in sorted(preset_names, key=len, reverse=True):
         if s.startswith(name):
-            rest = s[len(name):].lstrip(" -—：:")
+            rest = s[len(name) :].lstrip(" -—：:")
             if rest:
                 s = rest
                 break
@@ -52,11 +52,9 @@ def _preset_names_for(run: dict, judgements: list[dict]) -> list[str]:
     names = list(run.get("preset_names") or [])
     if names:
         return names
-    return sorted({
-        name
-        for j in judgements
-        for name in ((j.get("snapshot") or {}).get("presets") or [])
-    })
+    return sorted(
+        {name for j in judgements for name in ((j.get("snapshot") or {}).get("presets") or [])}
+    )
 
 
 def report_path_for(run_id: str) -> Path:
@@ -128,7 +126,6 @@ def build_report(
     financial_asof: str | None = None,
     spot_taken_at: str | None = None,
     pool_stats: dict[str, int] | None = None,
-    knowledge_docs: int | None = None,
     has_qualitative: bool = False,
     prev_recommendations: set[str] | None = None,
     prev_finished_at: str | None = None,
@@ -140,13 +137,15 @@ def build_report(
     """
     recommended = [j for j in judgements if j.get("status") == "ok" and j.get("recommend") is True]
     insufficient = [
-        j for j in judgements
+        j
+        for j in judgements
         if j.get("status") == "ok"
         and j.get("recommend") is False
         and j.get("verdict") == "insufficient"
     ]
     rejected = [
-        j for j in judgements
+        j
+        for j in judgements
         if j.get("status") == "ok"
         and j.get("recommend") is False
         and j.get("verdict") != "insufficient"
@@ -166,11 +165,6 @@ def build_report(
         lines.append(f"- 财务数据截至：{financial_asof}")
     if spot_taken_at:
         lines.append(f"- 快照时间：{spot_taken_at}（新浪源，缓存命中时为缓存采集时间）")
-    if has_qualitative and knowledge_docs == 0:
-        lines.append(
-            "- ⚠ 知识库为空：定性标准会稳定判为“数据不足”，"
-            "请先在文档中心上传并索引年报/公告"
-        )
     lines.append("")
     lines.append("## 推荐列表")
     lines.append("")
@@ -220,9 +214,12 @@ def build_report(
         percentiles = snap.get("industry_percentiles") or {}
         if percentiles:
             labels = {
-                "roe": "ROE", "revenue_growth": "营收增长",
-                "net_income_growth": "净利增长", "cfo_to_ni": "现金流/净利",
-                "pe": "PE", "pb": "PB",
+                "roe": "ROE",
+                "revenue_growth": "营收增长",
+                "net_income_growth": "净利增长",
+                "cfo_to_ni": "现金流/净利",
+                "pe": "PE",
+                "pb": "PB",
             }
             parts = [
                 f"{labels.get(k, k)} {float(v) * 100:.0f}%"
@@ -265,7 +262,8 @@ def build_report(
         lines.append("")
         doubts = [
             f"{f.get('criterion') or f['check']} 未检出（数据不足，非通过）"
-            for f in fact_entries if f.get("result") == "not_found"
+            for f in fact_entries
+            if f.get("result") == "not_found"
         ]
         for c in excluded_missing_data:
             if c.get("ticker") == j.get("ticker"):
@@ -317,16 +315,31 @@ def build_report(
                 lines.append(f"- **{criterion}**：本次候选无相关判断记录")
     else:
         for item in _extract_criteria_items(criteria_text):
-            hits = [j for j in ok_judgements if any(
-                h.get("hit") and _criterion_matches_item(str(h.get("criterion", "")), item) for h in (j.get("criteria_hits") or [])
-            )]
-            misses = [j for j in ok_judgements if any(
-                not h.get("hit") and _criterion_matches_item(str(h.get("criterion", "")), item) for h in (j.get("criteria_hits") or [])
-            )]
+            hits = [
+                j
+                for j in ok_judgements
+                if any(
+                    h.get("hit") and _criterion_matches_item(str(h.get("criterion", "")), item)
+                    for h in (j.get("criteria_hits") or [])
+                )
+            ]
+            misses = [
+                j
+                for j in ok_judgements
+                if any(
+                    not h.get("hit") and _criterion_matches_item(str(h.get("criterion", "")), item)
+                    for h in (j.get("criteria_hits") or [])
+                )
+            ]
             if hits:
                 sample = hits[0]
                 evidence = next(
-                    (h.get("evidence", "") for h in sample.get("criteria_hits") or [] if h.get("hit") and _criterion_matches_item(str(h.get("criterion", "")), item)),
+                    (
+                        h.get("evidence", "")
+                        for h in sample.get("criteria_hits") or []
+                        if h.get("hit")
+                        and _criterion_matches_item(str(h.get("criterion", "")), item)
+                    ),
                     "",
                 )
                 lines.append(

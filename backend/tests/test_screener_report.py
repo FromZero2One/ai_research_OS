@@ -70,17 +70,12 @@ class TestBuildReport:
         assert "数据缺失" in report
         assert "688981" in report
 
-    def test_knowledge_empty_warning(self):
-        report = build_report(
-            RUN, JUDGEMENTS, RUN["criteria_text"], [],
-            knowledge_docs=0, has_qualitative=True,
-        )
-        assert "知识库为空" in report
-        assert "文档中心" in report
-
     def test_pool_hygiene_section(self):
         report = build_report(
-            RUN, JUDGEMENTS, RUN["criteria_text"], [],
+            RUN,
+            JUDGEMENTS,
+            RUN["criteria_text"],
+            [],
             pool_stats={"st": 2, "suspended": 1, "low_liquidity": 0, "small_cap": 3},
         )
         assert "股票池卫生过滤" in report
@@ -95,18 +90,24 @@ class TestRunOverRunDiff:
 
     def test_diff_section_with_prev(self):
         report = build_report(
-            RUN, JUDGEMENTS, RUN["criteria_text"], [],
+            RUN,
+            JUDGEMENTS,
+            RUN["criteria_text"],
+            [],
             prev_recommendations={"600519", "000651"},
             prev_finished_at="2026-11-25",
         )
         assert "较上一轮（2026-11-25）" in report
-        assert "新增 0 只" in report          # 600519 上一轮已有
-        assert "移出 1 只" in report          # 000651 上轮有、本轮无
-        assert "连续推荐 1 只" in report      # 600519
+        assert "新增 0 只" in report  # 600519 上一轮已有
+        assert "移出 1 只" in report  # 000651 上轮有、本轮无
+        assert "连续推荐 1 只" in report  # 600519
 
     def test_diff_all_new_when_prev_empty(self):
         report = build_report(
-            RUN, JUDGEMENTS, RUN["criteria_text"], [],
+            RUN,
+            JUDGEMENTS,
+            RUN["criteria_text"],
+            [],
             prev_recommendations=set(),
             prev_finished_at="2026-11-25",
         )
@@ -152,19 +153,29 @@ class TestThreeSectionStockLayout:
         "reasons": [],
         "criteria_hits": [
             {
-                "check": "audit_opinion", "result": "pass",
-                "evidence": "年报披露无保留意见", "citation": "[1]",
-                "detail": "年报披露无保留意见", "criterion": "审计意见", "hit": True,
+                "check": "audit_opinion",
+                "result": "pass",
+                "evidence": "年报披露无保留意见",
+                "citation": "[1]",
+                "detail": "年报披露无保留意见",
+                "criterion": "审计意见",
+                "hit": True,
             },
             {
-                "check": "cash_coverage", "result": "not_found", "evidence": "",
-                "citation": None, "detail": "缺少指标 cash_ratio",
-                "criterion": "现金覆盖", "hit": False,
+                "check": "cash_coverage",
+                "result": "not_found",
+                "evidence": "",
+                "citation": None,
+                "detail": "缺少指标 cash_ratio",
+                "criterion": "现金覆盖",
+                "hit": False,
             },
         ],
         "confidence": 1.0,
         "snapshot": {
-            "price": 1500.0, "market_cap": 1.88e12, "industry": "酿酒行业",
+            "price": 1500.0,
+            "market_cap": 1.88e12,
+            "industry": "酿酒行业",
             "industry_percentiles": {"roe": 0.9},
         },
         "status": "ok",
@@ -181,8 +192,8 @@ class TestThreeSectionStockLayout:
     def test_quant_section_has_values_and_percentile(self):
         report = build_report(RUN, [self.J_REC], RUN["criteria_text"], [])
         assert "18800.00 亿" in report  # _fmt_money
-        assert "1500.00" in report      # _fmt_price
-        assert "ROE 90%" in report      # 行业分位
+        assert "1500.00" in report  # _fmt_price
+        assert "ROE 90%" in report  # 行业分位
 
     def test_fact_check_section_lists_results(self):
         report = build_report(RUN, [self.J_REC], RUN["criteria_text"], [])
@@ -191,13 +202,13 @@ class TestThreeSectionStockLayout:
 
     def test_doubt_section_lists_not_found(self):
         report = build_report(RUN, [self.J_REC], RUN["criteria_text"], [])
-        doubt = report[report.index("不推荐/存疑原因"):report.index("标准吻合度")]
+        doubt = report[report.index("不推荐/存疑原因") : report.index("标准吻合度")]
         assert "现金覆盖" in doubt
 
     def test_doubt_section_nonempty_when_not_found(self):
         """not_found 场景：不推荐/存疑段必须真实非空（不能只写「无」）。"""
         report = build_report(RUN, [self.J_REC], RUN["criteria_text"], [])
-        doubt = report[report.index("不推荐/存疑原因"):report.index("标准吻合度")]
+        doubt = report[report.index("不推荐/存疑原因") : report.index("标准吻合度")]
         assert "- 无" not in doubt
         assert "数据不足" in doubt
 
