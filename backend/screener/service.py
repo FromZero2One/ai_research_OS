@@ -79,8 +79,16 @@ _RANKING_METRICS = frozenset(
     {"roe", "roic", "revenue_growth", "net_income_growth", "cfo_to_ni", "pe", "pb"}
 )
 _JUDGE_SNAPSHOT_FIELDS = (
-    "price", "turnover", "market_cap", "score", "hits", "presets",
-    "industry", "sector", "industry_percentiles", "industry_score",
+    "price",
+    "turnover",
+    "market_cap",
+    "score",
+    "hits",
+    "presets",
+    "industry",
+    "sector",
+    "industry_percentiles",
+    "industry_score",
 )
 
 
@@ -103,11 +111,7 @@ async def _attach_industries(db: AsyncSession, candidates: list[dict]) -> None:
     from market.models import StockIndustry
     from screener.industry import sector_of
 
-    rows = (
-        await db.execute(
-            select(StockIndustry.ticker, StockIndustry.industry_name)
-        )
-    ).all()
+    rows = (await db.execute(select(StockIndustry.ticker, StockIndustry.industry_name))).all()
     mapping = {ticker: name for ticker, name in rows}
     for cand in candidates:
         name = mapping.get(cand["ticker"])
@@ -122,9 +126,7 @@ def _attach_financial_types(pool: list[dict], financials: dict[str, list]) -> No
         if cand.get("sector") != "financial":
             cand["financial_type"] = None
             continue
-        metrics = {
-            entry.metric_name for entry in financials.get(cand["ticker"], [])
-        }
+        metrics = {entry.metric_name for entry in financials.get(cand["ticker"], [])}
         industry = str(cand.get("industry") or "")
         if "gross_loans" in metrics or "non_performing_loan" in metrics or "银行" in industry:
             cand["financial_type"] = "bank"
@@ -150,9 +152,7 @@ def _auto_pass_judgement(candidate: dict, fact_results: list[dict]) -> dict:
         "reasons": [],
         "criteria_hits": list(fact_results),
         "snapshot": {
-            k: candidate.get(k)
-            for k in _JUDGE_SNAPSHOT_FIELDS
-            if candidate.get(k) is not None
+            k: candidate.get(k) for k in _JUDGE_SNAPSHOT_FIELDS if candidate.get(k) is not None
         },
         "status": "ok",
         "error": None,
@@ -166,16 +166,25 @@ def _auto_pass_judgement(candidate: dict, fact_results: list[dict]) -> dict:
 
 async def _resolve_company_id(db: AsyncSession, ticker: str) -> str | None:
     """ticker → company.id（事实检查只检索本公司文档，避免跨公司证据污染）。"""
+    mapping = await _resolve_company_ids(db, [ticker])
+    return mapping.get(ticker)
+
+
+async def _resolve_company_ids(db: AsyncSession, tickers: list[str]) -> dict[str, str]:
+    """批量 ticker → company.id：候选循环外一次 IN 查询，
+    替代逐只 50+ 次往返。失败按缺档案处理（None 不入 map）。"""
+    if not tickers:
+        return {}
     try:
         from company.models import Company
 
-        cid = (
-            await db.execute(select(Company.id).where(Company.ticker == ticker))
-        ).scalar_one_or_none()
-        return str(cid) if cid else None
+        rows = (
+            await db.execute(select(Company.ticker, Company.id).where(Company.ticker.in_(tickers)))
+        ).all()
+        return {t: str(cid) for t, cid in rows}
     except Exception as e:  # noqa: BLE001 — 解析失败按无档案处理
-        logger.warning("解析公司档案失败 %s: %s", ticker, e)
-        return None
+        logger.warning("批量解析公司档案失败: %s", e)
+        return {}
 
 
 def _latest_financials(entries: list) -> dict[str, float]:
@@ -190,9 +199,7 @@ def _latest_financials(entries: list) -> dict[str, float]:
     return {k: v[1] for k, v in best.items()}
 
 
-def metrics_without_any_data(
-    needed: set[str], financials: dict[str, list]
-) -> list[str]:
+def metrics_without_any_data(needed: set[str], financials: dict[str, list]) -> list[str]:
     """needed 中在已加载财务数据里完全没有出现的指标（快照字段除外）。
 
     用于替代「指标无数据 → 全员 excluded → 静默 0 候选」：只要某个所需指标
@@ -203,24 +210,50 @@ def metrics_without_any_data(
 
 
 _YJBB_METRICS = frozenset({"roe", "gross_margin", "net_margin", "revenue", "net_income"})
-_MAIN_FINANCE_METRICS = frozenset({
-    "eps", "current_ratio", "quick_ratio", "asset_turnover",
-    "inventory_turnover", "receivables_turnover",
-    "revenue_growth", "net_income_growth",
-    "roic", "interest_coverage", "cash_ratio", "fcff",
-    "cfo_to_operating_profit", "tax_rate", "interest_debt_ratio",
-    "net_interest_margin", "non_performing_loan", "gross_loans",
-    "loan_provision_ratio", "first_adequacy_ratio",
-    "net_roi", "earned_premium", "solvency_ar",
-})
-_BS_CF_METRICS = frozenset({
-    "total_assets", "total_liabilities", "debt_to_equity", "operating_cash_flow",
-})
+_MAIN_FINANCE_METRICS = frozenset(
+    {
+        "eps",
+        "current_ratio",
+        "quick_ratio",
+        "asset_turnover",
+        "inventory_turnover",
+        "receivables_turnover",
+        "revenue_growth",
+        "net_income_growth",
+        "roic",
+        "interest_coverage",
+        "cash_ratio",
+        "fcff",
+        "cfo_to_operating_profit",
+        "tax_rate",
+        "interest_debt_ratio",
+        "net_interest_margin",
+        "non_performing_loan",
+        "gross_loans",
+        "loan_provision_ratio",
+        "first_adequacy_ratio",
+        "net_roi",
+        "earned_premium",
+        "solvency_ar",
+    }
+)
+_BS_CF_METRICS = frozenset(
+    {
+        "total_assets",
+        "total_liabilities",
+        "debt_to_equity",
+        "operating_cash_flow",
+    }
+)
 _MONTH_TO_PERIOD = {3: "Q1", 6: "Q2", 9: "Q3", 12: "Q4"}
 _PERIOD_RANK = {"Q1": 1, "Q2": 2, "Semi": 2, "Q3": 3, "Q4": 4, "Annual": 4}
 _PERIOD_END = {
-    "Q1": "03-31", "Q2": "06-30", "Semi": "06-30",
-    "Q3": "09-30", "Q4": "12-31", "Annual": "12-31",
+    "Q1": "03-31",
+    "Q2": "06-30",
+    "Semi": "06-30",
+    "Q3": "09-30",
+    "Q4": "12-31",
+    "Annual": "12-31",
 }
 
 
@@ -252,7 +285,9 @@ async def _missing_metric_keys(
                 )
                 .distinct()
             )
-        ).scalars().all()
+        )
+        .scalars()
+        .all()
     )
     return needed - present
 
@@ -308,9 +343,7 @@ def _financial_asof(financials: dict[str, list]) -> str | None:
     return f"{year}{period}（{year}-{end}）" if end else f"{year}{period}"
 
 
-async def trigger_run(
-    db: AsyncSession, params: dict, enqueue: bool = True
-) -> ScreenerRun | None:
+async def trigger_run(db: AsyncSession, params: dict, enqueue: bool = True) -> ScreenerRun | None:
     """手动触发一次筛选。已有 pending/running 时返回 None（路由转 409）。
 
     params 形如 {"mode": "presets", "pool": "all", "preset_ids": [...], "combine": "union"}，
@@ -319,9 +352,7 @@ async def trigger_run(
     """
     active = (
         await db.execute(
-            select(ScreenerRun)
-            .where(ScreenerRun.status.in_(ACTIVE_STATUSES))
-            .limit(1)
+            select(ScreenerRun).where(ScreenerRun.status.in_(ACTIVE_STATUSES)).limit(1)
         )
     ).scalar_one_or_none()
     if active:
@@ -346,10 +377,10 @@ async def trigger_run(
     except (ValueError, AttributeError) as e:
         raise ValueError(f"preset_ids 含非法 UUID: {preset_ids}") from e
     rows = (
-        await db.execute(
-            select(CriteriaPreset).where(CriteriaPreset.id.in_(parsed_ids))
-        )
-    ).scalars().all()
+        (await db.execute(select(CriteriaPreset).where(CriteriaPreset.id.in_(parsed_ids))))
+        .scalars()
+        .all()
+    )
     found = {str(r.id) for r in rows}
     missing = [str(i) for i in preset_ids if str(i) not in found]
     if missing:
@@ -403,9 +434,7 @@ async def trigger_run(
 
 async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
     """执行一次筛选全流程（4 步流水线）。任何异常 → run 置 failed 后原样抛出。"""
-    run = (
-        await db.execute(select(ScreenerRun).where(ScreenerRun.id == run_id))
-    ).scalar_one()
+    run = (await db.execute(select(ScreenerRun).where(ScreenerRun.id == run_id))).scalar_one()
     run.status = "screening"
     run.started_at = _now()
     await db.flush()
@@ -419,10 +448,10 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
         from screener.models import CriteriaPreset
 
         rows = (
-            await db.execute(
-                select(CriteriaPreset).where(CriteriaPreset.id.in_(run.preset_ids))
-            )
-        ).scalars().all()
+            (await db.execute(select(CriteriaPreset).where(CriteriaPreset.id.in_(run.preset_ids))))
+            .scalars()
+            .all()
+        )
         by_id = {str(p.id): p for p in rows}
         missing = [i for i in run.preset_ids if i not in by_id]
         if missing:
@@ -439,9 +468,9 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
         from company.models import Company
 
         watched = set(
-            (await db.execute(
-                select(Company.ticker).where(Company.is_active.is_(True))
-            )).scalars().all()
+            (await db.execute(select(Company.ticker).where(Company.is_active.is_(True))))
+            .scalars()
+            .all()
         )
         pool_stats: dict[str, int] = {}
         pool = filter_pool(
@@ -472,9 +501,7 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
         await _ensure_market_data(db, load_metrics)
         # 按「所需指标 × 最新报告期」过滤加载（全市场多期数据全量加载不可持续）
         _date, _year, _period = _latest_fiscal()
-        financials = await _reload_financials(
-            db, metrics=load_metrics, year=_year, period=_period
-        )
+        financials = await _reload_financials(db, metrics=load_metrics, year=_year, period=_period)
         unavailable = metrics_without_any_data(check_metrics, financials)
         if unavailable:
             raise ValueError(
@@ -509,10 +536,7 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
                 ),
                 reverse=True,
             )
-            combined = [
-                {**spot_by_ticker[e["ticker"]], **e}
-                for e in ranked
-            ]
+            combined = [{**spot_by_ticker[e["ticker"]], **e} for e in ranked]
             candidates = screening.cap_by_industry(
                 combined,
                 settings.SCREENER_MAX_PER_INDUSTRY,
@@ -541,18 +565,24 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
         await db.flush()
         await db.commit()
 
-        # ③ 确定性判定 + 事实检查（零 LLM）：事实检查逐只执行，
-        # 判定由 _auto_pass_judgement 按 fail/not_found/pass 三态合成。
+        # ③ 确定性判定 + 事实检查（零 LLM）：判定由 _auto_pass_judgement
+        # 按 fail/not_found/pass 三态合成。company_id 循环外一次批量解析。
         knowledge = _create_knowledge(db) if fact_checks else None
         from screener.fact_checks import run_fact_checks
+
+        company_ids = (
+            await _resolve_company_ids(db, [c["ticker"] for c in candidates]) if fact_checks else {}
+        )
 
         judgements: list[dict] = []
         for cand in candidates:
             if fact_checks:
-                company_id = await _resolve_company_id(db, cand["ticker"])
                 fin = _latest_financials(financials.get(cand["ticker"], []))
                 fact_results = await run_fact_checks(
-                    fact_checks, knowledge, company_id, fin,
+                    fact_checks,
+                    knowledge,
+                    company_ids.get(cand["ticker"]),
+                    fin,
                     financial_type=cand.get("financial_type"),
                 )
             else:
@@ -560,9 +590,7 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
             judgements.append(_auto_pass_judgement(cand, fact_results))
         # 幂等：任务被中断后重试会重跑整段，先清掉上一次已落库的判定，
         # 否则同一 run 会出现重复判定（曾出现 46 候选 92 条判定）
-        await db.execute(
-            delete(ScreenerJudgement).where(ScreenerJudgement.run_id == run.id)
-        )
+        await db.execute(delete(ScreenerJudgement).where(ScreenerJudgement.run_id == run.id))
         for j in judgements:
             db.add(ScreenerJudgement(run_id=run.id, **j))
         await db.flush()
@@ -586,21 +614,30 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
         ).scalar_one_or_none()
         if prev_row is not None:
             prev_rows = (
-                await db.execute(
-                    select(ScreenerJudgement.ticker).where(
-                        ScreenerJudgement.run_id == prev_row.id,
-                        ScreenerJudgement.recommend.is_(True),
+                (
+                    await db.execute(
+                        select(ScreenerJudgement.ticker).where(
+                            ScreenerJudgement.run_id == prev_row.id,
+                            ScreenerJudgement.recommend.is_(True),
+                        )
                     )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             prev_recommendations = set(prev_rows)
             prev_finished_at = (prev_row.finished_at or "")[:10]  # ISO 串截日期，报告标题可读
 
         report = build_report(
-            {"id": str(run.id), "candidate_count": run.candidate_count,
-             "result_count": sum(1 for j in judgements if j.get("recommend") is True),
-             "preset_names": rules.get("preset_names", [])},
-            judgements, run.criteria_text, excluded_missing,
+            {
+                "id": str(run.id),
+                "candidate_count": run.candidate_count,
+                "result_count": sum(1 for j in judgements if j.get("recommend") is True),
+                "preset_names": rules.get("preset_names", []),
+            },
+            judgements,
+            run.criteria_text,
+            excluded_missing,
             financial_asof=_financial_asof(financials),
             spot_taken_at=spot_taken_at,
             pool_stats=pool_stats,
@@ -618,8 +655,10 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
         run.status = "completed"
         run.finished_at = _now()
         await EventLogger(db).record(
-            source="screener", event_type="screener.completed",
-            entity_type="screener_run", entity_id=str(run.id),
+            source="screener",
+            event_type="screener.completed",
+            entity_type="screener_run",
+            entity_id=str(run.id),
             summary=f"选股完成：候选 {run.candidate_count}，推荐 {run.result_count}",
         )
     except Exception as e:  # noqa: BLE001 — 全链路兜底：失败要可见
@@ -628,8 +667,11 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
         run.finished_at = _now()
         logger.exception("选股运行失败 %s", run_id)
         await EventLogger(db).record(
-            source="screener", event_type="screener.failed",
-            entity_type="screener_run", entity_id=str(run.id), summary=str(e)[:500],
+            source="screener",
+            event_type="screener.failed",
+            entity_type="screener_run",
+            entity_id=str(run.id),
+            summary=str(e)[:500],
         )
     await db.flush()
     await db.commit()
