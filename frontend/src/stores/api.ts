@@ -1,7 +1,32 @@
+import { ElMessage } from 'element-plus'
 import { useQuery, useMutation, useQueryClient, type UseQueryOptions } from '@tanstack/vue-query'
 import { computed, toValue, type MaybeRefOrGetter } from 'vue'
 
 const API_BASE = '/api'
+
+// ── 查询错误统一弹提示（同一错误源 5 分钟内只报一次，防轮询刷屏）──
+// v5 的 useQuery 没有 onError 选项——挂在 QueryCache 上全局生效，
+// 在 main.ts 里通过 installQueryErrorToast(queryClient) 接线。
+const _lastErrorAt = new Map<string, number>()
+const _ERROR_THROTTLE_MS = 5 * 60 * 1000
+
+function reportQueryError(source: string, error: unknown) {
+  const msg = error instanceof Error ? error.message : String(error)
+  const now = Date.now()
+  const last = _lastErrorAt.get(source) || 0
+  if (now - last < _ERROR_THROTTLE_MS) return
+  _lastErrorAt.set(source, now)
+  ElMessage.error(`数据加载失败（${source}）：${msg}`)
+}
+
+export function installQueryErrorToast(client: ReturnType<typeof useQueryClient>) {
+  client.getQueryCache().subscribe((event: any) => {
+    if (event?.type === 'updated' && event.action?.type === 'error' && event.query) {
+      const key = JSON.stringify(event.query.queryKey ?? [])
+      reportQueryError(key, event.action.error)
+    }
+  })
+}
 
 async function fetchApi<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {

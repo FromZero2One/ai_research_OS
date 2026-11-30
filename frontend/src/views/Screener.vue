@@ -40,6 +40,17 @@ watch(runsData, (v) => {
   if (active) activeRunId.value = active.id
 }, { immediate: true })
 
+// 定时任务（非当前正在盯的 run）失败时弹一次提醒——之前只在日志/历史里能看见
+const _notifiedFailedRuns = new Set<string>()
+watch(runsData, (v) => {
+  for (const r of v?.runs || []) {
+    if (r.status === 'failed' && r.id !== activeRunId.value && !_notifiedFailedRuns.has(r.id)) {
+      _notifiedFailedRuns.add(r.id)
+      ElMessage.error(`定时筛选运行失败（${r.id.slice(0, 8)}）：${r.error || '未知原因'}`)
+    }
+  }
+}, { immediate: true })
+
 const running = computed(() =>
   activeStatus.value === 'pending' || activeStatus.value === 'screening' || activeStatus.value === 'judging'
   || (runsData.value?.runs || []).some((r) => ['pending', 'screening', 'judging'].includes(r.status)),
