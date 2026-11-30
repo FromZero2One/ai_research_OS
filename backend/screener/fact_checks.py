@@ -21,6 +21,12 @@ _CHECK_QUERIES = {
 # 诉讼/处罚命中关键词（年报里出现即视为存在风险事项）
 _LITIGATION_KEYWORDS = ("重大诉讼", "行政处罚", "立案调查", "监管处罚", "违规担保")
 
+# 否定语：关键词命中但前方紧邻否定表述时，视为公司自述无此类事项。
+# 「文本自述没有」≠「确认没有」（期后事项/问询函打脸），因此降级
+# insufficient 存疑，而不是静默 pass。
+_NEGATION_MARKERS = ("未发生", "未存在", "不存在", "没有发生", "没有重大", "无重大")
+_NEGATION_LOOKBACK = 12  # 关键词起点向前最多看的字符数
+
 _CHECK_LABELS = {
     "audit_opinion": "审计意见",
     "litigation": "诉讼/处罚",
@@ -47,8 +53,10 @@ async def _search_snippets(knowledge, query: str, company_id: str) -> list[str]:
 
 
 async def _check_audit_opinion(knowledge, company_id: str) -> dict:
-    """审计意见：命中「无保留意见」→ pass；命中「保留意见」（非无保留）→ fail；
-    零命中 → not_found。
+    """审计意见：六类三态——
+    无保留（无强调事项段）→ pass；无保留 + 强调事项段/持续经营重大不确定性 →
+    insufficient（退市前 1-2 年的高频前置信号，不当干净票）；保留/否定/
+    无法表示意见 → fail；零命中 → not_found。
     """
     try:
         snippets = await _search_snippets(knowledge, _CHECK_QUERIES["audit_opinion"], company_id)
@@ -57,33 +65,69 @@ async def _check_audit_opinion(knowledge, company_id: str) -> dict:
         return _not_found("audit_opinion", "知识库检索失败")
     if not snippets:
         return _not_found("audit_opinion", "年报中未检索到审计意见段落")
+
+    def _mk(result: str, detail: str, i: int, text: str, hit: bool) -> dict:
+        return {
+            "check": "audit_opinion",
+            "result": result,
+            "evidence": text[:200],
+            "citation": f"[{i}]",
+            "detail": detail,
+            "criterion": "审计意见",
+            "hit": hit,
+        }
+
+    for i, text in enumerate(snippets, 1):
+        if "否定意见" in text:
+            return _mk("fail", "年报被出具否定意见", i, text, False)
+    for i, text in enumerate(snippets, 1):
+        if "无法表示意见" in text:
+            return _mk("fail", "审计机构无法表示意见", i, text, False)
+
+    # 注意「标准无保留意见」包含子串「保留意见」——fail 判定必须先剥掉
+    # 无保留类表述，否则干净票被误杀。
+    def _has_qualified(t: str) -> bool:
+        stripped = t.replace("标准无保留意见", "").replace("无保留意见", "")
+        return "保留意见" in stripped
+
+    for i, text in enumerate(snippets, 1):
+        if _has_qualified(text):
+            return _mk("fail", "年报披露保留意见", i, text, False)
+
+    # 强调事项段 / 持续经营：比 fail 轻、比 pass 危险，判 insufficient。
+    # 年报表述有变体（"与持续经营相关的重大不确定性"/"持续经营能力产生
+    # 重大疑虑"等），用「持续经营」+「重大不确定性」共现判定。
+    def _has_emphasis(t: str) -> bool:
+        if "强调事项" in t:
+            return True
+        return "持续经营" in t and "重大不确定性" in t
+
+    for i, text in enumerate(snippets, 1):
+        if _has_emphasis(text):
+            return _mk(
+                "insufficient",
+                "无保留意见但含强调事项段（持续经营重大不确定性），存疑",
+                i,
+                text,
+                False,
+            )
     for i, text in enumerate(snippets, 1):
         if "无保留意见" in text:
-            return {
-                "check": "audit_opinion",
-                "result": "pass",
-                "evidence": text[:200],
-                "citation": f"[{i}]",
-                "detail": "年报披露无保留意见",
-                "criterion": "审计意见",
-                "hit": True,
-            }
-    for i, text in enumerate(snippets, 1):
-        if "保留意见" in text:
-            return {
-                "check": "audit_opinion",
-                "result": "fail",
-                "evidence": text[:200],
-                "citation": f"[{i}]",
-                "detail": "年报披露保留意见",
-                "criterion": "审计意见",
-                "hit": False,
-            }
+            return _mk("pass", "年报披露无保留意见", i, text, True)
     return _not_found("audit_opinion", "审计意见段落未含结论性表述")
 
 
+def _is_negated(text: str, match_start: int) -> bool:
+    """关键词命中位置前方是否有否定语。"""
+    window_start = max(0, match_start - _NEGATION_LOOKBACK)
+    window = text[window_start:match_start]
+    return any(marker in window for marker in _NEGATION_MARKERS)
+
+
 async def _check_litigation(knowledge, company_id: str) -> dict:
-    """诉讼/处罚：命中关键词即 fail；零命中 → not_found（缺信息不等于无风险）。"""
+    """诉讼/处罚：关键词直接命中 → fail；命中但前方有否定语 →
+    insufficient（公司自述无此类事项，保留存疑）；零命中 → not_found
+    （缺信息不等于无风险）。"""
     try:
         snippets = await _search_snippets(knowledge, _CHECK_QUERIES["litigation"], company_id)
     except Exception as e:  # noqa: BLE001
@@ -93,16 +137,28 @@ async def _check_litigation(knowledge, company_id: str) -> dict:
         return _not_found("litigation", "年报中未检索到诉讼/处罚事项")
     for i, text in enumerate(snippets, 1):
         for kw in _LITIGATION_KEYWORDS:
-            if kw in text:
+            pos = text.find(kw)
+            if pos < 0:
+                continue
+            if _is_negated(text, pos):
                 return {
                     "check": "litigation",
-                    "result": "fail",
-                    "evidence": f"{kw}：{text[:150]}",
+                    "result": "insufficient",
+                    "evidence": f"{kw}（自述否定）：{text[:150]}",
                     "citation": f"[{i}]",
-                    "detail": f"年报提及「{kw}」",
+                    "detail": f"年报自述未发生「{kw}」，存疑待核",
                     "criterion": "诉讼/处罚",
                     "hit": False,
                 }
+            return {
+                "check": "litigation",
+                "result": "fail",
+                "evidence": f"{kw}：{text[:150]}",
+                "citation": f"[{i}]",
+                "detail": f"年报提及「{kw}」",
+                "criterion": "诉讼/处罚",
+                "hit": False,
+            }
     return _not_found("litigation", "检索片段未含诉讼/处罚关键词")
 
 
@@ -185,12 +241,14 @@ async def run_fact_checks(
 
 def apply_fact_check_verdict(fact_results: list[dict]) -> dict:
     """确定性三态判定（纯函数，零 LLM）：任一 fail → reject；
-    否则任一 not_found → insufficient；全 pass/exempt（或无检查项）→ recommend。
+    否则任一 not_found 或 insufficient → insufficient（insufficient =
+    检查器明确判「存疑」：审计强调事项段、诉讼自述否定等，与缺数据同向）；
+    全 pass/exempt（或无检查项）→ recommend。
     exempt = 口径不适用已豁免，视同通过，不算数据不足。
     优先级 reject > insufficient > recommend。
     """
     fails = [r for r in fact_results if r.get("result") == "fail"]
-    missing = [r for r in fact_results if r.get("result") == "not_found"]
+    missing = [r for r in fact_results if r.get("result") in ("not_found", "insufficient")]
     if fails:
         labels = "、".join(str(r.get("criterion") or r.get("check")) for r in fails)
         return {

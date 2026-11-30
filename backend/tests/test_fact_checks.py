@@ -76,11 +76,15 @@ class TestCashCoverageExempt:
         assert out[0]["result"] == "not_found"  # 银行不在豁免名单，缺指标仍数据不足
 
     def test_no_exempt_list_unchanged(self):
-        out = run_fact_checks_sync([CASH_CHECK], FakeKnowledge({}), "cid", {}, financial_type="other")
+        out = run_fact_checks_sync(
+            [CASH_CHECK], FakeKnowledge({}), "cid", {}, financial_type="other"
+        )
         assert out[0]["result"] == "not_found"
 
     def test_exempt_verdict_is_recommend(self):
-        facts = [{"check": "cash_coverage", "result": "exempt", "criterion": "现金覆盖", "hit": True}]
+        facts = [
+            {"check": "cash_coverage", "result": "exempt", "criterion": "现金覆盖", "hit": True}
+        ]
         out = apply_fact_check_verdict(facts)
         assert out["verdict"] == "recommend"
 
@@ -103,6 +107,34 @@ class TestAuditOpinion:
         out = _run([AUDIT_CHECK], kb)
         assert out[0]["result"] == "fail"
 
+    def test_adverse_opinion_fails(self):
+        """否定意见：最严重的审计结论，必须 fail（不能落成 not_found）。"""
+        kb = FakeKnowledge({"审计": ["会计师事务所对本公司 2024 年度财务报表出具了否定意见。"]})
+        out = _run([AUDIT_CHECK], kb)
+        assert out[0]["result"] == "fail"
+
+    def test_disclaimer_opinion_fails(self):
+        """无法表示意见：审计范围受限的最严重情形，必须 fail。"""
+        kb = FakeKnowledge({"审计": ["会计师事务所对本公司财务报表无法表示意见。"]})
+        out = _run([AUDIT_CHECK], kb)
+        assert out[0]["result"] == "fail"
+
+    def test_going_concern_emphasis_insufficient(self):
+        """无保留意见 + 强调事项段（持续经营重大不确定性）：
+        是退市前 1-2 年的高频前置信号，不能当干净票 pass，也不至于 fail
+        ——判 insufficient（存疑），note 标注关键词。"""
+        kb = FakeKnowledge(
+            {
+                "审计": [
+                    "我们出具了无保留意见的审计报告，并包含与持续经营相关的重大不确定性"
+                    "事项段，提醒报表使用者关注。"
+                ]
+            }
+        )
+        out = _run([AUDIT_CHECK], kb)
+        assert out[0]["result"] == "insufficient"
+        assert "强调事项" in out[0]["detail"] or "持续经营" in out[0]["detail"]
+
 
 class TestLitigation:
     def test_litigation_hit_fails(self):
@@ -114,6 +146,20 @@ class TestLitigation:
         kb = FakeKnowledge({})
         out = _run([LITIGATION_CHECK], kb)
         assert out[0]["result"] == "not_found"
+
+    def test_negated_statement_insufficient_not_fail(self):
+        """「报告期内未发生重大诉讼」这类自述否定句：不再误杀 reject，
+        降级 insufficient（存疑）——「文本自述没有」≠「确认没有」，
+        期后事项/问询函打脸由这个保留兜住。"""
+        kb = FakeKnowledge({"诉讼": ["报告期内公司未发生重大诉讼、未受到行政处罚。"]})
+        out = _run([LITIGATION_CHECK], kb)
+        assert out[0]["result"] == "insufficient"
+
+    def test_positive_hit_still_fails(self):
+        """正常风险披露（无否定语）不受否定检测影响，仍然 fail。"""
+        kb = FakeKnowledge({"诉讼": ["报告期内公司存在重大诉讼事项，涉案金额 1.2 亿元。"]})
+        out = _run([LITIGATION_CHECK], kb)
+        assert out[0]["result"] == "fail"
 
 
 class TestCashCoverage:
