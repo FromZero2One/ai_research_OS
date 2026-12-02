@@ -187,7 +187,6 @@ ALL_TABLES = [
     "market.stock_prices",
     "market.financial_metrics",
     "market.data_freshness",
-    "market.valuation_history",
     "market.stock_industry",
     "document.documents",
     "document.document_chunks",

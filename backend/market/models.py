@@ -152,25 +152,6 @@ class DataFreshness(Base, UUIDMixin, TimestampMixin):
 
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-class ValuationHistory(Base, UUIDMixin, TimestampMixin):
-    """个股估值历史（A 股，乐咕乐股 stock_a_indicator_lg 全序列）。
-    用于 PE/PB 历史分位：首次访问经 akshare 子进程拉全量入库，之后只查 PG。
-    """
-
-    __tablename__ = "valuation_history"
-    __table_args__ = (
-        UniqueConstraint("ticker", "trade_date", name="uq_valuation_ticker_date"),
-        {"schema": "market"},
-    )
-
-    ticker: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
-    trade_date: Mapped[date] = mapped_column(Date, nullable=False)
-    pe: Mapped[float | None] = mapped_column(Float, nullable=True)
-    pe_ttm: Mapped[float | None] = mapped_column(Float, nullable=True)
-    pb: Mapped[float | None] = mapped_column(Float, nullable=True)
-    total_mv: Mapped[float | None] = mapped_column(Float, nullable=True)
-
-
 class StockIndustry(Base, UUIDMixin, TimestampMixin):
     """个股行业分类（新浪行业节点），供选股报告/深判上下文使用。"""
 

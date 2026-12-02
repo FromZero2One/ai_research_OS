@@ -144,7 +144,7 @@ PostgreSQL 用 schema 做模块隔离，初始化 SQL 见 `docker/init.sql`：
 | Schema | 表 |
 |--------|-----|
 | `company` | companies（company_tags 表保留，ORM 已删） |
-| `market` | stock_prices, financial_metrics（含 announcement_date，PIT）, valuation_history（估值历史，PE/PB 分位源）, stock_industry（申万/新浪行业）, data_freshness |
+| `market` | stock_prices, financial_metrics（含 announcement_date，PIT）, stock_industry（申万/新浪行业）, data_freshness |
 | `document` | documents, document_chunks（含 content_type：mda/risk/notes/announcement/other） |
 | `research` / `portfolio` / `ai` | **代码已删除（2026-11-24），表保留未清理** |
 | `core` | event_log（只写审计；task_records/observations 表为已删模块残留） |

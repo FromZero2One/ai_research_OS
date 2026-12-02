@@ -145,7 +145,7 @@ Visit **http://localhost:5173** — the Screener workspace（价值推荐清单�
 判定链路（现口径）：确定性初筛（量化规则）→ 事实检查三检查器（审计意见/诉讼/现金覆盖，`fact_checks.py`）→ 确定性判定落 `ScreenerJudgement`（历史明细仍可查）→ 三段报告。历史评估快照中的深判数据仅作存档。详见 [backend/README.md](backend/README.md)「选股数据底座与预设评估」。
 
 总体：后端测试随两次瘦身删除了 research/portfolio/ai 及组合/表现/取消/近似命中相关用例；前端 vue-tsc/build 通过（2026-11-25 二次瘦身后验证）。改动文件 ruff 通过（仓库仍保留历史 E501 债务）。
-已知缺口：①知识库已入库 103 份年报（55,135 切片），事实性标准（审计意见/诉讼/现金覆盖）走 `fact_checks.py` 确定性判定，叙事类标准已随深判退役不再进入执行路径；②回测为脚本直调纯函数（`tools/run_backtest_queue.py`，需 `BACKTEST_MYSQL_URL`，结果落 JSON），service 层已删除；③行情已覆盖主板 2,111/2,111、全库 5,313 只；④`valuation_history` 为空且上游 `stock_a_indicator_lg` 本机无数据，估值历史分位暂未接入选股。其余历史缺口见 [memory/ai-research-os-session.md](memory/ai-research-os-session.md)。
+已知缺口：①知识库已入库 103 份年报（55,135 切片），事实性标准（审计意见/诉讼/现金覆盖）走 `fact_checks.py` 确定性判定，叙事类标准已随深判退役不再进入执行路径；②回测为脚本直调纯函数（`tools/run_backtest_queue.py`，需 `BACKTEST_MYSQL_URL`，结果落 JSON），service 层已删除；③行情已覆盖主板 2,111/2,111、全库 5,313 只；④`valuation_history` 空表已删除（2026-12-02，估值分位裁撤，见迁移 b1c9e5a7d3f2），估值历史分位如将来重拾需重建管道。其余历史缺口见 [memory/ai-research-os-session.md](memory/ai-research-os-session.md)。
 
 ## API (when backend is running)
 
@@ -183,7 +183,7 @@ Visit **http://localhost:5173** — the Screener workspace（价值推荐清单�
 | 方向 | 状态 | 内容 |
 |---|---|---|
 | ~~数据质量看板~~ | ✅ | 覆盖矩阵 `GET /market/freshness/coverage` + Market 页卡片 |
-| ~~比率层 + 历史分位~~ | ⚰️ 2026-11-26 退役 | 曾经：`market/ratio_service.py` 派生比率 + PE/PB 历史分位（`/market/ratios*`）。整链零消费（CompanyDetail 卡片随公司中心退役），已随七次简化删除；`valuation_history` 表保留 |
+| ~~比率层 + 历史分位~~ | ⚰️ 2026-11-26 退役，2026-12-02 表删除 | 曾经：`market/ratio_service.py` 派生比率 + PE/PB 历史分位（`/market/ratios*`）。整链零消费（CompanyDetail 卡片随公司中心退役），已随七次简化删除；`valuation_history` 空表 2026-12-02 删除（迁移 b1c9e5a7d3f2） |
 | ~~覆盖矩阵定性维度~~ | ✅ 2026-10-15 | 矩阵新增定性列：已索引文档含 mda/risk 切片 → ok；仅已索引 → partial；无 → missing；纳入 worst_health |
 | ~~预设标准库（Screener v1.5）~~ | ✅ 2026-10-24 | 42 指标（TTM 估值 + 现金流质量 + 因子深度 + 银行/保险专属）+ 8 内置预设（含银行/保险价值）+ 组合模式；股票池卫生；申万行业分类与金融行业隔离；回测风险指标（Sharpe/Sortino/Calmar/年化超额） |
 | ~~项目瘦身聚焦价值筛选~~ | ✅ 2026-11-24 | 删除 research/portfolio/ai/dashboard 四模块代码，数据库表保留；文档同步更新 |

@@ -166,7 +166,7 @@ POST /api/v1/screener/runs（mode 必须为 presets）
 | Schema | 表 | 状态 |
 |---|---|---|
 | `company` | companies（company_tags 表保留，ORM 已删） | 活跃（写入口已删，仅读；写入仅剩 seed_data.py） |
-| `market` | stock_prices, financial_metrics（PIT 公告日）, valuation_history（无喂数入口，表保留）, stock_industry, data_freshness | 活跃 |
+| `market` | stock_prices, financial_metrics（PIT 公告日）, stock_industry, data_freshness | 活跃 |
 | `document` | documents, document_chunks（content_type 打标） | 活跃 |
 | `core` | event_log（只写审计；task_records 表为退役队列残留） | 部分活跃 |
 | `screener` | screener_runs, screener_judgements（confidence 列保留恒空）, screener_metric_defs, screener_presets 活跃；screener_rules, screener_portfolios, performance_snapshots, backtest_runs **表保留代码已删** | 部分活跃 |
