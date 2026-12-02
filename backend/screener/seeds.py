@@ -27,6 +27,11 @@ BUILTIN_METRICS: list[dict] = [
     {"key": "debt_to_equity", "name_cn": "负债权益比(%)", "category": "solvency", "data_source": "balance_sheet", "description": "总负债 / 股东权益 × 100（D/E）"},
     {"key": "current_ratio", "name_cn": "流动比率", "category": "solvency", "data_source": "main_finance", "description": "流动资产 / 流动负债"},
     {"key": "quick_ratio", "name_cn": "速动比率", "category": "solvency", "data_source": "main_finance", "description": "(流动资产-存货) / 流动负债"},
+    # 红旗明细（2026-12，zcfz 扩展 + 商誉专题）
+    {"key": "monetary_funds", "name_cn": "货币资金(元)", "category": "red_flag", "data_source": "balance_sheet", "description": "资产负债表货币资金"},
+    {"key": "accounts_receivable", "name_cn": "应收账款(元)", "category": "red_flag", "data_source": "balance_sheet", "description": "资产负债表应收账款"},
+    {"key": "inventory", "name_cn": "存货(元)", "category": "red_flag", "data_source": "balance_sheet", "description": "资产负债表存货"},
+    {"key": "goodwill_ratio", "name_cn": "商誉/净资产(%)", "category": "red_flag", "data_source": "goodwill", "description": "商誉占净资产比例（东财商誉专题；0 = 无商誉）"},
     # 现金流量表
     {"key": "operating_cash_flow", "name_cn": "经营现金流净额(元)", "category": "cashflow", "data_source": "cash_flow", "description": "经营活动产生的现金流量净额"},
     # 营运效率（F10 主要指标）
@@ -199,6 +204,23 @@ BUILTIN_PRESETS: list[dict] = [
                 # 金融股不适用工业口径现金比率，豁免
                 "exempt_financial_type": ["bank", "insurance", "other"],
             },
+            # 财务红旗（2026-12）：应收/存货增速背离、商誉占比。
+            # 阈值语义：增速差（pct）；金融股应收/存货/商誉口径不适用，豁免。
+            {
+                "type": "fact_check", "check": "receivable_divergence",
+                "threshold": 20.0,
+                "exempt_financial_type": ["bank", "insurance", "other"],
+            },
+            {
+                "type": "fact_check", "check": "inventory_divergence",
+                "threshold": 20.0,
+                "exempt_financial_type": ["bank", "insurance", "other"],
+            },
+            {
+                "type": "fact_check", "check": "goodwill_ratio",
+                "threshold": 30.0,
+                "exempt_financial_type": ["bank", "insurance", "other"],
+            },
         ],
         "suggested_pool": "all",
     },
@@ -216,7 +238,27 @@ BUILTIN_PRESETS: list[dict] = [
             {"metric": "pe", "op": "<", "value": 40, "missing_data_policy": _EX},
             {"metric": "market_cap", "op": ">", "value": 2e10, "missing_data_policy": _EX},
         ],
-        "qualitative": ["盈利具有持续性", "存在护城河", "无重大违规", "重视股东回报"],
+        "qualitative": [
+            "盈利具有持续性",
+            "存在护城河",
+            "无重大违规",
+            "重视股东回报",
+            {
+                "type": "fact_check", "check": "receivable_divergence",
+                "threshold": 20.0,
+                "exempt_financial_type": ["bank", "insurance", "other"],
+            },
+            {
+                "type": "fact_check", "check": "inventory_divergence",
+                "threshold": 20.0,
+                "exempt_financial_type": ["bank", "insurance", "other"],
+            },
+            {
+                "type": "fact_check", "check": "goodwill_ratio",
+                "threshold": 30.0,
+                "exempt_financial_type": ["bank", "insurance", "other"],
+            },
+        ],
         "suggested_pool": "all",
     },
     {

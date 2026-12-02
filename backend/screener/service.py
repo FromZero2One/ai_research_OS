@@ -199,6 +199,65 @@ def _latest_financials(entries: list) -> dict[str, float]:
     return {k: v[1] for k, v in best.items()}
 
 
+_GROWTH_BASE_METRICS = frozenset({"accounts_receivable", "inventory", "revenue"})
+
+
+async def _growth_inputs(
+    db: AsyncSession,
+    tickers: list[str],
+    year: int,
+    period: str,
+) -> dict[str, dict[str, float]]:
+    """候选股红旗增速输入：应收/存货同比增速（%，本期 vs 去年同期）。
+
+    只查候选（10-30 只）× 3 指标 × 2 期，SQL 面很小。
+    缺去年同期 → 该 ticker 无增速条目（检查按缺数 not_found 处理）。
+    """
+    if not tickers:
+        return {}
+    from market.models import FinancialMetric
+
+    stmt = select(
+        FinancialMetric.ticker,
+        FinancialMetric.fiscal_year,
+        FinancialMetric.metric_name,
+        FinancialMetric.metric_value,
+    ).where(
+        FinancialMetric.ticker.in_(tickers),
+        FinancialMetric.metric_name.in_(_GROWTH_BASE_METRICS),
+        FinancialMetric.fiscal_year.in_((year, year - 1)),
+        FinancialMetric.fiscal_period == period,
+    )
+    by_ticker_year: dict[tuple[str, int], dict[str, float]] = {}
+    for ticker, fy, metric, value in (await db.execute(stmt)).all():
+        if value is None:
+            continue
+        by_ticker_year.setdefault((ticker, fy), {})[metric] = float(value)
+
+    out: dict[str, dict[str, float]] = {}
+    for (ticker, fy), vals in by_ticker_year.items():
+        prev = by_ticker_year.get((ticker, fy - 1))
+        if not prev:
+            continue
+        growth: dict[str, float] = {}
+        for metric in ("accounts_receivable", "inventory"):
+            cur_v = vals.get(metric)
+            prev_v = prev.get(metric)
+            if cur_v is not None and prev_v not in (None, 0):
+                name = (
+                    "receivable_growth"
+                    if metric == "accounts_receivable"
+                    else "inventory_growth"
+                )
+                growth[name] = (cur_v / prev_v - 1.0) * 100
+        cur_rev, prev_rev = vals.get("revenue"), prev.get("revenue")
+        if cur_rev is not None and prev_rev not in (None, 0):
+            growth["revenue_growth"] = (cur_rev / prev_rev - 1.0) * 100
+        if growth:
+            out[ticker] = growth
+    return out
+
+
 def metrics_without_any_data(needed: set[str], financials: dict[str, list]) -> list[str]:
     """needed 中在已加载财务数据里完全没有出现的指标（快照字段除外）。
 
@@ -496,6 +555,14 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
             for fc in fact_checks
             if fc.get("check") == "cash_coverage"
         }
+        # 红旗检查所需底层指标（增速自算要两期底数；商誉直读 goodwill_ratio）
+        if any(
+            fc.get("check") in ("receivable_divergence", "inventory_divergence")
+            for fc in fact_checks
+        ):
+            fact_metrics |= {"accounts_receivable", "inventory", "revenue", "total_assets"}
+        if any(fc.get("check") == "goodwill_ratio" for fc in fact_checks):
+            fact_metrics.add("goodwill_ratio")
         check_metrics = required_data_metrics(needed_metrics)
         load_metrics = required_data_metrics(needed_metrics | _RANKING_METRICS) | fact_metrics
         await _ensure_market_data(db, load_metrics)
@@ -573,11 +640,24 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
         company_ids = (
             await _resolve_company_ids(db, [c["ticker"] for c in candidates]) if fact_checks else {}
         )
+        # 红旗增速输入：候选层小查询（应收/存货同比），metric 缺数 → 检查 not_found
+        fact_needs_growth = any(
+            fc.get("check") in ("receivable_divergence", "inventory_divergence")
+            for fc in fact_checks
+        )
+        growth_map: dict[str, dict[str, float]] = {}
+        if fact_needs_growth and candidates:
+            growth_map = await _growth_inputs(
+                db, [c["ticker"] for c in candidates], _year, _period
+            )
 
         judgements: list[dict] = []
         for cand in candidates:
             if fact_checks:
                 fin = _latest_financials(financials.get(cand["ticker"], []))
+                for gname, gval in growth_map.get(cand["ticker"], {}).items():
+                    # 自算营收增速仅作 yjbb revenue_growth 缺失时的 fallback
+                    fin.setdefault(gname, gval)
                 fact_results = await run_fact_checks(
                     fact_checks,
                     knowledge,

@@ -88,10 +88,12 @@ YJBB_ROW_MAP: dict[str, str] = {
 
 
 def parse_zcfz_row(row: dict, fiscal_year: int, fiscal_period: str) -> list[FinancialMetricEntry]:
-    """全市场资产负债表行（stock_zcfz_em 列）→ total_assets / total_liabilities / debt_to_equity / current_ratio。
+    """全市场资产负债表行（stock_zcfz_em 列）→ 资产负债/流动性/红旗明细指标。
 
     debt_to_equity = 总负债 / 股东权益合计 × 100（比直接用"资产负债率"更少一层数据源换算）。
     current_ratio：datacenter CURRENT_RATIO = 流动比率 × 100，除回 100 还原倍数。
+    红旗明细（2026-12 增）：monetary_funds / accounts_receivable / inventory，
+    供应收/存货增速背离红旗检查用。
     """
     entries: list[FinancialMetricEntry] = []
     notice = _notice_date(row)
@@ -117,7 +119,34 @@ def parse_zcfz_row(row: dict, fiscal_year: int, fiscal_period: str) -> list[Fina
     cr = _num(row.get("CURRENT_RATIO"))
     if cr is not None:
         _add("current_ratio", cr / 100)
+    _add("monetary_funds", _num(row.get("资产-货币资金")))
+    _add("accounts_receivable", _num(row.get("资产-应收账款")))
+    _add("inventory", _num(row.get("资产-存货")))
     return entries
+
+
+def parse_sy_row(row: dict, fiscal_year: int, fiscal_period: str) -> list[FinancialMetricEntry]:
+    """商誉专题行（stock_sy_em 列）→ goodwill_ratio（商誉/净资产，百分比口径）。
+
+    接口「商誉占净资产比例」是小数（0.0288 = 2.88%），×100 归一到与
+    debt_to_equity 等一致的百分比口径。资不抵债股可为负（pass 语义正确，
+    资不抵债由偿债指标拦截）。
+    注意：stock_sy_em 只列**有商誉**的公司；无商誉公司不入本表，
+    由 ingest_marketwide_sy 用同报告期 zcfz 差集显式补 0（缺数据 ≠ 无商誉，
+    否则红旗检查的 not_found 会误杀干净票）。
+    """
+    v = _num(row.get("商誉占净资产比例"))
+    if v is None:
+        return []
+    return [
+        FinancialMetricEntry(
+            fiscal_year=fiscal_year,
+            fiscal_period=fiscal_period,
+            metric_name="goodwill_ratio",
+            metric_value=v * 100,
+            announcement_date=_notice_date(row),
+        )
+    ]
 
 
 def parse_xjll_row(row: dict, fiscal_year: int, fiscal_period: str) -> list[FinancialMetricEntry]:
@@ -343,6 +372,19 @@ async def fetch_xjll_raw(date: str) -> list[dict]:
     return await asyncio.to_thread(_run_child, code, 300)
 
 
+async def fetch_sy_raw(date: str) -> list[dict]:
+    """全市场商誉专题原始行（stock_sy_em——只含**有商誉**的公司）。"""
+    import asyncio
+
+    code = (
+        _AKSHARE_PROLOGUE
+        + "import akshare as ak, json\n"
+        + f"df = ak.stock_sy_em(date={date!r})\n"
+        + 'print("__R__:" + json.dumps(df.to_dict(orient="records"), ensure_ascii=False, default=str))\n'
+    )
+    return await asyncio.to_thread(_run_child, code, 300)
+
+
 async def fetch_main_finance_raw(date: str) -> list[dict]:
     """全市场 F10 主要指标原始行（date 形如 '20260630'）。"""
     import asyncio
@@ -454,6 +496,67 @@ async def ingest_marketwide_xjll(db, date: str) -> int:
             logger.warning("xjll 行入库失败 %s: %s", ticker, e)
     ok = await upsert_metrics_batch(db, collected)
     logger.info("全市场现金流量表入库: %d/%d 家（%d 行）", len(collected), len(raw), ok)
+    return len(collected)
+
+
+async def ingest_marketwide_sy(db, date: str) -> int:
+    """全市场商誉灌库（goodwill_ratio）。
+
+    stock_sy_em 只列有商誉的公司；对全市场（company 表活跃 A 股）做差集，
+    无商誉公司显式补 0——红旗检查里「缺指标」会被判 not_found/insufficient，
+    必须区分「无商誉（0，干净）」和「未入库（缺，存疑）」。
+    """
+    from sqlalchemy import select
+
+    from core.logging import logger
+    from market.models import FinancialMetric
+
+    raw = await fetch_sy_raw(date)
+    year, period = _fiscal(f"{date[:4]}-{date[4:6]}-{date[6:8]} 00:00:00")
+    collected: dict[str, list] = {}
+    has_sy: set[str] = set()
+    for row in raw:
+        ticker = str(row.get("股票代码") or "").strip()
+        if len(ticker) != 6 or not ticker.isdigit():
+            continue
+        try:
+            entries = parse_sy_row(row, fiscal_year=year, fiscal_period=period)
+            if entries:
+                collected.setdefault(ticker, []).extend(entries)
+                has_sy.add(ticker)
+        except Exception as e:  # noqa: BLE001 — 单行失败不阻塞全市场
+            logger.warning("sy 行入库失败 %s: %s", ticker, e)
+
+    # 全市场清单用同报告期 zcfz 的 ticker 集合（同为全市场接口、天然按期对齐；
+    # company/stock_industry 表为空，stock_prices 只剩 233 只不可用）
+    universe = set(
+        (
+            await db.execute(
+                select(FinancialMetric.ticker)
+                .where(
+                    FinancialMetric.metric_name == "total_assets",
+                    FinancialMetric.fiscal_year == year,
+                    FinancialMetric.fiscal_period == period,
+                )
+                .distinct()
+            )
+        ).scalars().all()
+    )
+    zero_count = 0
+    for ticker in universe - has_sy:
+        collected.setdefault(ticker, []).append(
+            FinancialMetricEntry(
+                fiscal_year=year,
+                fiscal_period=period,
+                metric_name="goodwill_ratio",
+                metric_value=0.0,
+            )
+        )
+        zero_count += 1
+    ok = await upsert_metrics_batch(db, collected)
+    logger.info(
+        "全市场商誉入库: %d 家有商誉 + %d 家补零（共 %d 行）", len(has_sy), zero_count, ok
+    )
     return len(collected)
 
 

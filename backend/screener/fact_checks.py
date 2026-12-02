@@ -31,6 +31,9 @@ _CHECK_LABELS = {
     "audit_opinion": "审计意见",
     "litigation": "诉讼/处罚",
     "cash_coverage": "现金覆盖",
+    "receivable_divergence": "应收增速背离",
+    "inventory_divergence": "存货增速背离",
+    "goodwill_ratio": "商誉/净资产",
 }
 
 
@@ -202,6 +205,128 @@ def _check_cash_coverage_sync(check: dict, financials: dict, financial_type: str
     }
 
 
+def _red_flag_ratio_check(
+    check: dict,
+    financials: dict,
+    check_name: str,
+    metric: str,
+    *,
+    compare_metric: str | None = None,
+    financial_type: str | None = None,
+    absolute_metric: str | None = None,
+    ratio_floor: float = 0.05,
+) -> dict:
+    """红旗数值检查通用模板（与 cash_coverage 同模式：财务数字直算，缺数 → not_found）。
+
+    三类语义：
+    - compare_metric 为 None：单指标阈值——value > threshold → fail（goodwill_ratio）。
+    - compare_metric 给定：背离——value - financials[compare_metric] > threshold
+      → fail（应收/存货增速 vs 营收增速，单位同为 %）。
+      **占比护栏**：absolute_metric（原值，如应收账款）/ total_assets < ratio_floor
+      → 直接 pass（小基数同比失真：茅台应收 1.1% 总资产，增速 +1328% 无意义）。
+    """
+    exempt_types = check.get("exempt_financial_type") or []
+    if financial_type and financial_type in exempt_types:
+        return {
+            "check": check_name,
+            "result": "exempt",
+            "evidence": "",
+            "citation": None,
+            "detail": "不适用（该类型公司不适用此口径，已豁免）",
+            "criterion": _CHECK_LABELS.get(check_name, check_name),
+            "hit": True,
+        }
+    threshold = float(check.get("threshold") or 0.0)
+    value = financials.get(metric)
+    try:
+        fv = float(value)
+    except (TypeError, ValueError):
+        return _not_found(check_name, f"缺少指标 {metric}，无法计算")
+    if compare_metric is not None:
+        # 占比护栏：绝对规模太小，增速无意义（小基数同比放大）
+        if absolute_metric is not None:
+            abs_val = financials.get(absolute_metric)
+            total = financials.get("total_assets")
+            try:
+                share = float(abs_val) / float(total) if total else None
+            except (TypeError, ValueError, ZeroDivisionError):
+                share = None
+            if share is not None and share < ratio_floor:
+                return {
+                    "check": check_name,
+                    "result": "pass",
+                    "evidence": "",
+                    "citation": None,
+                    "detail": (
+                        f"占总资产 {share:.1%}（< {ratio_floor:.0%}），"
+                        "基数过小增速失真，不判背离"
+                    ),
+                    "criterion": _CHECK_LABELS.get(check_name, check_name),
+                    "hit": True,
+                }
+        base = financials.get(compare_metric)
+        try:
+            fb = float(base)
+        except (TypeError, ValueError):
+            return _not_found(check_name, f"缺少对比指标 {compare_metric}，无法计算")
+        spread = fv - fb
+        result = "fail" if spread > threshold else "pass"
+        detail = (
+            f"增速 {fv:.1f}% vs 营收增速 {fb:.1f}%，背离 {spread:+.1f}pct"
+            + ("" if result == "pass" else f"（阈值 {threshold:.0f}pct）")
+        )
+    else:
+        spread = fv
+        result = "fail" if fv > threshold else "pass"
+        detail = f"{fv:.1f}%（阈值 {threshold:.0f}%）"
+    return {
+        "check": check_name,
+        "result": result,
+        "evidence": "",
+        "citation": None,
+        "detail": detail,
+        "criterion": _CHECK_LABELS.get(check_name, check_name),
+        "hit": result == "pass",
+    }
+
+
+def _check_receivable_divergence_sync(
+    check: dict, financials: dict, financial_type: str | None
+) -> dict:
+    """应收增速背离：应收账款同比增速 − 营收同比增速 > 阈值 → fail。
+
+    阈值随 check 传入（默认 20pct）；增速由 service 层从多期 entries 预计算。
+    占比护栏：应收/总资产 < 5% 时不判（小基数同比失真）。
+    """
+    return _red_flag_ratio_check(
+        check, financials, "receivable_divergence", "receivable_growth",
+        compare_metric="revenue_growth", financial_type=financial_type,
+        absolute_metric="accounts_receivable",
+    )
+
+
+def _check_inventory_divergence_sync(
+    check: dict, financials: dict, financial_type: str | None
+) -> dict:
+    """存货增速背离：存货同比增速 − 营收同比增速 > 阈值 → fail。
+
+    占比护栏：存货/总资产 < 10%（存货天然占比高，护栏相应放宽）。
+    """
+    floor = float(check.get("ratio_floor") or 0.10)
+    return _red_flag_ratio_check(
+        check, financials, "inventory_divergence", "inventory_growth",
+        compare_metric="revenue_growth", financial_type=financial_type,
+        absolute_metric="inventory", ratio_floor=floor,
+    )
+
+
+def _check_goodwill_ratio_sync(check: dict, financials: dict, financial_type: str | None) -> dict:
+    """商誉/净资产：goodwill_ratio > 阈值 → fail（0 = 无商誉，干净）。"""
+    return _red_flag_ratio_check(
+        check, financials, "goodwill_ratio", "goodwill_ratio", financial_type=financial_type
+    )
+
+
 async def run_fact_checks(
     checks: list[dict],
     knowledge,
@@ -222,6 +347,16 @@ async def run_fact_checks(
         name = check.get("check")
         if name == "cash_coverage":
             results.append(_check_cash_coverage_sync(check, financials or {}, financial_type))
+        elif name == "receivable_divergence":
+            results.append(
+                _check_receivable_divergence_sync(check, financials or {}, financial_type)
+            )
+        elif name == "inventory_divergence":
+            results.append(
+                _check_inventory_divergence_sync(check, financials or {}, financial_type)
+            )
+        elif name == "goodwill_ratio":
+            results.append(_check_goodwill_ratio_sync(check, financials or {}, financial_type))
         elif name in ("audit_opinion", "litigation") and knowledge is not None and company_id:
             fn = _check_audit_opinion if name == "audit_opinion" else _check_litigation
             tasks[idx] = asyncio.ensure_future(fn(knowledge, company_id))
