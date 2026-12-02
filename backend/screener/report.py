@@ -118,6 +118,39 @@ def _criterion_matches_item(criterion: str, item: str) -> bool:
     return item in criterion or criterion in item
 
 
+def _fmt_outcome_summary(rows: list[dict]) -> list[str]:
+    """outcome 行（含 ticker/horizon/ret/excess/status）→ 命中率段 markdown 行。"""
+    if not rows:
+        return []
+    labels = {"1m": "1个月", "3m": "3个月", "6m": "6个月"}
+    body: list[str] = []
+    for horizon in ("1m", "3m", "6m"):
+        subset = [r for r in rows if r.get("horizon") == horizon and r.get("excess") is not None]
+        if not subset:
+            continue
+        n = len(subset)
+        wins = sum(1 for r in subset if r["excess"] > 0)
+        avg_excess = sum(r["excess"] for r in subset) / n
+        rets = [r["ret"] for r in subset if r.get("ret") is not None]
+        avg_ret = sum(rets) / len(rets) if rets else None
+        body.append(
+            f"| {labels.get(horizon, horizon)} | {n} | {wins}/{n}（{wins / n:.0%}） | "
+            f"{avg_excess:+.2%} | "
+            + (f"{avg_ret:+.2%}" if avg_ret is not None else "-")
+            + " |"
+        )
+    if not body:
+        return []
+    return [
+        "## 历史命中率（同口径往轮推荐，前瞻跟踪）",
+        "",
+        "| 期限 | 样本数 | 跑赢基准 | 平均超额 | 平均收益 |",
+        "|---|---|---|---|---|",
+        *body,
+        "",
+    ]
+
+
 def build_report(
     run: dict,
     judgements: list[dict],
@@ -129,6 +162,7 @@ def build_report(
     has_qualitative: bool = False,
     prev_recommendations: set[str] | None = None,
     prev_finished_at: str | None = None,
+    outcome_rows: list[dict] | None = None,
 ) -> str:
     """生成选股报告 Markdown。
 
@@ -429,4 +463,7 @@ def build_report(
         lines.append(f"- 移出 {len(removed)} 只：{_names(removed)}")
         lines.append(f"- 连续推荐 {len(kept)} 只：{_names(kept)}")
         lines.append("")
+
+    if outcome_rows:
+        lines.extend(_fmt_outcome_summary(outcome_rows))
     return "\n".join(lines)

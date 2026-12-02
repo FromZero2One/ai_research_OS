@@ -98,6 +98,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
         register_job("market_data_update", market_data_update)
         register_job("financial_data_update", financial_data_update)
         register_job("screener_schedule", scheduled_screener_update)
+        from screener.outcomes import backfill_outcomes
+
+        register_job("outcomes_backfill", backfill_outcomes)
         start_scheduler()
         logger.info("Scheduler started (enabled=%s)", settings.SCHEDULER_ENABLED)
     else:

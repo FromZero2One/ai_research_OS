@@ -36,7 +36,11 @@
 > 任务分为：**本期执行 4 项**（对应 execution-plan v3 的 T1–T4）｜
 > **挂观察**（触发条件出现再做）｜**已砍**（含理由，防止将来反复）。
 
-### 本期执行（约 4~5 工作日，详见 execution-plan v3）
+### 本期执行（约 3 个工作日，详见 execution-plan v3.1）
+
+#### T0 — 删除 valuation_history 孤儿表（✅ 2026-12-02）
+
+- **完成**：模型类删除、drop 迁移 `b1c9e5a7d3f2`（线性链 head，upgrade/downgrade 双向实测通过）、conftest ALL_TABLES 同步、文档 4 处更新；ruff 绿 + 快速子集 95 passed（全量回归因 10 分钟超时中止，以子集覆盖爆炸半径）。提交 `d26dd95`。
 
 #### T1 — 推荐结果前瞻跟踪（P0 ★★★）
 

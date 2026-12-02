@@ -192,6 +192,7 @@ ALL_TABLES = [
     "document.document_chunks",
     "core.event_log",
     "screener.screener_judgements",
+    "screener.run_outcomes",
     "screener.screener_runs",
 ]
 

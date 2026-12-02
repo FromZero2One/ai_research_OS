@@ -119,6 +119,13 @@ def start_scheduler() -> AsyncIOScheduler:
             settings.SCREENER_SCHEDULE,
         )
 
+    # Register outcomes backfill (weekdays 8:00, before data-sync window)
+    if hasattr(settings, "OUTCOMES_BACKFILL_SCHEDULE") and settings.OUTCOMES_BACKFILL_SCHEDULE:
+        _add_cron_job(
+            "outcomes_backfill",
+            settings.OUTCOMES_BACKFILL_SCHEDULE,
+        )
+
     if _scheduler.get_jobs():
         _scheduler.start()
         logger.info("Scheduler started with %d job(s)", len(_scheduler.get_jobs()))

@@ -18,7 +18,7 @@ from core.event_service import EventLogger
 from core.logging import logger
 from screener import screening
 from screener.industry_ranking import compute_industry_percentiles
-from screener.models import ScreenerJudgement, ScreenerRun
+from screener.models import RunOutcome, ScreenerJudgement, ScreenerRun
 from screener.pool import filter_pool
 from screener.report import build_report, report_path_for
 from screener.rules_schema import hash_criteria
@@ -628,6 +628,26 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
             prev_recommendations = set(prev_rows)
             prev_finished_at = (prev_row.finished_at or "")[:10]  # ISO 串截日期，报告标题可读
 
+        # 历史命中率：同口径（criteria_hash + mode）往轮推荐的前瞻跟踪聚合
+        outcome_rows: list[dict] = []
+        outcome_query = (
+            select(
+                RunOutcome.horizon,
+                RunOutcome.ret,
+                RunOutcome.excess,
+            )
+            .join(ScreenerRun, RunOutcome.run_id == ScreenerRun.id)
+            .where(
+                ScreenerRun.criteria_hash == run.criteria_hash,
+                ScreenerRun.mode == run.mode,
+                ScreenerRun.id != run.id,
+            )
+        )
+        outcome_rows = [
+            {"horizon": h, "ret": r, "excess": e}
+            for h, r, e in (await db.execute(outcome_query)).all()
+        ]
+
         report = build_report(
             {
                 "id": str(run.id),
@@ -644,6 +664,7 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
             has_qualitative=bool(fact_checks),
             prev_recommendations=prev_recommendations,
             prev_finished_at=prev_finished_at,
+            outcome_rows=outcome_rows,
         )
         path = report_path_for(str(run.id))
         path.parent.mkdir(parents=True, exist_ok=True)
