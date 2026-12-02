@@ -11,6 +11,8 @@
 > **2026-11-25 三次简化（深判退役）**：LLM 深判整体退役（叙事标准不再进入执行路径）、变化日报/失败告警 Webhook 全删、回测去框架化（脚本直调纯函数落 JSON）、死端点清理（CSV 导出/自选推送）、历史排查脚本归档 `backend/tools/archive/`。运行链路 = compose → 确定性初筛 + fact_checks → 三段报告 → `latest-report`，零 LLM 依赖（知识库问答除外）。设计见 `docs/superpowers/specs/2026-11-25-llm-retire-simplify-design.md`。
 >
 > **2026-11-26 六次简化**：知识库问答退役（删 `/knowledge/ask`、`/knowledge/llm/models` 与 `core/adapters/llm.py`、`core/llm_usage.py`，全系统零 LLM，仅 Ollama embedding 保留）；公司中心退役（删 CRUD/thesis/watch API 与前端公司页，仅保留 `GET /companies` 供文档中心「关联公司」下拉）；删 `market/service/news_service.py` 与 `ScreenerBacktestRun` ORM 类（表保留）；券商口径修复（cash_coverage 支持 `exempt_financial_type` 豁免）；报告新增「较上一轮」轮次对比；confidence 字段退役（列保留恒空）；8 内置预设带证据分层元数据（`PRESET_EVIDENCE`），`SCREENER_SCHEDULE_PRESETS` 默认改 `financial,value`。
+>
+> **2026-12-02 优化批次（T0–T4，见 docs/plan/optimization-roadmap.md）**：删 valuation_history 孤儿表；新增前瞻跟踪闭环（`run_outcomes` 表 + 工作日 8:00 回填任务 + 报告历史命中率段）；事实检查扩至六项（新增应收/存货增速背离、商誉/净资产红旗，带小基数占比护栏，深度价值/GARP 预设已挂）；分红送转三年数据入库（`dividend_yield`/`payout_ratio` 仅注册口径未挂规则）；回测改封顶等权（单票 ≤10%）并在结果 meta 如实标注局限。
 
 ## 文档
 
@@ -57,7 +59,7 @@
 | **Market Center** | 股价、财务、估值、比率层（无分析） | yfinance / AKShare |
 | **Document Center** | 上传 → 解析 → 切片 → 嵌入 → 索引（年报 PDF 表格结构化）；仅保留 `GET /companies` 供「关联公司」下拉（Company 表与 ORM 保留，screener 数据质量统计/market search 仍读） | PyMuPDF + pdfplumber + BGE-M3 |
 | **Knowledge Center** | 混合 RAG：稠密 + 稀疏 + 重排——事实检查证据来源（知识库问答已退役） | Qdrant + BM25 + RRF + BGE Reranker |
-| **Screener** | 42 指标 + 8 内置预设选股（预设只读、唯一运行入口）、确定性初筛 + 事实检查三检查器（审计意见/诉讼/现金覆盖，券商口径豁免）、三段报告 + 轮次对比、`latest-report` 报告指针；无 LLM、无 Webhook、无 CSV 导出 | AKShare 纯确定性 |
+| **Screener** | 48 指标 + 8 内置预设选股（预设只读、唯一运行入口）、确定性初筛 + 事实检查六检查器（审计意见/诉讼/现金覆盖/应收背离/存货背离/商誉，金融口径豁免）、前瞻跟踪闭环（run_outcomes 真实命中率 + 定时回填）、三段报告 + 轮次对比、`latest-report` 报告指针；无 LLM、无 Webhook、无 CSV 导出 | AKShare 纯确定性 |
 
 > **Screener 数据管道（2026-10-22）**：全市场快照走新浪源（东财风控应对）；财务三表（业绩/资产负债/现金流）均为市场级一次调用（~5000 只/期），不再逐只拉取；流动/速动/周转/成长率走东财 F10 主要指标（`RPT_F10_FINANCE_MAINFINADATA`）分页补采。已知缺口见 Roadmap。
 
