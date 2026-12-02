@@ -166,6 +166,47 @@ def parse_xjll_row(row: dict, fiscal_year: int, fiscal_period: str) -> list[Fina
     ]
 
 
+def parse_fhps_row(row: dict, fiscal_year: int, fiscal_period: str) -> list[FinancialMetricEntry]:
+    """分红送转行（stock_fhps_em 列，年度报告期）→ dividend_yield / payout_ratio。
+
+    接口口径：股息率是小数（0.02312 = 2.312%）×100 归一；
+    现金分红比例是「每10股派现 X 元」→ /10 得每股分红；
+    payout_ratio = 每股分红 / 每股收益 × 100。
+    无现金分红行（纯送转/无方案）不产条目——「没分红」对红旗/回报检查是
+    真实信息，但不入库（该期无分红方案 ≠ 指标为 0，避免覆盖历史年度值）。
+    """
+    entries: list[FinancialMetricEntry] = []
+    notice = row.get("最新公告日期")
+    if isinstance(notice, str) and notice[:4].isdigit():
+        try:
+            from datetime import date as _date
+
+            notice = _date.fromisoformat(notice[:10])
+        except ValueError:
+            notice = None
+    notice_val = notice if not isinstance(notice, str) else None
+
+    def _add(metric: str, value: float | None) -> None:
+        if value is not None:
+            entries.append(
+                FinancialMetricEntry(
+                    fiscal_year=fiscal_year,
+                    fiscal_period=fiscal_period,
+                    metric_name=metric,
+                    metric_value=value,
+                    announcement_date=notice_val,
+                )
+            )
+
+    yield_raw = _num(row.get("现金分红-股息率"))
+    _add("dividend_yield", yield_raw * 100 if yield_raw is not None else None)
+    per10 = _num(row.get("现金分红-现金分红比例"))
+    eps = _num(row.get("每股收益"))
+    if per10 is not None and eps:
+        _add("payout_ratio", (per10 / 10) / eps * 100)
+    return entries
+
+
 def parse_yjbb_rows(
     rows: list[dict], fiscal_year: int, fiscal_period: str
 ) -> list[FinancialMetricEntry]:
@@ -385,6 +426,19 @@ async def fetch_sy_raw(date: str) -> list[dict]:
     return await asyncio.to_thread(_run_child, code, 300)
 
 
+async def fetch_fhps_raw(date: str) -> list[dict]:
+    """全市场分红送转原始行（stock_fhps_em，**年度**报告期 date 形如 '20251231'）。"""
+    import asyncio
+
+    code = (
+        _AKSHARE_PROLOGUE
+        + "import akshare as ak, json\n"
+        + f"df = ak.stock_fhps_em(date={date!r})\n"
+        + 'print("__R__:" + json.dumps(df.to_dict(orient="records"), ensure_ascii=False, default=str))\n'
+    )
+    return await asyncio.to_thread(_run_child, code, 300)
+
+
 async def fetch_main_finance_raw(date: str) -> list[dict]:
     """全市场 F10 主要指标原始行（date 形如 '20260630'）。"""
     import asyncio
@@ -557,6 +611,32 @@ async def ingest_marketwide_sy(db, date: str) -> int:
     logger.info(
         "全市场商誉入库: %d 家有商誉 + %d 家补零（共 %d 行）", len(has_sy), zero_count, ok
     )
+    return len(collected)
+
+
+async def ingest_marketwide_fhps(db, date: str) -> int:
+    """全市场分红送转灌库（dividend_yield / payout_ratio，年度报告期）。
+
+    date 形如 '20251231'——fhps_em 只接受年度报告期，季报无分红方案。
+    只产实际有现金分红的行；股票代码列名为「代码」（区别于 zcfz/sy）。
+    """
+    from core.logging import logger
+
+    raw = await fetch_fhps_raw(date)
+    year = int(date[:4])
+    collected: dict[str, list] = {}
+    for row in raw:
+        ticker = str(row.get("代码") or "").strip()
+        if len(ticker) != 6 or not ticker.isdigit():
+            continue
+        try:
+            entries = parse_fhps_row(row, fiscal_year=year, fiscal_period="Q4")
+            if entries:
+                collected.setdefault(ticker, []).extend(entries)
+        except Exception as e:  # noqa: BLE001 — 单行失败不阻塞全市场
+            logger.warning("fhps 行入库失败 %s: %s", ticker, e)
+    ok = await upsert_metrics_batch(db, collected)
+    logger.info("全市场分红送转入库: %d/%d 家（%d 行）", len(collected), len(raw), ok)
     return len(collected)
 
 

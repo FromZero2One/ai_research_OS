@@ -32,6 +32,9 @@ BUILTIN_METRICS: list[dict] = [
     {"key": "accounts_receivable", "name_cn": "应收账款(元)", "category": "red_flag", "data_source": "balance_sheet", "description": "资产负债表应收账款"},
     {"key": "inventory", "name_cn": "存货(元)", "category": "red_flag", "data_source": "balance_sheet", "description": "资产负债表存货"},
     {"key": "goodwill_ratio", "name_cn": "商誉/净资产(%)", "category": "red_flag", "data_source": "goodwill", "description": "商誉占净资产比例（东财商誉专题；0 = 无商誉）"},
+    # 股东回报（2026-12，fhps 年度分红送转）
+    {"key": "dividend_yield", "name_cn": "股息率(%)", "category": "dividend", "data_source": "dividends", "description": "年度现金分红股息率（口径仅入库，未入预设规则）"},
+    {"key": "payout_ratio", "name_cn": "分红率(%)", "category": "dividend", "data_source": "dividends", "description": "每股分红 / 每股收益 × 100（口径仅入库，未入预设规则）"},
     # 现金流量表
     {"key": "operating_cash_flow", "name_cn": "经营现金流净额(元)", "category": "cashflow", "data_source": "cash_flow", "description": "经营活动产生的现金流量净额"},
     # 营运效率（F10 主要指标）
