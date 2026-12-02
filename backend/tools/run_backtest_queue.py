@@ -178,7 +178,11 @@ async def run_preset_backtest(db, preset: CriteriaPreset) -> dict:
             cost_buy=cost_buy,
             cost_sell=cost_sell,
         )
-        period_ret = sum(h["return"] for h in holdings) / len(holdings)
+        # 封顶等权：单票权重 ≤ 10%，超出部分以现金持有（等权 5% 时无封顶触发）
+        weights = backtest.capped_equal_weights(len(holdings), cap=0.10)
+        period_ret = backtest.weighted_period_return(
+            [h["return"] for h in holdings], weights
+        )
 
         # 基准同期收益（bench 在循环外已拉取一次，此处复用）
         bench_ret = backtest_data._bench_return(bench, rdate, sell_date)
@@ -207,6 +211,15 @@ async def run_preset_backtest(db, preset: CriteriaPreset) -> dict:
     result["preset_name"] = preset.name
     result["start"] = start.isoformat()
     result["end"] = end.isoformat()
+    result["meta"] = {
+        "weighting": "capped_equal (cap=10%, 超出部分现金持有)",
+        "total_cost_roundtrip": f"{(1 + cost_buy) * (1 - cost_sell) - 1:+.4%}",
+        "years": YEARS,
+        "limitations": [
+            "回测年限受本地历史数据限制（2021Q3 起财务数据，约 3 年）",
+            "存在幸存者偏差：已退市股票可能不在数据源中",
+        ],
+    }
     result["disclaimers"] = [
         (
             f"已计交易费用：佣金 {settings.BACKTEST_COMMISSION_RATE:.2%}、"

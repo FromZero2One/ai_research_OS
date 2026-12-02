@@ -90,6 +90,34 @@ def select_portfolio(
     return ranked, excluded
 
 
+def capped_equal_weights(n: int, cap: float = 0.10) -> list[float]:
+    """封顶等权：等权 1/n，单票权重超过 cap 时截断。
+
+    等权场景所有票权重相同，只有两种状态：
+    - 1/n ≤ cap：无票超限，原样返回（和恒为 1）
+    - 1/n > cap（即 n < 1/cap）：全体票都超限，统一截到 cap；
+      截断后和 = cap·n < 1，剩余额度没有未超限票可承接 →
+      以现金形式持有（模拟实盘无法强行满仓的约束），权重列表 sum < 1。
+    """
+    if n <= 0:
+        raise ValueError("n 必须 > 0")
+    if cap <= 0 or cap > 1:
+        raise ValueError("cap 必须在 (0, 1]")
+    equal = 1.0 / n
+    if equal <= cap:
+        return [equal] * n
+    return [cap] * n
+
+
+def weighted_period_return(returns: list[float], weights: list[float]) -> float:
+    """加权期收益：sum(w_i * r_i)。权重和 ≤ 1（差额=现金，收益 0）。长度不一致 raise。"""
+    if len(returns) != len(weights):
+        raise ValueError("returns 与 weights 长度不一致")
+    if not returns:
+        return 0.0
+    return sum(w * r for w, r in zip(weights, returns))
+
+
 def compute_holding_returns(
     portfolio: list[dict],
     buy_prices: dict[str, float],
