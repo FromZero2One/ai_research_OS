@@ -80,6 +80,9 @@ include = ["ai*", "api*", "core*", "company*", "market*", "document*", "knowledg
 asyncio_mode = "auto"
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = [
+    "fast: 纯函数测试（不碰DB/网络），日常开发快速回归用",
+]
 
 [tool.mypy]
 python_version = "3.13"

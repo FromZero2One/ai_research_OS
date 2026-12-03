@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
+pytestmark = pytest.mark.fast
+
 from screener.service import metrics_without_any_data
 
 

@@ -7,6 +7,10 @@ child's Python source.
 
 from __future__ import annotations
 
+import pytest
+
+pytestmark = pytest.mark.fast
+
 import os
 
 import pytest

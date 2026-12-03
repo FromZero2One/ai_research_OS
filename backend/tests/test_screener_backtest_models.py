@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
+pytestmark = pytest.mark.fast
+
 
 def test_stock_prices_unique_constraint():
     """market.stock_prices 必须有 (ticker, date) 唯一约束（幂等灌库前提）。"""

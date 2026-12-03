@@ -94,7 +94,9 @@ class TestSchedulerJobs:
 class TestScreenerScheduleFailure:
     """定时选股失败路径：仅记日志，不抛异常，不做任何 Webhook 推送。"""
 
-    async def test_failure_returns_failed_without_raising(self, monkeypatch):
+    async def test_failure_returns_failed_without_raising(
+        self, monkeypatch, test_session
+    ):
         from sqlalchemy import delete
 
         from core.database import managed_session

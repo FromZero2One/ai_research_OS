@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
+pytestmark = pytest.mark.fast
+
 from types import SimpleNamespace
 
 from screener.fact_checks import apply_fact_check_verdict, run_fact_checks

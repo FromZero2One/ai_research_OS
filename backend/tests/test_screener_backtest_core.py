@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-import datetime as dt
-
 import pytest
+
+pytestmark = pytest.mark.fast
+
+import datetime as dt
 
 from screener.backtest import (
     build_disclosure_map,

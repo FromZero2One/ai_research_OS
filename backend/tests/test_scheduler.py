@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import pytest
 
+pytestmark = pytest.mark.fast
+
+import pytest
+
 from core import scheduler
 
 

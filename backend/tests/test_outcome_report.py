@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
+pytestmark = pytest.mark.fast
+
 from screener.report import _fmt_outcome_summary, build_report
 
 RUN = {"id": "r1", "candidate_count": 1, "result_count": 1}

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+pytestmark = pytest.mark.fast
+
 from screener.backtest import capped_equal_weights, weighted_period_return
 
 

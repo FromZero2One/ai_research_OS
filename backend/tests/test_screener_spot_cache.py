@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import pytest
 
+pytestmark = pytest.mark.fast
+
+import pytest
+
 import screener.screening as screening
 
 SPOT = [

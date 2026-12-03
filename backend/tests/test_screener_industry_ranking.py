@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
+pytestmark = pytest.mark.fast
+
 from market.domain import FinancialMetricEntry
 from screener.industry_ranking import compute_industry_percentiles
 from screener.screening import cap_by_industry

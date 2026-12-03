@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
+pytestmark = pytest.mark.fast
+
 from types import SimpleNamespace
 
 from screener.compose import compose_rules, evaluate_quant_rules_by_preset

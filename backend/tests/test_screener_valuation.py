@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
+pytestmark = pytest.mark.fast
+
 from market.domain import FinancialMetricEntry
 from screener.valuation import (
     QUALITY_INPUTS,

@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import datetime as dt
 
+import pytest
+
+pytestmark = pytest.mark.fast
+
 from screener.outcomes import compute_outcome
 
 BUY = dt.date(2026, 1, 5)

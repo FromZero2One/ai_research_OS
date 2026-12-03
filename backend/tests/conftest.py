@@ -265,7 +265,7 @@ def _isolate_screener_spot_cache(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(screening, "_get_cache", lambda: _NoopCache())
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def clean_tables():
     """Truncate all project tables before each test.
 
@@ -282,7 +282,7 @@ def clean_tables():
 
 
 @pytest.fixture
-def client() -> TestClient:
+def client(clean_tables) -> TestClient:
     """FastAPI synchronous test client with NullPool DB override."""
     app = create_app()
     app.dependency_overrides[get_db] = _get_test_db
@@ -292,7 +292,7 @@ def client() -> TestClient:
 
 
 @pytest.fixture
-async def async_client() -> httpx.AsyncClient:
+async def async_client(clean_tables) -> httpx.AsyncClient:
     """Async ASGI client — ignores proxy env vars (ALL_PROXY breaks httpx)."""
     app = create_app()
     app.dependency_overrides[get_db] = _get_test_db
@@ -306,7 +306,7 @@ async def async_client() -> httpx.AsyncClient:
 
 
 @pytest.fixture
-async def test_session() -> AsyncGenerator[AsyncSession, None]:
+async def test_session(clean_tables) -> AsyncGenerator[AsyncSession, None]:
     """Test DB session bound to the isolated test engine — for direct service calls."""
     async for session in _get_test_db():
         yield session
