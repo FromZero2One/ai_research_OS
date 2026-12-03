@@ -9,8 +9,13 @@ from screener.models import CriteriaPreset
 
 
 async def test_list_presets_includes_builtins(test_session: AsyncSession):
-    names = {p.name for p in await preset_service.list_presets(test_session)}
-    assert {"核心资产", "高成长"} <= names
+    """默认（路由层 include_inactive=True）全量含已证伪预设。
+
+    v4-T5：核心资产/高成长 is_active=False，但服务层 include_inactive=True
+    语义不变——路由层已改为默认全量返回（灰态渲染用）。
+    """
+    all_names = {p.name for p in await preset_service.list_presets(test_session, include_inactive=True)}
+    assert {"核心资产", "高成长"} <= all_names
 
 
 async def test_list_presets_excludes_inactive(test_session: AsyncSession):

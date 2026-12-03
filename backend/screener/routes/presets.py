@@ -33,7 +33,12 @@ async def get_metrics(db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/presets")
-async def get_presets(include_inactive: bool = False, db: AsyncSession = Depends(get_db)):
-    """预设列表（内置 + 自建）。"""
+async def get_presets(include_inactive: bool = True, db: AsyncSession = Depends(get_db)):
+    """预设列表（内置 + 自建）。
+
+    v4-T5：默认返回全量（含已证伪预设），前端按 is_active 灰态渲染——
+    「已证伪」本身是需要可见的信息，隐藏会丢失系统做过否决的证据。
+    include_inactive=True 与默认行为一致（兼容旧调用方参数）。
+    """
     presets = await list_presets(db, include_inactive=include_inactive)
     return {"presets": [_preset_json(p) for p in presets]}

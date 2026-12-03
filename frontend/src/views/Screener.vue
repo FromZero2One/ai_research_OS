@@ -71,7 +71,10 @@ async function handleTrigger() {
 // ── 预设组合模式 ──
 const { data: presetsData } = useScreenerPresets()
 const presets = computed(() => presetsData.value?.presets || [])
-const activePresets = computed(() => presets.value.filter((p) => p.is_active))
+// v4-T5：全部预设都渲染（含已证伪）——「这套价值观被数据否决了」本身是
+// 需要可见的信息；inactive 卡片灰态 + 不可勾选。
+const activePresets = computed(() => presets.value)
+const selectablePresets = computed(() => presets.value.filter((p) => p.is_active))
 const selectedPresetIds = ref<string[]>([])
 const combineMode = ref<'union' | 'intersection' | 'flatten'>('union')
 const pool = ref('all')
@@ -87,7 +90,7 @@ const defaultPresetSelectionApplied = ref(false)
 watch(activePresets, (list) => {
   if (!list.length) return
   if (!defaultPresetSelectionApplied.value) {
-    selectedPresetIds.value = list.filter((p) => p.is_builtin).map((p) => p.id)
+    selectedPresetIds.value = list.filter((p) => p.is_builtin && p.is_active).map((p) => p.id)
     defaultPresetSelectionApplied.value = true
   } else {
     const activeIds = new Set(list.map((p) => p.id))
@@ -268,27 +271,28 @@ function viewDetail(run: ScreenerRunSummary) {
         </div>
         <div class="trigger-field trigger-presets">
           <span class="section-label">
-            <span>选择预设（已选 {{ selectedPresetIds.length }}/{{ activePresets.length }}）</span>
+            <span>选择预设（已选 {{ selectedPresetIds.length }}/{{ selectablePresets.length }}）</span>
             <span class="section-actions">
-              <el-button size="small" link type="primary" @click="selectedPresetIds = activePresets.map((p) => p.id)">全选</el-button>
+              <el-button size="small" link type="primary" @click="selectedPresetIds = selectablePresets.map((p) => p.id)">全选</el-button>
               <el-button size="small" link @click="selectedPresetIds = []">清空</el-button>
             </span>
           </span>
-          <el-empty v-if="!activePresets.length" description="暂无启用的预设" :image-size="48" />
+          <el-empty v-if="!activePresets.length" description="暂无预设" :image-size="48" />
           <div class="preset-cards">
             <div
               v-for="p in activePresets"
               :key="p.id"
               class="preset-card"
-              :class="{ selected: selectedPresetIds.includes(p.id) }"
-              @click="selectedPresetIds = selectedPresetIds.includes(p.id)
+              :class="{ selected: selectedPresetIds.includes(p.id), disabled: !p.is_active }"
+              @click="p.is_active && (selectedPresetIds = selectedPresetIds.includes(p.id)
                 ? selectedPresetIds.filter((x) => x !== p.id)
-                : [...selectedPresetIds, p.id]"
+                : [...selectedPresetIds, p.id])"
             >
               <div class="preset-card-head">
                 <span class="preset-card-name">{{ p.name }}</span>
                 <span class="preset-card-tags">
                   <el-tag v-if="p.is_builtin" size="small" type="warning">内置</el-tag>
+                  <el-tag v-if="!p.is_active" size="small" type="info" effect="dark">已证伪 · 不推荐</el-tag>
                   <el-tag v-if="p.style_tag && styleLabels[p.style_tag] !== p.name" size="small">
                     {{ styleLabels[p.style_tag] || p.style_tag }}
                   </el-tag>
@@ -465,6 +469,12 @@ function viewDetail(run: ScreenerRunSummary) {
 }
 .preset-card:hover { border-color: var(--primary, #409eff); }
 .preset-card.selected { border-color: var(--primary, #409eff); background: rgba(64, 158, 255, 0.06); }
+.preset-card.disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  filter: grayscale(0.8);
+}
+.preset-card.disabled:hover { border-color: var(--border); background: transparent; }
 .preset-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .preset-card-name { font-weight: 600; font-size: 13px; }
 .preset-card-tags { display: flex; gap: 4px; flex-shrink: 0; }

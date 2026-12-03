@@ -153,6 +153,9 @@ BUILTIN_PRESETS: list[dict] = [
     {
         "name": "核心资产",
         "evidence": {"grade": "failed", "note": "5年超额 -10.36%，回测失效"},
+        # 价值观纪律（v4-T5）：回测证伪的预设默认禁用——前端灰态可见但不可选，
+        # trigger_run 服务端拦截（422）。恢复验证需手动改库或临时改此处。
+        "is_active": False,
         "description": "巴菲特式：高 ROE、高净利率、真金白银盈利、低杠杆、大市值",
         "style_tag": "core",
         "quant_rules": [
@@ -169,6 +172,7 @@ BUILTIN_PRESETS: list[dict] = [
     {
         "name": "高成长",
         "evidence": {"grade": "failed", "note": "5年超额 -2.34%，回测失效"},
+        "is_active": False,
         "description": "费雪式：营收与净利润双高增长的中大市值成长股，配合定性赛道判断",
         "style_tag": "growth",
         "quant_rules": [
@@ -230,6 +234,7 @@ BUILTIN_PRESETS: list[dict] = [
     {
         "name": "质量价值 GARP",
         "evidence": {"grade": "failed", "note": "5年超额 -19.05%，回测失效"},
+        "is_active": False,
         "description": "芒格式：质量与估值兼顾，要求盈利持续性、护城河、股东回报与合理估值",
         "style_tag": "garp",
         "quant_rules": [
@@ -381,7 +386,8 @@ def insert_builtin_seeds(conn: sa.Connection) -> None:
                     **{k: v for k, v in p.items() if k != "evidence"},
                     "id": uuid.uuid4(),
                     "is_builtin": True,
-                    "is_active": True,
+                    # 按预设定义走（默认 True）——failed 预设经 v4-T5 定义为 False
+                    "is_active": p.get("is_active", True),
                 }
                 for p in BUILTIN_PRESETS
             ]

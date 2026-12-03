@@ -440,6 +440,11 @@ async def trigger_run(db: AsyncSession, params: dict, enqueue: bool = True) -> S
         .scalars()
         .all()
     )
+    # 价值观纪律（v4-T5）：已禁用（回测证伪）的预设服务端拦截——
+    # 前端灰态只是展示层，不依赖前端自觉。
+    disabled = {str(r.id): r.name for r in rows if not r.is_active}
+    if disabled:
+        raise ValueError(f"预设已禁用（回测证伪）: {sorted(disabled.values())}")
     found = {str(r.id) for r in rows}
     missing = [str(i) for i in preset_ids if str(i) not in found]
     if missing:

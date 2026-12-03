@@ -14,7 +14,11 @@ from screener.models import CriteriaPreset, MetricDef
 
 
 async def list_presets(db: AsyncSession, include_inactive: bool = False) -> list[CriteriaPreset]:
-    """预设列表（内置 + 自建），内置在前、按创建时间。"""
+    """预设列表（内置 + 自建），内置在前、按创建时间。
+
+    v4-T5：include_inactive=False 仍过滤（保留函数语义），但路由层默认
+    传 True——已证伪预设需要在前端可见（灰态），不能静默消失。
+    """
     stmt = select(CriteriaPreset).order_by(CriteriaPreset.is_builtin.desc(), CriteriaPreset.created_at)
     if not include_inactive:
         stmt = stmt.where(CriteriaPreset.is_active.is_(True))
