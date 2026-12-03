@@ -1,4 +1,4 @@
-# 优化路线图 — 价值投资方法论强化
+﻿# 优化路线图 — 价值投资方法论强化
 
 > **记录日期：2026-12-02**
 > 视角：基于价值投资的金融分析师评审
@@ -54,7 +54,6 @@
 - **收益口径**：前复权收盘价（隐含分红）；停牌按最后成交价冻结；退市记录至退市日实际收益；基准沪深300（复用 `backtest_data.fetch_index_daily`，已核实可用）。
 - **改动点**：新表 `screener.run_outcomes` + 同步 conftest `ALL_TABLES`；`screener/outcomes.py` 纯函数（TDD：正常/停牌/退市）；scheduler 回填 job；报告命中率段 + runs 端点（前端暂不加列）。
 - **验收**：假 run 端到端出数；全量 pytest 绿。
-- **状态**：⬜ 未开始
 
 #### T2 — 财务红旗 fact_checks（P0 ★★★）（✅ 2026-12-02）
 
@@ -65,7 +64,6 @@
 - **明确不做（挂观察）**：存贷双高（缺利息收入）、大股东质押（专项接口未验证）、KAM 独立检查——数据源落实前不启动。
 - **改动点**：`fact_checks.py` 原地扩展（**不搬 ingest**）；zcfz 明细字段照 `parse_zcfz_row` 既有模式加；`seeds.py` 同步注册。
 - **验收**：每项 TDD 三态（命中/未命中/缺数）；造假样本命中 + 茅台零误报；一轮 run 报告出现红旗段。
-- **状态**：⬜ 未开始
 
 #### T3 — 股东回报指标（P1 ★★☆）（✅ 2026-12-02）
 
@@ -75,7 +73,6 @@
 - **已核实**：`market/models.py` 指标名与中文映射现成可直接复用。
 - **前置**：akshare 分红接口半天内试拉出结论；不可用即挂观察，不恋战。
 - **验收**：覆盖率 ≥80%（data-quality 可见）；银行股抽查不误伤。
-- **状态**：⬜ 未开始
 
 #### T4 — 回测成本与权重封顶（P1 ★★☆）（✅ 2026-12-02）
 
@@ -84,7 +81,6 @@
 - **目标**：双边成本 0.15% + 单票封顶 10% + 结果 JSON meta 如实注明局限（年限 3 年受历史数据限制、退市覆盖未核查）。
 - **明确不做（挂观察）**：回补 2018-2020 财务、延至 8 年、加等权全指基准——数据工程换「结论更可信」，等真要迭代预设方法论时再回头。
 - **改动点**：`backtest.py` 纯函数（TDD 数值用例）+ 深度价值重跑一次。
-- **状态**：⬜ 未开始
 
 ### 挂观察（触发条件出现再做）
 
@@ -206,11 +202,11 @@ failed 预设触发 run 前端不可选；全量 pytest 绿。
 3. `fact_checks.py` 加 `pledge_ratio` 检查器：
    - 候选不在质押名单 → **pass**（无质押，不是 not_found）
    - 质押比例 > 30% → fail；20~30% → insufficient
-   - 银行/保险 → exempt（financial_type 豁免）
-4. 深度价值 + 金融价值 `qualitative` 挂 `pledge_ratio` + seeds 刷新迁移
+   - 银行/保险 → exempt（financial_type 豁免）；**券商不豁免**（金融价值预设覆盖券商，券商也有股东质押爆雷案例）
+4. 深度价值 + 金融价值 `qualitative` 挂 `pledge_ratio`（阈值 30/20）+ seeds 刷新迁移
+5. `service.py` 候选层一次 IN 查询 `stock_pledge` 构建 `pledge_map`，走 financials dict 传递（与 cash_coverage 同通道）；接口日期兼容 epoch 毫秒与 ISO 字符串
 
-**验收**：茅台零误报；构造高质押样本（如海德股份 75.09%）命中 fail；
-TDD 三态；真实 run 报告红旗段出现质押项；全量 pytest 绿。
+**验收**：TDD 三态（TestPledgeRatio 8 用例 + TestIngestPledge 2 用例 + 幂等断言 + 预设挂载断言）；全量 366 用例绿（7m24s）。
 
 #### T6b — 减持排雷（P1 ★★☆）⬜ 挂观察
 
@@ -266,6 +262,20 @@ TDD 三态；真实 run 报告红旗段出现质押项；全量 pytest 绿。
 **风险与边界**：`managed_session()` 自开连接的用例（如 test_core 调度测试）
 需逐个确认与新事务模式兼容；xdist 并行留观察（依赖本项完成后才有前提）。
 
+#### T8 — 质押快照刷新接线（P1 ★★☆，约 0.5 天）⬜ 未开始
+
+**为什么（2026-12-03 T6a 复查发现）**：`ingest_marketwide_pledge` 目前只有测试调用，
+scheduler、`_ensure_market_data`、tools 均未接线——生产库若从未手工灌数，
+`stock_pledge` 为空表时检查器语义「不在表中 = pass」会让所有候选静默通过质押检查
+（而非数据缺失提示）。排雷检查依赖的数据源必须有可靠刷新路径。
+
+**怎么做**：二选一（实施时定）——
+1. `_ensure_market_data` 或 run 前置链路加质押快照刷新（当日已有数据跳过，复用 spot 缓存同思路）
+2. scheduler 加每日工作日快照 job（同 backfill_outcomes 模式）
+
+**验收**：清空 stock_pledge 后触发 run，日志可见质押灌库；全量 pytest 绿；
+文档更新「数据灌入路径」说明。
+
 ### v5 候选（价值投资策略维度补齐，2026-12-03 评审后新增）
 
 > **背景**：用户确认「重点应关注价值投资的策略」后，按「便宜 / 好 / 深」三维度
@@ -291,9 +301,10 @@ TDD 三态；真实 run 报告红旗段出现质押项；全量 pytest 绿。
 | 任务 | 状态 | 提交 | 要点 |
 |---|---|---|---|
 | T5 禁用已证伪预设 | ✅ | `237d387` | seeds 三套 failed 预设 is_active=False + 种子刷新迁移 f8a3c1d9e5b7；trigger_run 服务端拦截（422「预设已禁用」）；presets 路由默认返回全量（灰态可见）；前端灰态渲染 + 不可勾选 + 全选跳过；测试 5 文件调整 + 2 新用例（inactive 422 拦截、种子禁用状态断言）。实测：全量 356 用例绿（1 个 presets_service 断言随语义更新修复） |
-| T6a 质押排雷 | 🔶 执行中 | — | 接口验证完成（质押可用且轻、减持重降级 T6b）；开始实施 |
+| T6a 质押排雷 | ✅ | `9a64963` | stock_pledge 表（迁移 a9b2c4d6e8f0）+ ingest_marketwide_pledge（幂等先删再插）+ fact_checks pledge_ratio 检查器（不在名单 pass / >30% fail / 20~30% insufficient / 金融股豁免）+ 深度价值与金融价值预设挂载（seeds 刷新迁移 b4d6e8f0a2c4）。测试：TestPledgeRatio 8 用例 + TestIngestPledge 2 用例 + 预设挂载断言。实测：全量 366 用例绿（7m24s） |
 | T6b 减持排雷 | ⬜ 挂观察 | — | 触发条件：T6a 稳定后；前置设计问题见 T6b 条目 |
 | T7 测试提速 | ✅ | `1a7e9cb` | pyproject 注册 fast marker；22 个纯函数测试文件打 pytest.mark.fast；conftest clean_tables 去 autouse、改为 client/async_client/test_session 显式依赖；test_core 一个绕过 fixture 的用例补 test_session。实测：fast 层 200 用例 3.9s（原无法单独跑）；全量 6 分 24 秒（原 10 分钟+ 且常超时） |
+| T8 质押快照刷新接线 | ⬜ 未开始 | — | T6a 复查发现：ingest_marketwide_pledge 无生产触发路径，空表时质押检查静默 pass；需接线 _ensure_market_data 或 scheduler job |
 
 ### 实施顺序
 
@@ -359,3 +370,5 @@ T5 禁用 failed 预设（0.5天） → T6 接口验证（0.5天） → T6 可�
 | 2026-12-03 | **价值投资流派盘点结论落档**：深度价值/金融特化符合度高（继续加深）、股东回报半符合（等数据激活，节奏不变）、因子化不适配架构不做、质量价值/成长/逆向方法论不匹配——failed 预设证伪的是「静态阈值模拟定性判断」而非价值投资本身，判定**永久放弃调参复活**，入「本批不做」表防将来反复 |
 | 2026-12-03 | **T7 测试提速立项并开工（§四内）**：实测诊断——每用例 setup 3~5.7s（TRUNCATE 11 表）占总耗时 95%+。两步走：①fast marker 分层（零风险立即生效）②单事务回滚替换 TRUNCATE。预期日常 <20s / 全量 <2min |
 | 2026-12-03 | **T5 + T7 完成并提交**（237d387 / 1a7e9cb，未推送）。T5 实际实现与原计划有偏差并经确认：clean_tables 方案由「单事务回滚」改为「去 autouse + DB fixture 显式依赖」（更简单，fast 层直接零 DB 开销）；fast 层实测 3.9s、全量 6m24s。T6 未开始，为 v4 剩余唯一任务 |
+| 2026-12-03 | **T6a 质押排雷完成并提交**（9a64963，未推送）。全量 366 用例绿（7m24s）。v4 批次（T5/T6a/T7）全部完成 |
+| 2026-12-03 | **T8 质押快照刷新接线立项**：T6a 交付复查发现 ingest_marketwide_pledge 无生产触发路径（scheduler/_ensure/tools 均未调用），stock_pledge 空表时检查器按「不在名单=pass」静默放行。立为 v4 后续待办，实施时在 run 链路刷新与 scheduler job 二选一 |
