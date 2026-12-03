@@ -1,4 +1,4 @@
----
+﻿---
 name: ai-research-os-session
 description: AI Research OS 进度快照 — 完成度、已知限制、下一步、机器环境
 metadata:
@@ -11,6 +11,11 @@ metadata:
 `E:\Project\ai_research_OS\`（Windows；旧机器路径 /home/wsm/codes/... 已废弃）
 
 ## 变更日志
+- **2026-12-03（v4 批次收尾，T5/T6a/T7 全部完成）**:
+  - 今日提交链（main 领先远端 4 个，均未推送）：237d387 禁用已证伪预设、1a7e9cb 测试提速（fast 层 3.9s / 全量 6m24s）、9a64963 质押排雷（stock_pledge 表 + ingest_marketwide_pledge + fact_checks.pledge_ratio，>30% fail / 20~30% insufficient / 不在名单 pass / 券商不豁免）、faaa01c 计划文档复查更新。
+  - 全量 366 用例绿（7m24s）。
+  - **T8 已立项未做（明日首选）**：ingest_marketwide_pledge 无生产触发路径（scheduler/_ensure/tools 均未调用），stock_pledge 空表时质押检查静默 pass——需接线（run 链路刷新 vs scheduler job 二选一，约 0.5 天）。
+  - 之后：v5 绝对估值锚（1/PE vs 十年期国债，可提前）；run_outcomes 攒 2~3 轮数据后再做估值分位/质量趋势。
 - **2026-11-27（实用性评估记录）**:
   - 新增 `docs/superpowers/specs/2026-11-27-usability-assessment-next-steps.md`：实用性评分（工具 7/10 / 选股系统 4/10）、策略数量裁定（质量优先于数量）、下次优化三项候选（推荐跟踪→排雷扩容→预设自演化）；ARCHITECTURE.md §9 挂链。均为加法，下次独立立项。
 - **2026-11-27（九次简化：死代码清理）**:
