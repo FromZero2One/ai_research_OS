@@ -655,6 +655,20 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
             growth_map = await _growth_inputs(
                 db, [c["ticker"] for c in candidates], _year, _period
             )
+        # 质押快照（v4-T6a）：候选层一次 IN 查询；不在表 = 无质押 = pass
+        fact_needs_pledge = any(fc.get("check") == "pledge_ratio" for fc in fact_checks)
+        pledge_map: dict[str, float] = {}
+        if fact_needs_pledge and candidates:
+            from market.models import StockPledge
+
+            pledge_rows = (
+                await db.execute(
+                    select(StockPledge.ticker, StockPledge.pledge_ratio).where(
+                        StockPledge.ticker.in_([c["ticker"] for c in candidates])
+                    )
+                )
+            ).all()
+            pledge_map = {t: r for t, r in pledge_rows}
 
         judgements: list[dict] = []
         for cand in candidates:
@@ -663,6 +677,9 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
                 for gname, gval in growth_map.get(cand["ticker"], {}).items():
                     # 自算营收增速仅作 yjbb revenue_growth 缺失时的 fallback
                     fin.setdefault(gname, gval)
+                # 质押检查走 financials dict 传递（与 cash_coverage 同通道）
+                if fact_needs_pledge:
+                    fin.setdefault("pledge_ratio", pledge_map.get(cand["ticker"]))
                 fact_results = await run_fact_checks(
                     fact_checks,
                     knowledge,

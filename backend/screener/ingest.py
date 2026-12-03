@@ -448,6 +448,22 @@ async def fetch_main_finance_raw(date: str) -> list[dict]:
     return await asyncio.to_thread(_run_child, code, 420)
 
 
+_GPZY_CODE = (
+    _AKSHARE_PROLOGUE
+    + "import akshare as ak, json\n"
+    + "df = ak.stock_gpzy_pledge_ratio_em()\n"
+    + 'print("__R__:" + json.dumps(df.to_dict(orient="records"),'
+    + ' ensure_ascii=False, default=str))\n'
+)
+
+
+async def fetch_pledge_raw() -> list[dict]:
+    """全市场股权质押快照（stock_gpzy_pledge_ratio_em，只含有质押的公司）。"""
+    import asyncio
+
+    return await asyncio.to_thread(_run_child, _GPZY_CODE, 120)
+
+
 def _child_single(ticker: str, fn: str) -> dict:
     """单只报表拉取子进程模板（fn: akshare 函数名）。"""
     sec = f"{'SH' if ticker.startswith(('6', '9')) else 'SZ'}{ticker}"
@@ -638,6 +654,45 @@ async def ingest_marketwide_fhps(db, date: str) -> int:
     ok = await upsert_metrics_batch(db, collected)
     logger.info("全市场分红送转入库: %d/%d 家（%d 行）", len(collected), len(raw), ok)
     return len(collected)
+
+
+async def ingest_marketwide_pledge(db) -> int:
+    """全市场质押快照灌库（market.stock_pledge，先删再插幂等）。
+
+    v4-T6a：fact_checks.pledge_ratio 数据源。只含有质押的公司——
+    不在表 = 无质押（检查器按 pass 处理，不入 0 行）。
+    """
+    from datetime import UTC, datetime
+
+    from sqlalchemy import delete
+
+    from core.logging import logger
+    from market.models import StockPledge
+
+    raw = await fetch_pledge_raw()
+    rows: list[dict] = []
+    for row in raw:
+        ticker = str(row.get("股票代码") or "").strip()
+        ratio = _num(row.get("质押比例"))
+        if len(ticker) != 6 or not ticker.isdigit() or ratio is None or ratio <= 0:
+            continue
+        trade_date = row.get("交易日期")
+        # 接口给 epoch 毫秒或 'YYYY-MM-DD' 字符串
+        if isinstance(trade_date, (int, float)):
+            trade_date = datetime.fromtimestamp(trade_date / 1000, tz=UTC).date()
+        else:
+            try:
+                trade_date = _date.fromisoformat(str(trade_date)[:10])
+            except (TypeError, ValueError):
+                trade_date = _date.today()
+        rows.append({"ticker": ticker, "pledge_ratio": ratio, "trade_date": trade_date})
+
+    await db.execute(delete(StockPledge))
+    if rows:
+        db.add_all(StockPledge(**r) for r in rows)
+    await db.flush()
+    logger.info("全市场质押快照入库: %d 家（共 %d 行原始）", len(rows), len(raw))
+    return len(rows)
 
 
 # 当前选股池只覆盖 A 股（沪/深/北交所）；F10 全市场接口还含新三板，入库前过滤。

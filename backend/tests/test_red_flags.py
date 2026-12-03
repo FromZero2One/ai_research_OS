@@ -45,6 +45,57 @@ class TestParseSyRow:
         assert parse_sy_row(row, 2026, "Q3") == []
 
 
+class TestIngestPledge:
+    """v4-T6a：全市场质押快照采集与入库。"""
+
+    async def test_ingest_pledge(self, test_session, monkeypatch):
+        from unittest.mock import AsyncMock
+
+        from sqlalchemy import select
+
+        from market.models import StockPledge
+        from screener.ingest import ingest_marketwide_pledge
+
+        raw = [
+            {"股票代码": "000567", "质押比例": 75.09, "交易日期": "2024-09-06 00:00:00"},
+            {"股票代码": "bad", "质押比例": 10.0},  # 非法代码跳过
+            {"股票代码": "000688", "质押比例": None},  # 无比例跳过
+        ]
+        monkeypatch.setattr("screener.ingest.fetch_pledge_raw", AsyncMock(return_value=raw))
+
+        n = await ingest_marketwide_pledge(test_session)
+        await test_session.flush()
+        assert n == 1
+
+        row = (
+            await test_session.execute(select(StockPledge).where(StockPledge.ticker == "000567"))
+        ).scalar_one()
+        assert row.pledge_ratio == 75.09
+
+    async def test_ingest_idempotent(self, test_session, monkeypatch):
+        """重复采集覆盖而非追加（先删再插）。"""
+        from unittest.mock import AsyncMock
+
+        from sqlalchemy import select
+
+        from market.models import StockPledge
+        from screener.ingest import ingest_marketwide_pledge
+
+        raw = [{"股票代码": "000567", "质押比例": 75.09, "交易日期": "2024-09-06"}]
+        monkeypatch.setattr("screener.ingest.fetch_pledge_raw", AsyncMock(return_value=raw))
+        await ingest_marketwide_pledge(test_session)
+        await test_session.flush()
+
+        raw2 = [{"股票代码": "000567", "质押比例": 80.0, "交易日期": "2024-09-10"}]
+        monkeypatch.setattr("screener.ingest.fetch_pledge_raw", AsyncMock(return_value=raw2))
+        await ingest_marketwide_pledge(test_session)
+        await test_session.flush()
+
+        rows = (await test_session.execute(select(StockPledge))).scalars().all()
+        assert len(rows) == 1
+        assert rows[0].pledge_ratio == 80.0
+
+
 class TestRedFlagChecks:
     """红旗检查（与 cash_coverage 同模式：financials dict 直算）。"""
 

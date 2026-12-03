@@ -204,6 +204,13 @@ BUILTIN_PRESETS: list[dict] = [
         "qualitative": [
             {"type": "fact_check", "check": "audit_opinion"},
             {"type": "fact_check", "check": "litigation"},
+            # 大股东质押（v4-T6a）：>30% fail / 20~30% insufficient；
+            # 候选不在质押名单 = 无质押 = pass。金融股豁免。
+            {
+                "type": "fact_check", "check": "pledge_ratio",
+                "threshold": 30.0, "threshold_low": 20.0,
+                "exempt_financial_type": ["bank", "insurance"],
+            },
             {
                 "type": "fact_check", "check": "cash_coverage",
                 "metric": "cash_ratio", "threshold": 1.0,
@@ -299,6 +306,13 @@ BUILTIN_PRESETS: list[dict] = [
         "qualitative": [
             {"type": "fact_check", "check": "audit_opinion"},
             {"type": "fact_check", "check": "litigation"},
+            # 大股东质押（v4-T6a）：金融价值覆盖银行/保险/券商——
+            # 银行/保险豁免，券商（other）不豁免（券商也有股东质押爆雷案例）
+            {
+                "type": "fact_check", "check": "pledge_ratio",
+                "threshold": 30.0, "threshold_low": 20.0,
+                "exempt_financial_type": ["bank", "insurance"],
+            },
             {
                 "type": "fact_check", "check": "cash_coverage",
                 "metric": "first_adequacy_ratio", "threshold": 10.0,

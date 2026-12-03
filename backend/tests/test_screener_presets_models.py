@@ -151,6 +151,21 @@ async def test_value_preset_has_valuation_rules(test_session: AsyncSession):
     assert {"pe", "pb"} <= metrics
 
 
+async def test_verified_presets_have_pledge_check(test_session: AsyncSession):
+    """v4-T6a：深度价值/金融价值预设挂大股东质押检查。"""
+    rows = (
+        await test_session.execute(select(CriteriaPreset).where(CriteriaPreset.is_builtin.is_(True)))
+    ).scalars().all()
+    by_tag = {r.style_tag: r for r in rows}
+    for tag in ("value", "financial"):
+        checks = {
+            q.get("check")
+            for q in by_tag[tag].qualitative
+            if isinstance(q, dict)
+        }
+        assert "pledge_ratio" in checks, tag
+
+
 async def test_run_v1_mode_columns_nullable(test_session: AsyncSession):
     """v1 兼容：不写 mode/preset_ids/combine_mode/pool_override 时全部为 NULL。"""
     run = ScreenerRun(criteria_hash="abc", criteria_text="自由文本标准")

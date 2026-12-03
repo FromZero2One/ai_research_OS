@@ -188,6 +188,7 @@ ALL_TABLES = [
     "market.financial_metrics",
     "market.data_freshness",
     "market.stock_industry",
+    "market.stock_pledge",
     "document.documents",
     "document.document_chunks",
     "core.event_log",

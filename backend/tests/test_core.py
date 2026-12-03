@@ -108,7 +108,9 @@ class TestScreenerScheduleFailure:
             await db.execute(delete(ScreenerRun))
             await db.commit()
 
-        monkeypatch.setattr(settings, "SCREENER_SCHEDULE_PRESETS", "core")
+        # v4-T5：core 预设已禁用，调度按 is_active 过滤会 skipped——
+        # 失败路径测试改用仍启用的 value（深度价值）
+        monkeypatch.setattr(settings, "SCREENER_SCHEDULE_PRESETS", "value")
 
         async def boom(db, payload, enqueue=False):
             raise RuntimeError("模拟选股失败")
@@ -116,10 +118,36 @@ class TestScreenerScheduleFailure:
         monkeypatch.setattr("screener.service.trigger_run", boom)
 
         result = await scheduled_screener_update()
-        entry = result["presets"]["core"]
+        entry = result["presets"]["value"]
         assert entry["status"] == "failed"
         assert "模拟选股失败" in entry["error"]
         assert "notification" not in entry and "webhook" not in entry
+
+    async def test_disabled_preset_skipped_by_schedule(
+        self, monkeypatch, test_session
+    ):
+        """v4-T5 联动：调度配置引用已禁用预设 → skipped（非 failed）。"""
+        import contextlib
+
+        from core.screener_schedule import scheduled_screener_update
+
+        # scheduled_screener_update 内部自开 managed_session（会连开发库+
+        # 跨事件循环）——绑定到 test engine 的 session，与 market_sync 测试同模式
+        @contextlib.asynccontextmanager
+        async def _test_managed_session():
+            yield test_session
+            await test_session.commit()
+
+        import core.screener_schedule as schedule_mod
+        monkeypatch.setattr(schedule_mod, "managed_session", _test_managed_session)
+        # 注意：测试库有 test_screener_api 建的 core tag 自建预设（active），
+        # 不能用 core——star（科创板）无种子预设也无自建，稳定返回「未找到启用的预设」
+        monkeypatch.setattr(settings, "SCREENER_SCHEDULE_PRESETS", "star")
+
+        result = await scheduled_screener_update()
+        entry = result["presets"]["star"]
+        assert entry["status"] == "skipped"
+        assert "未找到启用的预设" in entry["reason"]
 
     def test_schedule_module_has_no_notify_dependency(self):
         from pathlib import Path

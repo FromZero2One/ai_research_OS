@@ -165,3 +165,24 @@ class StockIndustry(Base, UUIDMixin, TimestampMixin):
     industry_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
     industry_name: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     source: Mapped[str] = mapped_column(String(16), nullable=False, default="sina")
+
+
+class StockPledge(Base, UUIDMixin, TimestampMixin):
+    """股权质押快照（东财 stock_gpzy_pledge_ratio_em，只含有质押的公司）。
+
+    v4-T6a：fact_checks.pledge_ratio 数据源。候选不在本表 = 无质押 = pass；
+    质押比例单位为 %（质押股数/总股本 ×100，接口原始口径）。
+    快照数据：每次采集先删再插（幂等），保留最新一期即可。
+    """
+
+    __tablename__ = "stock_pledge"
+    __table_args__ = (
+        UniqueConstraint("ticker", name="uq_stock_pledge_ticker"),
+        {"schema": "market"},
+    )
+
+    ticker: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    pledge_ratio: Mapped[float] = mapped_column(nullable=False)
+    """质押比例（%，质押股数/总股本 ×100）"""
+    trade_date: Mapped[date] = mapped_column(Date, nullable=False)
+    """快照交易日期"""

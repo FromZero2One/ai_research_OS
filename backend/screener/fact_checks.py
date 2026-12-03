@@ -34,6 +34,7 @@ _CHECK_LABELS = {
     "receivable_divergence": "应收增速背离",
     "inventory_divergence": "存货增速背离",
     "goodwill_ratio": "商誉/净资产",
+    "pledge_ratio": "大股东质押比例",
 }
 
 
@@ -327,6 +328,59 @@ def _check_goodwill_ratio_sync(check: dict, financials: dict, financial_type: st
     )
 
 
+def _check_pledge_ratio_sync(
+    check: dict, pledge_ratio: float | None, financial_type: str | None
+) -> dict:
+    """质押比例检查（v4-T6a）。
+
+    数据源语义：market.stock_pledge 只含有质押的公司——
+    - 候选不在表（ratio=None）→ pass（无质押，不是 not_found）
+    - 银行/保险 → exempt（金融股股权质押口径不适用）
+    - > 30% → fail（质押爆仓高危）；20~30% → insufficient（存疑）
+    """
+    exempt_types = check.get("exempt_financial_type") or []
+    if financial_type and financial_type in exempt_types:
+        return {
+            "check": "pledge_ratio",
+            "result": "exempt",
+            "evidence": "",
+            "citation": None,
+            "detail": "不适用（金融股股权质押口径不适用，已豁免）",
+            "criterion": _CHECK_LABELS["pledge_ratio"],
+            "hit": True,
+        }
+    if pledge_ratio is None:
+        return {
+            "check": "pledge_ratio",
+            "result": "pass",
+            "evidence": "",
+            "citation": None,
+            "detail": "无质押（不在质押名单中）",
+            "criterion": _CHECK_LABELS["pledge_ratio"],
+            "hit": True,
+        }
+    threshold_high = float(check.get("threshold") or 30.0)
+    threshold_low = float(check.get("threshold_low") or 20.0)
+    if pledge_ratio > threshold_high:
+        result = "fail"
+        detail = f"质押比例 {pledge_ratio:.1f}%（> {threshold_high:.0f}%，质押爆仓高危）"
+    elif pledge_ratio > threshold_low:
+        result = "insufficient"
+        detail = f"质押比例 {pledge_ratio:.1f}%（{threshold_low:.0f}%~{threshold_high:.0f}%，存疑）"
+    else:
+        result = "pass"
+        detail = f"质押比例 {pledge_ratio:.1f}%（≤ {threshold_low:.0f}%，正常）"
+    return {
+        "check": "pledge_ratio",
+        "result": result,
+        "evidence": "",
+        "citation": None,
+        "detail": detail,
+        "criterion": _CHECK_LABELS["pledge_ratio"],
+        "hit": result == "pass",
+    }
+
+
 async def run_fact_checks(
     checks: list[dict],
     knowledge,
@@ -347,6 +401,9 @@ async def run_fact_checks(
         name = check.get("check")
         if name == "cash_coverage":
             results.append(_check_cash_coverage_sync(check, financials or {}, financial_type))
+        elif name == "pledge_ratio":
+            pledge = financials.get("pledge_ratio") if financials else None
+            results.append(_check_pledge_ratio_sync(check, pledge, financial_type))
         elif name == "receivable_divergence":
             results.append(
                 _check_receivable_divergence_sync(check, financials or {}, financial_type)
