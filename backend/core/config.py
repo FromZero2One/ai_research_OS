@@ -89,6 +89,8 @@ class Settings(BaseSettings):
     SCREENER_SCHEDULE: str = "30 16 * * 1-5"  # Weekdays 4:30pm after close
     # 前瞻跟踪回填：推荐收益到期计算（盘前跑，避开收盘后的数据同步窗口）
     OUTCOMES_BACKFILL_SCHEDULE: str = "0 8 * * 1-5"
+    # 质押快照刷新：工作日盘前灌一次全市场质押数据（T8，幂等先删再插）
+    PLEDGE_SNAPSHOT_SCHEDULE: str = "30 8 * * 1-5"
     # 默认跑回测验证过的金融价值+深度价值（style_tag 逗号分隔）
     SCREENER_SCHEDULE_PRESETS: str = "financial,value"
     EVENT_LOG_RETENTION_DAYS: int = 90  # event_log 无自动清理；手动/运维处理

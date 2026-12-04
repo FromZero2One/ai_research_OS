@@ -695,6 +695,18 @@ async def ingest_marketwide_pledge(db) -> int:
     return len(rows)
 
 
+async def refresh_pledge_snapshot() -> dict:
+    """定时 job 入口：全市场质押快照刷新（T8）。
+
+    自开 managed_session，模式同 outcomes.backfill_outcomes。
+    ingest_marketwide_pledge 幂等（先删再插），全量重灌 ~6s。
+    """
+    from core.database import managed_session
+
+    async with managed_session() as db:
+        count = await ingest_marketwide_pledge(db)
+        await db.commit()
+    return {"ingested": count}
 # 当前选股池只覆盖 A 股（沪/深/北交所）；F10 全市场接口还含新三板，入库前过滤。
 _A_SHARE_PREFIXES = ("00", "30", "60", "68", "92")
 

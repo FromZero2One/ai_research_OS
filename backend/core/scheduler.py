@@ -126,6 +126,13 @@ def start_scheduler() -> AsyncIOScheduler:
             settings.OUTCOMES_BACKFILL_SCHEDULE,
         )
 
+    # Register pledge snapshot refresh (weekdays 8:30, before screener run)
+    if hasattr(settings, "PLEDGE_SNAPSHOT_SCHEDULE") and settings.PLEDGE_SNAPSHOT_SCHEDULE:
+        _add_cron_job(
+            "pledge_snapshot",
+            settings.PLEDGE_SNAPSHOT_SCHEDULE,
+        )
+
     if _scheduler.get_jobs():
         _scheduler.start()
         logger.info("Scheduler started with %d job(s)", len(_scheduler.get_jobs()))

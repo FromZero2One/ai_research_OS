@@ -101,6 +101,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
         from screener.outcomes import backfill_outcomes
 
         register_job("outcomes_backfill", backfill_outcomes)
+        from screener.ingest import refresh_pledge_snapshot
+
+        register_job("pledge_snapshot", refresh_pledge_snapshot)
         start_scheduler()
         logger.info("Scheduler started (enabled=%s)", settings.SCHEDULER_ENABLED)
     else:
