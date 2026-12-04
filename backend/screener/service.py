@@ -589,6 +589,16 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
             cand["industry_percentiles"] = info.get("industry_percentiles") or {}
             cand["industry_score"] = float(info.get("industry_score") or 0.5)
 
+        # v5 绝对估值锚：拉一次最新 10 年国债收益率注入候选（run 内单值，
+        # 缺失 → earnings_yield_spread 指标缺失，量化规则按 missing_data_policy 处理）
+        if pool:
+            from screener.ingest import fetch_bond_rate
+
+            bond = await fetch_bond_rate()
+            bond_yield = bond.get("cn_10y") if bond else None
+            if bond_yield is not None:
+                for c in pool:
+                    c["bond_yield_10y"] = bond_yield
         excluded_missing: list[dict] = []
         if run.mode == "presets" and run.combine_mode == "union":
             # union：每个预设独立初筛 → 票数排名（hits ↓ → score ↓ → 市值 ↓）

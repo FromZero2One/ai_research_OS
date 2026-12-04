@@ -1,4 +1,4 @@
-"""财务数据入库管道 — 用本地 akshare 子进程给 screener 初筛供数。
+﻿"""财务数据入库管道 — 用本地 akshare 子进程给 screener 初筛供数。
 
 四层（均为全市场一次调用）：
 - 业绩报表（stock_yjbb_em）→ roe / gross_margin / revenue / net_income / net_margin / eps / 成长率
@@ -462,6 +462,38 @@ async def fetch_pledge_raw() -> list[dict]:
     import asyncio
 
     return await asyncio.to_thread(_run_child, _GPZY_CODE, 120)
+
+
+_BOND_RATE_CODE = (
+    _AKSHARE_PROLOGUE
+    + "import akshare as ak, json\n"
+    + "df = ak.bond_zh_us_rate()\n"
+    + "row = df.tail(1).iloc[0]\n"
+    + 'print("__R__:" + json.dumps({"date": str(row.iloc[0]),'
+    + ' "cn_10y": float(row["中国国债收益率10年"])}))\n'
+)
+
+
+async def fetch_bond_rate() -> dict | None:
+    """最新中国 10 年期国债收益率（bond_zh_us_rate，单值快照）。
+
+    返回 {"date": "YYYY-MM-DD", "cn_10y": 百分数}；失败返回 None
+    （国债数据缺失只影响 earnings_yield_spread 指标，不阻塞初筛）。
+    """
+    import asyncio
+    import json
+
+    from core.logging import logger
+
+    try:
+        stdout = await asyncio.to_thread(_run_child, _BOND_RATE_CODE, 120)
+    except Exception as e:  # noqa: BLE001 — 单值快照失败降级为缺失
+        logger.warning("国债收益率拉取失败: %s", e)
+        return None
+    for line in stdout.splitlines():
+        if line.startswith("__R__:"):
+            return json.loads(line[6:])
+    return None
 
 
 def _child_single(ticker: str, fn: str) -> dict:

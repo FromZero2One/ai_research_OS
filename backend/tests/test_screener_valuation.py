@@ -187,3 +187,24 @@ class TestRequiredDataMetrics:
 
     def test_non_valuation_unchanged(self):
         assert required_data_metrics({"roe", "market_cap"}) == {"roe", "market_cap"}
+
+
+class TestEarningsYieldSpread:
+    """v5 绝对估值锚：盈利收益率 − 10 年国债收益率（格雷厄姆底线）。"""
+
+    def test_spread_computed(self):
+        candidate = {"market_cap": 1e10, "bond_yield_10y": 1.17}
+        financials = [_e("net_income", 5e8)]  # 年化 1e9 → PE 10 → EY 10%
+        values = derive_valuation(candidate, financials)
+        assert values["earnings_yield_spread"] == pytest.approx(10.0 - 1.17)
+
+    def test_missing_bond_yield(self):
+        candidate = {"market_cap": 1e10}
+        financials = [_e("net_income", 5e8)]
+        values = derive_valuation(candidate, financials)
+        assert values["earnings_yield_spread"] is None
+
+    def test_missing_pe(self):
+        candidate = {"market_cap": 1e10, "bond_yield_10y": 1.17}
+        values = derive_valuation(candidate, [_e("net_income", -1e8)])
+        assert values["earnings_yield_spread"] is None
