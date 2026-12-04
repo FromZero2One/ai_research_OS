@@ -262,7 +262,7 @@ failed 预设触发 run 前端不可选；全量 pytest 绿。
 **风险与边界**：`managed_session()` 自开连接的用例（如 test_core 调度测试）
 需逐个确认与新事务模式兼容；xdist 并行留观察（依赖本项完成后才有前提）。
 
-#### T8 — 质押快照刷新接线（P1 ★★☆，约 0.5 天）⬜ 未开始
+#### T8 — 质押快照刷新接线（P1 ★★☆，约 0.5 天）✅ 2026-12-04
 
 **为什么（2026-12-03 T6a 复查发现）**：`ingest_marketwide_pledge` 目前只有测试调用，
 scheduler、`_ensure_market_data`、tools 均未接线——生产库若从未手工灌数，
@@ -287,7 +287,7 @@ scheduler、`_ensure_market_data`、tools 均未接线——生产库若从未�
 
 | 项 | 价值维度 | 内容 | 优先级 |
 |---|---|---|---|
-| **绝对估值锚** | 便宜 | 盈利收益率（1/PE）vs 十年期国债收益率——格雷厄姆底线判断。实现：一个接口拉国债收益率 + 一条派生指标，可直接作为量化规则挂进深度价值/金融价值预设 | P1 ★★☆（可提前，与 T6 并行） |
+| **绝对估值锚** | 便宜 | 盈利收益率（1/PE）vs 十年期国债收益率——格雷厄姆底线判断。实现：一个接口拉国债收益率 + 一条派生指标，可直接作为量化规则挂进深度价值/金融价值预设 | P1 ★★☆ ✅ 2026-12-04 `5843fd5` |
 | **估值历史分位（轻量版）** | 便宜 | 候选层自身 5 年 PE/PB 分位——补「相对自身历史是否便宜」论证。只做通过初筛的 10~30 只，不做全市场管道 | P2 ★★☆ |
 | **质量趋势** | 好 | ROE / 现金流质量连续 2~3 期方向性变化（非单期值）。银行侧可加「不良率连续 2 期下降」 | P2 ★★☆ |
 | **便宜原因分类（错杀 vs 该杀）** | 深 | 用 fact_checks 知识库检索辅助：搜 MD&A 中「行业周期底部」「一次性减值」等表述，报告区分「市场错杀」与「基本面恶化」 | P3 ★☆☆ |
@@ -304,7 +304,7 @@ scheduler、`_ensure_market_data`、tools 均未接线——生产库若从未�
 | T6a 质押排雷 | ✅ | `9a64963` | stock_pledge 表（迁移 a9b2c4d6e8f0）+ ingest_marketwide_pledge（幂等先删再插）+ fact_checks pledge_ratio 检查器（不在名单 pass / >30% fail / 20~30% insufficient / 金融股豁免）+ 深度价值与金融价值预设挂载（seeds 刷新迁移 b4d6e8f0a2c4）。测试：TestPledgeRatio 8 用例 + TestIngestPledge 2 用例 + 预设挂载断言。实测：全量 366 用例绿（7m24s） |
 | T6b 减持排雷 | ⬜ 挂观察 | — | 触发条件：T6a 稳定后；前置设计问题见 T6b 条目 |
 | T7 测试提速 | ✅ | `1a7e9cb` | pyproject 注册 fast marker；22 个纯函数测试文件打 pytest.mark.fast；conftest clean_tables 去 autouse、改为 client/async_client/test_session 显式依赖；test_core 一个绕过 fixture 的用例补 test_session。实测：fast 层 200 用例 3.9s（原无法单独跑）；全量 6 分 24 秒（原 10 分钟+ 且常超时） |
-| T8 质押快照刷新接线 | ⬜ 未开始 | — | T6a 复查发现：ingest_marketwide_pledge 无生产触发路径，空表时质押检查静默 pass；需接线 _ensure_market_data 或 scheduler job |
+| T8 质押快照刷新接线 | ✅ | `e93aec0` | scheduler 每日工作日 8:30 job（方案 A，同 outcomes_backfill 模式）：PLEDGE_SNAPSHOT_SCHEDULE 配置 + refresh_pledge_snapshot job 入口（自开 session 幂等重灌）+ scheduler/app 注册。手动触发：POST /api/v1/scheduler/run/pledge_snapshot。全量 365/368 绿（1 个 document 用例偶发，单跑通过，非本次引入） |
 
 ### 实施顺序
 
@@ -372,3 +372,5 @@ T5 禁用 failed 预设（0.5天） → T6 接口验证（0.5天） → T6 可�
 | 2026-12-03 | **T5 + T7 完成并提交**（237d387 / 1a7e9cb，未推送）。T5 实际实现与原计划有偏差并经确认：clean_tables 方案由「单事务回滚」改为「去 autouse + DB fixture 显式依赖」（更简单，fast 层直接零 DB 开销）；fast 层实测 3.9s、全量 6m24s。T6 未开始，为 v4 剩余唯一任务 |
 | 2026-12-03 | **T6a 质押排雷完成并提交**（9a64963，未推送）。全量 366 用例绿（7m24s）。v4 批次（T5/T6a/T7）全部完成 |
 | 2026-12-03 | **T8 质押快照刷新接线立项**：T6a 交付复查发现 ingest_marketwide_pledge 无生产触发路径（scheduler/_ensure/tools 均未调用），stock_pledge 空表时检查器按「不在名单=pass」静默放行。立为 v4 后续待办，实施时在 run 链路刷新与 scheduler job 二选一 |
+| 2026-12-04 | **T8 完成并提交**（e93aec0，未推送）。方案 A 落地：scheduler 工作日 8:30 自动刷新质押快照，配置 PLEDGE_SNAPSHOT_SCHEDULE，refresh_pledge_snapshot 幂等重灌。部署后首次需手动 POST /scheduler/run/pledge_snapshot 灌数（或等下一工作日自动触发） |
+| 2026-12-04 | **v5 绝对估值锚完成并提交**（5843fd5，未推送）。bond_zh_us_rate 接口验证通过（最新至 2026-12-03，~4s 单值）；fetch_bond_rate 失败降级 None；run_screener 初筛前注入 bond_yield_10y；derive_valuation 计算 earnings_yield_spread = 1/PE − 国债10年；深度价值 + 金融价值挂 >= 2.0 规则（格雷厄姆底线），seeds 刷新迁移 c5e7a9b1d3f5。TDD 3 用例；全量 369 用例绿（7m12s）。中途修复：注入点引用未定义 candidates（UnboundLocalError），改为仅判 pool |
