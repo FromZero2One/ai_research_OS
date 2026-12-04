@@ -476,12 +476,6 @@ async def trigger_run(db: AsyncSession, params: dict, enqueue: bool = True) -> S
     db.add(run)
     await db.flush()
 
-    # 后台直跑（task_manager 退役）：spawn 协程自开 session，POST 返回后前端按 id 轮询。
-    # 定时链路不经此分支（直接调 run_screener）；测试传 enqueue=False 直调 run_screener。
-    if enqueue:
-        from core import background
-
-        background.spawn_bg(run_screener_by_id(str(run.id)))
 
     await EventLogger(db).record(
         source="screener",
@@ -493,6 +487,13 @@ async def trigger_run(db: AsyncSession, params: dict, enqueue: bool = True) -> S
     # 立即提交：POST 返回后前端会马上按 id 轮询，未提交会 404；
     # 同时保证 worker 拾取任务时 run 行已可见。
     await db.commit()
+    # 后台直跑（task_manager 退役）：spawn 协程自开 session，POST 返回后前端按 id 轮询。
+    # 必须在 commit 之后 spawn——后台任务用新 session 查 run 行，先 spawn 会
+    # 在提交前查询导致 NoResultFound 竞态（2026-12-04 实测复现）。
+    if enqueue:
+        from core import background
+
+        background.spawn_bg(run_screener_by_id(str(run.id)))
     return run
 
 

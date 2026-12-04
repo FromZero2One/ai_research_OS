@@ -1,4 +1,4 @@
-﻿"""估值与盈利质量派生指标 — 快照市值 + 财务数据（纯函数，零额外数据源）。
+"""估值与盈利质量派生指标 — 快照市值 + 财务数据（纯函数，零额外数据源）。
 
 估值：
 - PE(年化/TTM) = 总市值 / 净利润（TTM 优先；缺历史期时回退单期年化）
@@ -43,6 +43,7 @@ _VALUATION_INPUT_MAP: dict[str, frozenset[str]] = {
     "ps": frozenset({"revenue"}),
     "peg": frozenset({"net_income", "net_income_growth"}),
     "fcf_yield": frozenset({"fcff"}),
+    "earnings_yield_spread": frozenset({"net_income"}),
 }
 _QUALITY_INPUT_MAP: dict[str, frozenset[str]] = {
     "cfo_to_ni": frozenset({"operating_cash_flow", "net_income"}),
