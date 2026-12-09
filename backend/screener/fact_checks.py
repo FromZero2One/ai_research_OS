@@ -50,6 +50,24 @@ def _not_found(check: str, detail: str) -> dict:
     }
 
 
+def _data_gap(check: str, detail: str) -> dict:
+    """纯数字检查缺指标 → 数据缺口（exempt）。
+
+    缺数据 ≠ 存疑：数字检查的 not_found 只可能是财务管道没覆盖到该指标，
+    把管道缺口判成「insufficient 不推荐」会系统性误杀干净票。
+    文本检索类检查（审计/诉讼）不受此语义影响——证据缺失本来就是存疑。
+    """
+    return {
+        "check": check,
+        "result": "exempt",
+        "evidence": "",
+        "citation": None,
+        "detail": f"数据缺口：{detail}（不判存疑）",
+        "criterion": _CHECK_LABELS.get(check, check),
+        "hit": True,
+    }
+
+
 async def _search_snippets(knowledge, query: str, company_id: str) -> list[str]:
     """单次检索（失败由调用方吞掉）。"""
     results = await knowledge.search(query, top_k=_FACT_TOP_K, company_id=company_id)
@@ -167,7 +185,7 @@ async def _check_litigation(knowledge, company_id: str) -> dict:
 
 
 def _check_cash_coverage_sync(check: dict, financials: dict, financial_type: str | None) -> dict:
-    """现金覆盖：财务数字直接计算，阈值取 check.threshold（缺数据 → not_found）。
+    """现金覆盖：财务数字直接计算，阈值取 check.threshold（缺数据 → 数据缺口）。
 
     check.exempt_financial_type 命中候选 financial_type 时返回 exempt——
     指标口径不适用（如券商无一级资本充足率、金融股不适用工业现金比率），
@@ -191,7 +209,7 @@ def _check_cash_coverage_sync(check: dict, financials: dict, financial_type: str
     try:
         fv = float(value)
     except (TypeError, ValueError):
-        return _not_found("cash_coverage", f"缺少指标 {metric}，无法计算")
+        return _data_gap("cash_coverage", f"缺少指标 {metric}，无法计算")
     label = check.get("label") or "现金覆盖"
     op = ">=" if fv >= threshold else "<"
     result = "pass" if fv >= threshold else "fail"
@@ -217,7 +235,7 @@ def _red_flag_ratio_check(
     absolute_metric: str | None = None,
     ratio_floor: float = 0.05,
 ) -> dict:
-    """红旗数值检查通用模板（与 cash_coverage 同模式：财务数字直算，缺数 → not_found）。
+    """红旗数值检查通用模板（与 cash_coverage 同模式：财务数字直算，缺数 → 数据缺口）。
 
     三类语义：
     - compare_metric 为 None：单指标阈值——value > threshold → fail（goodwill_ratio）。
@@ -242,7 +260,7 @@ def _red_flag_ratio_check(
     try:
         fv = float(value)
     except (TypeError, ValueError):
-        return _not_found(check_name, f"缺少指标 {metric}，无法计算")
+        return _data_gap(check_name, f"缺少指标 {metric}，无法计算")
     if compare_metric is not None:
         # 占比护栏：绝对规模太小，增速无意义（小基数同比放大）
         if absolute_metric is not None:
@@ -269,7 +287,7 @@ def _red_flag_ratio_check(
         try:
             fb = float(base)
         except (TypeError, ValueError):
-            return _not_found(check_name, f"缺少对比指标 {compare_metric}，无法计算")
+            return _data_gap(check_name, f"缺少对比指标 {compare_metric}，无法计算")
         spread = fv - fb
         result = "fail" if spread > threshold else "pass"
         detail = (
@@ -391,6 +409,8 @@ async def run_fact_checks(
     """执行事实检查清单，返回顺序同输入。
 
     每项 {check, result: pass|fail|not_found|exempt, evidence, citation, detail}。
+    exempt 含两种语义：口径豁免（金融股不适用工业口径）与数据缺口
+    （数字检查缺指标，不判存疑）；detail 文本区分两者。
     附带 criterion/hit 冗余字段以兼容 criteria_hits 下游消费（报告/导出/证据守卫）。
     knowledge 或 company_id 缺失 → 全部 not_found（不做跨公司检索）。
     financial_type 用于 cash_coverage 的口径豁免（券商/金融股）。

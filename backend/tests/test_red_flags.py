@@ -122,11 +122,13 @@ class TestRedFlagChecks:
         assert res["result"] == "pass"
 
     async def test_receivable_divergence_missing_data(self):
+        """缺对比指标 → 数据缺口（exempt，不判存疑）。"""
         res = await self._run(
             {"check": "receivable_divergence", "threshold": 20.0},
             {"receivable_growth": 60.0},  # 缺 revenue_growth
         )
-        assert res["result"] == "not_found"
+        assert res["result"] == "exempt"
+        assert "数据缺口" in res["detail"]
 
     async def test_receivable_divergence_small_base_pass(self):
         """占比护栏：应收/总资产 < 5% → 小基数增速失真，直接 pass（茅台误报修正）。"""
@@ -209,8 +211,10 @@ class TestRedFlagChecks:
         assert res  # 占位避免未用警告
 
     async def test_goodwill_missing_data_not_found(self):
+        """缺商誉指标 → 数据缺口（exempt，不判存疑）。"""
         res = await self._run({"check": "goodwill_ratio", "threshold": 30.0}, {})
-        assert res["result"] == "not_found"
+        assert res["result"] == "exempt"
+        assert "数据缺口" in res["detail"]
 
     async def test_apply_verdict_rejects_on_red_flag(self):
         """红旗 fail → 确定性 reject（apply_fact_check_verdict 既有逻辑复用）。"""

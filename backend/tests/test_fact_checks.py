@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import pytest
-
 from types import SimpleNamespace
+
+import pytest
 
 from screener.fact_checks import apply_fact_check_verdict, run_fact_checks
 
@@ -73,17 +73,22 @@ class TestCashCoverageExempt:
         assert out[0]["hit"] is True
         assert "不适用" in out[0]["detail"]
 
-    def test_exempt_not_triggered_for_bank(self):
+    def test_bank_missing_metric_data_gap(self):
+        """银行不在豁免名单但缺指标 → 数据缺口（exempt，不判存疑）。"""
         out = run_fact_checks_sync(
             [self.BROKER_CHECK], FakeKnowledge({}), "cid", {}, financial_type="bank"
         )
-        assert out[0]["result"] == "not_found"  # 银行不在豁免名单，缺指标仍数据不足
+        assert out[0]["result"] == "exempt"
+        assert out[0]["hit"] is True
+        assert "数据缺口" in out[0]["detail"]
 
     def test_no_exempt_list_unchanged(self):
+        """无豁免名单时缺指标 → 数据缺口（exempt，不判存疑）。"""
         out = run_fact_checks_sync(
             [CASH_CHECK], FakeKnowledge({}), "cid", {}, financial_type="other"
         )
-        assert out[0]["result"] == "not_found"
+        assert out[0]["result"] == "exempt"
+        assert "数据缺口" in out[0]["detail"]
 
     def test_exempt_verdict_is_recommend(self):
         facts = [
@@ -176,9 +181,10 @@ class TestCashCoverage:
         out = _run([CASH_CHECK], FakeKnowledge({}), financials={"cash_ratio": 0.3})
         assert out[0]["result"] == "fail"
 
-    def test_missing_metric_not_found(self):
+    def test_missing_metric_data_gap(self):
         out = _run([CASH_CHECK], FakeKnowledge({}), financials={})
-        assert out[0]["result"] == "not_found"
+        assert out[0]["result"] == "exempt"
+        assert "数据缺口" in out[0]["detail"]
 
 
 class TestRobustness:
