@@ -200,6 +200,8 @@ def _latest_financials(entries: list) -> dict[str, float]:
 
 
 _GROWTH_BASE_METRICS = frozenset({"accounts_receivable", "inventory", "revenue"})
+_TTM_INPUT_METRICS = frozenset({"net_income", "revenue", "operating_cash_flow"})
+_PERIOD_DATE = {"Q1": "0331", "Q2": "0630", "Q3": "0930", "Q4": "1231", "Annual": "1231"}
 
 
 async def _growth_inputs(
@@ -324,6 +326,42 @@ def _latest_fiscal() -> tuple[str, int, str]:
     return date, int(date[:4]), _MONTH_TO_PERIOD[int(date[4:6])]
 
 
+async def _ensure_history_data(db: AsyncSession, year: int, period: str) -> bool:
+    """TTM/背离地基：补拉历史报告期（上年同期 + 上年年报）的市场级财务。
+
+    实时链路只灌最新期时，ttm_value 缺「上年年报 + 上年同期」会回退单期年化
+    （季节性行业 PE 噪声大），背离检查缺同期基数会误报 not_found。回测链路的
+    ensure_financial_periods 已有按期补拉，这里让实时链路对齐同一能力。
+    只拉 yjbb（净利/营收）与 bs/cf（经营现金流 + 应收/存货明细），F10 不参与 TTM。
+    """
+
+    async def _try(label: str, loader, date_str: str) -> bool:
+        try:
+            await db.flush()
+            async with db.begin_nested():
+                await loader(db, date_str)
+            return True
+        except Exception as e:  # noqa: BLE001 — 历史期补拉失败降级为缺数据
+            logger.warning("%s 历史期 %s 补拉失败: %s", label, date_str, e)
+            return False
+
+    needed = _TTM_INPUT_METRICS | _GROWTH_BASE_METRICS | {"total_assets"}
+    missing = await _missing_metric_keys(db, needed, year, period)
+    if not missing:
+        return False
+    date_str = f"{year}{_PERIOD_DATE.get(period, '1231')}"
+    changed = False
+    if missing & _YJBB_METRICS:
+        from screener.ingest import ingest_marketwide_yjbb
+
+        changed |= await _try("yjbb", ingest_marketwide_yjbb, date_str)
+    if missing & _BS_CF_METRICS:
+        from screener.ingest import ingest_marketwide_bs_cf
+
+        changed |= await _try("bs/cf", ingest_marketwide_bs_cf, date_str)
+    return changed
+
+
 async def _missing_metric_keys(
     db: AsyncSession, needed: set[str], year: int, period: str
 ) -> set[str]:
@@ -388,6 +426,11 @@ async def _ensure_market_data(db: AsyncSession, needed: set[str]) -> bool:
         from screener.ingest import ingest_marketwide_bs_cf
 
         changed |= await _try(lambda: ingest_marketwide_bs_cf(db, date), "资产负债表/现金流")
+
+    # TTM/背离地基：补齐上年同期 + 上年年报两个历史期；缺历史期时派生 PE/质量
+    # 指标回退单期年化（季节性噪声），背离检查会因缺同期基数误判 not_found。
+    for hy, hp in dict.fromkeys(((year - 1, period), (year - 1, "Q4"))):
+        changed |= await _ensure_history_data(db, hy, hp)
 
     return changed
 
@@ -575,6 +618,14 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
         # 按「所需指标 × 最新报告期」过滤加载（全市场多期数据全量加载不可持续）
         _date, _year, _period = _latest_fiscal()
         financials = await _reload_financials(db, metrics=load_metrics, year=_year, period=_period)
+        # TTM 地基：并入上年同期/年报两期，让 ttm_value 能算严格 TTM
+        #（否则派生 PE/质量指标回退单期年化，季节性行业噪声大）。
+        ttm_metrics = load_metrics & _TTM_INPUT_METRICS
+        if ttm_metrics:
+            for hy, hp in dict.fromkeys(((_year - 1, _period), (_year - 1, "Q4"))):
+                hist = await _reload_financials(db, metrics=ttm_metrics, year=hy, period=hp)
+                for _t, _entries in hist.items():
+                    financials.setdefault(_t, []).extend(_entries)
         unavailable = metrics_without_any_data(check_metrics, financials)
         if unavailable:
             raise ValueError(
