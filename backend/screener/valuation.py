@@ -133,12 +133,6 @@ def derive_valuation(
         market_cap = float(candidate.get("market_cap"))
     except (TypeError, ValueError):
         return result
-    # v5 绝对估值锚：盈利收益率 − 10 年国债收益率（格雷厄姆底线）。
-    # 国债收益率由 run 层拉取后经 candidate["bond_yield_10y"] 传入（百分数），
-    # 缺失 → 指标缺失（不阻塞初筛，量化规则按 missing_data_policy 处理）。
-    bond_yield = candidate.get("bond_yield_10y")
-    if result["pe"] is not None and bond_yield is not None:
-        result["earnings_yield_spread"] = 100.0 / result["pe"] - float(bond_yield)
     if market_cap <= 0:
         return result
 
