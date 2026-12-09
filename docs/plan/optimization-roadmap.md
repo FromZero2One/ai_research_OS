@@ -374,3 +374,95 @@ T5 禁用 failed 预设（0.5天） → T6 接口验证（0.5天） → T6 可�
 | 2026-12-03 | **T8 质押快照刷新接线立项**：T6a 交付复查发现 ingest_marketwide_pledge 无生产触发路径（scheduler/_ensure/tools 均未调用），stock_pledge 空表时检查器按「不在名单=pass」静默放行。立为 v4 后续待办，实施时在 run 链路刷新与 scheduler job 二选一 |
 | 2026-12-04 | **T8 完成并提交**（e93aec0，未推送）。方案 A 落地：scheduler 工作日 8:30 自动刷新质押快照，配置 PLEDGE_SNAPSHOT_SCHEDULE，refresh_pledge_snapshot 幂等重灌。部署后首次需手动 POST /scheduler/run/pledge_snapshot 灌数（或等下一工作日自动触发） |
 | 2026-12-04 | **v5 绝对估值锚完成并提交**（5843fd5，未推送）。bond_zh_us_rate 接口验证通过（最新至 2026-12-03，~4s 单值）；fetch_bond_rate 失败降级 None；run_screener 初筛前注入 bond_yield_10y；derive_valuation 计算 earnings_yield_spread = 1/PE − 国债10年；深度价值 + 金融价值挂 >= 2.0 规则（格雷厄姆底线），seeds 刷新迁移 c5e7a9b1d3f5。TDD 3 用例；全量 369 用例绿（7m12s）。中途修复：注入点引用未定义 candidates（UnboundLocalError），改为仅判 pool |
+| 2026-12-09 | **第二轮金融分析师评审落档（§六）**：通读 valuation/fact_checks/ingest/screening/service/seeds/backtest 实际代码复核价值分析链路。确认 4 处纰漏（数字检查缺数据误杀、TTM 缺历史期回退年化、审计意见 RAG 检索不可靠、spread 年化口径），收敛为本期候选 C1–C4（约 2.5~3 天）；fcff 口径核实/报告口径注释/样本量提示列为随任务顺带项；估值分位等维持已砍不变；规则合并挂观察等 run_outcomes 攒够数据 |
+| 2026-12-09 | **C1–C4 执行完成（未提交）**：C1 数字检查缺指标改 `_data_gap`（exempt，不判存疑；审计/诉讼保持 not_found→insufficient）；C2 实时链路补 TTM 地基（`_ensure_history_data` 拉上年同期+上年年报的 yjbb/bs/cf，run 内并入两期历史让 ttm_value 算严格 TTM）；C4 死代码删除（derive_valuation 重复 spread 块）；C3 前置验证不可用挂观察。验证：fact_checks+red_flags 49 绿、screener 子集 113 绿、ruff 触碰文件全过 |
+
+---
+
+## 六、第二轮金融分析师评审（2026-12-09，价值分析链路复核）
+
+> 视角：金融分析师，站在「深度价值 + 金融特化」两套已验证预设的产出质量上复核。
+> 方法：通读 valuation.py / fact_checks.py / ingest.py / screening.py / service.py /
+> seeds.py / backtest.py 实际代码（非记忆文档），核对检查语义与数据供给深度。
+> 结论先行：骨架健康（三态判定、PIT、证伪禁用、单位归一均保持），但
+> **数据供给深度**与**检查语义**存在 4 处会实质影响选股结论的纰漏。
+
+### 评审结论
+
+| 维度 | 结论 |
+|---|---|
+| 数据供给 | ingest 四类市场级 loader 只灌**最新报告期**，历史期仅回测链路补拉 → TTM 回退年化、背离检查缺同期数据 |
+| 检查语义 | 纯数字检查缺数据判 `not_found→insufficient`，把数据管道缺口转嫁为选股结论（误杀） |
+| 检查可靠性 | 审计意见用概率性 RAG 检索判「一票否决」项，与「确定性优先」哲学冲突 |
+| 估值口径 | earnings_yield_spread 的 PE 为年化近似，与 10 年期国债期限不匹配；季节性行业 Q1/Q3 波动大 |
+
+### 本期候选（按影响排序，等讨论定稿后编号执行）
+
+#### C1 — 数字检查缺数据语义修正（小改动，优先）
+
+- **问题**：`apply_fact_check_verdict` 把 `not_found` 与 `insufficient` 同判不推荐。
+  对文本检索类检查（审计/诉讼）正确；对纯数字检查（现金覆盖/背离/商誉），
+  缺数据 ≠ 存疑，是管道问题，不该否掉干净票。
+- **改法**：数字检查缺指标 → 返回 `exempt`（或新增 `data_gap` 态并在报告注明）；
+  只有检索类保留 not_found→insufficient。
+- **风险与代价**：推荐数会上升——需接受「覆盖不到的票被放行」的方向性取舍；
+  单测 4 项检查各补缺数据用例。约 0.5 天。
+
+#### C2 — TTM 两期历史补齐搬入实时链路（中改动，地基修复）
+
+- **问题**：`ttm_value` 缺「上年年报 + 上年同期」时回退单期年化（Q1×4/Q2×2），
+  季节性行业 PE 噪声大；`_growth_inputs` 缺去年同期 → 背离检查 not_found（与 C1 叠加误杀）。
+  回测已有 `ensure_financial_periods` 按期补拉，实时链路未复用。
+- **改法**：`_ensure_market_data` 初筛前按 TTM 所需两期补齐（SAVEPOINT 隔离照搬现有模式）。
+- **风险与代价**：run 时长增加（多拉 1-2 个报告期）；补齐后 PE/质量指标切严格 TTM，
+  与历史 run 的 criteria_hash 口径连续性需在报告口径段注明。约 1 天。
+
+#### C3 — 审计意见换结构化数据源（🔶 前置验证完成：结构化源不可用，挂观察）
+
+- **问题**：审计意见是年报必然存在的结构化事实，现靠 knowledge 混合检索
+  top_k=3 + 关键词命中，检索段不命中即 not_found→误否；与质押同模式的结构化
+  接口（东财）才是同类问题的既有正解。
+- **改法**：先半天接口验证（照 T6a 前置纪律），可用则建审计意见快照表 +
+  `fact_checks.audit_opinion` 改走结构化数据；不可用则挂观察不恋战。
+- **验证结果（2026-12-09）**：结构化源三路探测均不可用——akshare 全量函数
+  无 audit/opinion 接口；东财 F10 主接口（RPT_F10_FINANCE_MAINFINADATA）
+  无 AUDIT/OPINION 字段；datacenter 报表名探测（RPT_F10_FN_AUDIT 等）均
+  「报表配置不存在」。按纪律**挂观察，不建管道**；RAG 检索路径保留，触发
+  条件：找到可用的结构化审计意见数据源（或年报摘要接口带审计字段）时重启。
+- **风险与代价**：新表 + ingest 接线 + 检查器改造，约 1 天（验证通过前提）；
+  knowledge 检索路径保留作降级。
+
+#### C4 — 规则合并 + 死代码清理（顺手项）
+
+- **问题**：① `derive_valuation` 中 earnings_yield_spread 计算块重复出现两次，
+  前一处位于 `market_cap<=0` 守卫前且 `result["pe"]` 恒为 None——死代码，删一份；
+  ② 深度价值 `current_ratio>2` 与 `cash_coverage(cash_ratio>=1)` 语义重叠，
+  `pe<25` 在 spread>=2（国债 2~3% 时隐含 PE<20-22）面前基本失效。
+- **改法**：死代码当场删；规则合并**动 quant_rules 会变 criteria_hash**，
+  按 v4 纪律等 run_outcomes 攒够跟踪数据后与规则激活决策一起做——先记不动。
+- **风险与代价**：死代码删除零风险；规则合并挂观察（触发条件：T1 攒 3~4 轮数据）。
+
+### 优化项（不改变方向，随 C2 顺带）
+
+- 报告口径注释集中化：cfo_to_ni（TTM vs 年化）、fcf_yield（F10 FCFF 口径）、
+  背离阈值 pct 语义在报告头部或口径段集中说明——半年后回看口径比结论重要。
+- fcff 数据源口径核实：F10 `FCFF_BACK` 与教科书 FCFF（EBIT(1−t)+D&A−CapEx−ΔNWC）
+  未必一致；核实前建议降级为排序加分项而非硬淘汰（随 C3 接口验证时顺带查）。
+- outcome 样本量提示：历史命中率段在 run 数 < 5 时标注「样本不足」。
+
+### 本批不做（防反复）
+
+| 项 | 理由 |
+|---|---|
+| 估值历史分位管道 | v3 已砍（4 子步骤伺候一条规则，投入产出失衡）；本轮结论不变 |
+| 质量趋势 / 便宜原因分类 | v5 候选已有触发条件（run_outcomes 攒 2~3 轮），维持不变 |
+| fact_checks 模板再抽象 | `_red_flag_ratio_check` 统一模板已收干净，继续抽象属过度工程 |
+
+### 建议顺序
+
+```
+C1（0.5d，立即减误杀） → C2（1d，地基） → C3（1d，前置半天验证） → C4 死代码（顺手）
+规则合并/口径激活：等 run_outcomes 攒 3~4 轮数据后统一决策
+```
+
+预计 2.5~3 个工作日，串行执行；每项独立验证、独立提交。
