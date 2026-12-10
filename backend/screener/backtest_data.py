@@ -48,6 +48,7 @@ def _fetch_daily_sync(url: str, tickers: list[str], start: dt.date, end: dt.date
         database=_parse_db(url),
         port=_parse_port(url),
         connect_timeout=10,
+        read_timeout=120,
     )
     try:
         with conn.cursor() as cur:
@@ -482,6 +483,22 @@ async def _load_day_closes(db: AsyncSession, day: dt.date, tickers: list[str]) -
         )
     ).all()
     return {t: c for t, c in rows if c is not None}
+
+
+async def _load_day_market(
+    db: AsyncSession, day: dt.date, tickers: list[str]
+) -> dict[str, tuple[float | None, float | None]]:
+    """某交易日各票收盘价+成交量（一次双列查询，供回测预取合并用）。"""
+    from market.models import StockPrice
+
+    rows = (
+        await db.execute(
+            select(StockPrice.ticker, StockPrice.close, StockPrice.volume).where(
+                StockPrice.date == day, StockPrice.ticker.in_(tickers)
+            )
+        )
+    ).all()
+    return {t: (c, v) for t, c, v in rows}
 
 
 async def _load_day_volumes(

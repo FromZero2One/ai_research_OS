@@ -6,6 +6,11 @@
 
 用法（cd backend）：
     .venv\\Scripts\\python tools\\run_backtest_queue.py
+    .venv\\Scripts\\python tools\\run_backtest_queue.py --years 16        # 16 年窗口
+    .venv\\Scripts\\python tools\\run_backtest_queue.py --start 2010-01-01  # 指定起点（终点=今天）
+    .venv\\Scripts\\python tools\\run_backtest_queue.py --start 2010-01-01 --end 2024-12-31
+    .venv\\Scripts\\python tools\\run_backtest_queue.py --start 2010-01-01 --tag v6main
+        # 报告文件名带 tag，避免多窗口回测互相覆盖
 前置：
 - docker 依赖栈运行中（docker compose -f docker/docker-compose.yml up -d）
 - .env 配置 BACKTEST_MYSQL_URL（外部 MySQL 前复权日线）
@@ -35,48 +40,125 @@ PRESET_NAMES = [
     "深度价值",
     "核心资产",
     "高成长",
-    "GARP",
+    "质量价值 GARP",
     "周期反转",
     "金融价值",
+    "银行价值",
+    "保险价值",
 ]
 YEARS = int(os.getenv("BACKTEST_YEARS", "3"))
 REPORT_DIR = Path(__file__).resolve().parent.parent / "screener" / "reports"
 
+# CLI 参数：--years / --start / --end / --tag（start 优先级高于 years）
+ARGS_YEARS: int = YEARS
+ARGS_START: dt.date | None = None
+ARGS_END: dt.date | None = None
+ARGS_TAG: str = ""
+ARGS_SKIP_FINANCIAL: bool = False
 
-async def run_preset_backtest(db, preset: CriteriaPreset) -> dict:
-    """单个预设的回测全流程（口径与原回测编排一致，无 run 落库）。"""
-    end = dt.date.today()
-    start = end.replace(year=end.year - YEARS)
 
-    # ① 调仓日序列（需要先有日历 → 先拉全市场日线）
-    #    票池：预设回测面向全市场（外部库区间内 distinct symbol，含退市票，缓解幸存者偏差）；
-    #    本地活跃公司（自选）足够多时才按自选票池回测。
+def parse_args() -> None:
+    import argparse
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--years", type=int, default=None, help="回测年数（默认 BACKTEST_YEARS=3）")
+    ap.add_argument("--start", type=str, default=None, help="起始日 YYYY-MM-DD（优先于 --years）")
+    ap.add_argument("--end", type=str, default=None, help="结束日 YYYY-MM-DD（默认今天）")
+    ap.add_argument("--tag", type=str, default="", help="报告文件名附加标签")
+    ap.add_argument(
+        "--skip-financial", action="store_true",
+        help="跳过历史财务补拉（缺数据期直接进入回测，候选按 missing_data_policy 处理）",
+    )
+    a = ap.parse_args()
+    global ARGS_YEARS, ARGS_START, ARGS_END, ARGS_TAG
+    if a.years is not None:
+        ARGS_YEARS = a.years
+    if a.start:
+        ARGS_START = dt.date.fromisoformat(a.start)
+    if a.end:
+        ARGS_END = dt.date.fromisoformat(a.end)
+    ARGS_TAG = a.tag
+    global ARGS_SKIP_FINANCIAL
+    ARGS_SKIP_FINANCIAL = a.skip_financial
+
+
+
+
+class SharedData:
+    """跨预设共享的预取数据（一次查询，8 套预设复用）。
+
+    预取范围：调仓日全市场收盘/成交量 + 最后交易日收盘/成交量（末期卖出价）。
+    消除原结构里 8 套预设 × 64 期的重复查询（512 次万行查询 → 65 次）。
+    """
+
+    def __init__(
+        self,
+        start: dt.date,
+        end: dt.date,
+        tickers: list[str],
+        rebalance_dates: list[dt.date],
+        last_trade_date: dt.date,
+        financials_by_period: dict,
+        shares: dict[str, float],
+        industry_map: dict[str, str | None],
+        bench: list[dict],
+        market_by_date: dict[dt.date, dict[str, tuple[float | None, float | None]]],
+    ) -> None:
+        self.start = start
+        self.end = end
+        self.tickers = tickers
+        self.rebalance_dates = rebalance_dates
+        self.last_trade_date = last_trade_date
+        self.financials_by_period = financials_by_period
+        self.shares = shares
+        self.industry_map = industry_map
+        self.bench = bench
+        self.market_by_date = market_by_date
+
+    def day_closes(self, day: dt.date, tickers: list[str] | None = None) -> dict[str, float]:
+        data = self.market_by_date.get(day, {})
+        if tickers is None:
+            return {t: v[0] for t, v in data.items() if v[0] is not None}
+        return {t: data[t][0] for t in tickers if data.get(t) and data[t][0] is not None}
+
+    def day_volumes(
+        self, day: dt.date, tickers: list[str] | None = None
+    ) -> dict[str, float | None]:
+        data = self.market_by_date.get(day, {})
+        if tickers is None:
+            return {t: v[1] for t, v in data.items()}
+        return {t: data.get(t, (None, None))[1] for t in tickers}
+
+
+async def prepare_shared_data(
+    db, start: dt.date, end: dt.date, skip_financial: bool = False
+) -> SharedData:
+    """票池/日线补漏/调仓日/行情/财务/股本/行业/基准 —— 一次预取。"""
     from company.models import Company
 
     MIN_ACTIVE_UNIVERSE = 100
     active = set(
-        (await db.execute(select(Company.ticker).where(Company.is_active.is_(True))))
-        .scalars()
-        .all()
+        (
+            await db.execute(select(Company.ticker).where(Company.is_active.is_(True)))
+        ).scalars().all()
     )
     market = set(await backtest_data.fetch_all_tickers(start, end))
     if len(active) >= MIN_ACTIVE_UNIVERSE:
         overlap = active & market
         if len(overlap) >= MIN_ACTIVE_UNIVERSE:
-            tickers = overlap
+            tickers = sorted(overlap)
             logger.info("票池=活跃公司 ∩ 外部日线：%d 只", len(tickers))
         else:
-            tickers = market
+            tickers = sorted(market)
             logger.info(
                 "活跃公司与外部日线交集过小（%d 只），改用全市场：%d 只",
-                len(overlap),
-                len(market),
+                len(overlap), len(market),
             )
     else:
-        tickers = market
+        tickers = sorted(market)
         logger.info("活跃公司票池过小（%d 只），改用全市场票池：%d 只", len(active), len(market))
-    # 逐只拉取并立即落库（拉一只灌一只，本地库行数即进度，中断可续）
-    synced_tickers = await backtest_data.fetch_daily_from_mysql(db, sorted(tickers), start, end)
+
+    synced_tickers = await backtest_data.fetch_daily_from_mysql(db, tickers, start, end)
     if synced_tickers == 0 and not await backtest_data._price_dates_from_pg(db, start, end):
         raise ValueError("外部日线数据为空（BACKTEST_MYSQL_URL 或外部库不可用）")
     await db.flush()
@@ -87,9 +169,11 @@ async def run_preset_backtest(db, preset: CriteriaPreset) -> dict:
         raise ValueError("无价格日历（灌库后仍为空）")
     rebalance_dates = backtest.generate_rebalance_dates(price_dates, start, end)
 
-    # ② 历史财务：各调仓日前最近已披露报告期（年报口径）+ PIT 公告日过滤
     periods = sorted({backtest.pick_financial_period(d) for d in rebalance_dates})
-    await backtest_data.ensure_financial_periods(db, periods)
+    if skip_financial:
+        logger.info("跳过历史财务补拉（--skip-financial）")
+    else:
+        await backtest_data.ensure_financial_periods(db, periods)
     asof_by_period: dict[tuple[int, str], dt.date] = {}
     for d in rebalance_dates:
         fp = backtest.pick_financial_period(d)
@@ -98,11 +182,9 @@ async def run_preset_backtest(db, preset: CriteriaPreset) -> dict:
         db, periods, asof_by_period
     )
 
-    # ③ 近似市值用的当前总股本
-    all_tickers = sorted(tickers)
+    all_tickers = tickers
     shares = await backtest_data._fetch_total_shares(db, all_tickers)
 
-    # 行业隔离（与实盘一致）：工业预设排除金融股，金融预设只看金融股
     from market.models import StockIndustry
 
     industry_map = {
@@ -111,12 +193,54 @@ async def run_preset_backtest(db, preset: CriteriaPreset) -> dict:
             await db.execute(select(StockIndustry.ticker, StockIndustry.industry_name))
         ).all()
     }
+
+    bench = await backtest_data.fetch_index_daily(start, end)
+
+    # 【核心优化】预取调仓日 + 最后交易日的全市场收盘/成交量（内存字典）
+    # 原结构：8 套预设 × 64 期 × ~4 次查询 = 2048 次查询；现：65 次一次性预取。
+    # 收盘价+成交量同一天合并为一次双列查询（同一天扫两遍表是浪费）。
+    fetch_days = sorted(set(rebalance_dates) | {price_dates[-1]})
+    market_by_date: dict[dt.date, dict[str, tuple[float | None, float | None]]] = {}
+    for i, day in enumerate(fetch_days, 1):
+        market_by_date[day] = await backtest_data._load_day_market(db, day, all_tickers)
+        if i % 16 == 0 or i == len(fetch_days):
+            print(f"  行情预取 {i}/{len(fetch_days)} 天", flush=True)
+
+    logger.info(
+        "共享数据预取完成：%d 调仓期 / %d 只票 / 财务 %d 期 / 行情 %d 天",
+        len(rebalance_dates), len(all_tickers), len(periods), len(fetch_days),
+    )
+    return SharedData(
+        start=start, end=end, tickers=all_tickers, rebalance_dates=rebalance_dates,
+        last_trade_date=price_dates[-1],
+        financials_by_period=financials_by_period, shares=shares,
+        industry_map=industry_map, bench=bench,
+        market_by_date=market_by_date,
+    )
+
+
+async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) -> dict:
+    """单个预设的回测计算（数据来自 shared 预取，零查询，纯计算）。"""
+    start = shared.start
+    end = shared.end
+    rebalance_dates = shared.rebalance_dates
+    last_trade_date = shared.last_trade_date  # 真实最后交易日（末期卖出日）
+    financials_by_period = shared.financials_by_period
+    shares = shared.shares
+    industry_map = shared.industry_map
+
     FINANCIAL_STYLES = {"financial", "bank", "insurance"}
     scope = preset.style_tag if preset.style_tag in FINANCIAL_STYLES else "industrial"
-    logger.info("回测行业隔离 scope=%s（%d 只有行业分类）", scope, len(industry_map))
+    logger.info("回测行业隔离 scope=%s", scope)
 
-    # 基准指数只拉取一次，所有调仓期复用（避免在循环内重复请求 akshare）
-    bench = await backtest_data.fetch_index_daily(start, end)
+    bench = shared.bench
+
+    cost_buy = settings.BACKTEST_COMMISSION_RATE + settings.BACKTEST_SLIPPAGE_RATE
+    cost_sell = (
+        settings.BACKTEST_COMMISSION_RATE
+        + settings.BACKTEST_STAMP_DUTY_RATE
+        + settings.BACKTEST_SLIPPAGE_RATE
+    )
 
     # ④ 逐调仓期：选股 → 买入/卖出结算 → 期收益
     periods_result: list[dict] = []
@@ -125,7 +249,7 @@ async def run_preset_backtest(db, preset: CriteriaPreset) -> dict:
         fin = financials_by_period.get(fp, {})
 
         # 当日快照行：价格 + 近似市值（收盘价 × 当前总股本）
-        closes = await backtest_data._load_day_closes(db, rdate, all_tickers)
+        closes = shared.day_closes(rdate)
         snapshot_rows = []
         for t, close in closes.items():
             shares_n = shares.get(t)
@@ -156,21 +280,15 @@ async def run_preset_backtest(db, preset: CriteriaPreset) -> dict:
             continue
 
         # 卖出日 = 下一调仓日；末期持有到最后一个交易日
-        sell_date = rebalance_dates[i + 1] if i + 1 < len(rebalance_dates) else price_dates[-1]
+        sell_date = rebalance_dates[i + 1] if i + 1 < len(rebalance_dates) else last_trade_date
         held_tickers = [c["ticker"] for c in portfolio]
-        buy_prices = await backtest_data._load_day_closes(db, rdate, held_tickers)
-        sell_prices = await backtest_data._load_day_closes(db, sell_date, held_tickers)
-        buy_volumes = await backtest_data._load_day_volumes(db, rdate, held_tickers)
-        sell_volumes = await backtest_data._load_day_volumes(db, sell_date, held_tickers)
+        buy_prices = shared.day_closes(rdate, held_tickers)
+        sell_prices = shared.day_closes(sell_date, held_tickers)
+        buy_volumes = shared.day_volumes(rdate, held_tickers)
+        sell_volumes = shared.day_volumes(sell_date, held_tickers)
         # 成交量为 0 → 停牌/不可交易（涨跌停未单独建模）
         buy_prices = {t: p for t, p in buy_prices.items() if (buy_volumes.get(t) or 0) > 0}
         sell_prices = {t: p for t, p in sell_prices.items() if (sell_volumes.get(t) or 0) > 0}
-        cost_buy = settings.BACKTEST_COMMISSION_RATE + settings.BACKTEST_SLIPPAGE_RATE
-        cost_sell = (
-            settings.BACKTEST_COMMISSION_RATE
-            + settings.BACKTEST_STAMP_DUTY_RATE
-            + settings.BACKTEST_SLIPPAGE_RATE
-        )
         holdings = backtest.compute_holding_returns(
             portfolio,
             buy_prices,
@@ -214,7 +332,7 @@ async def run_preset_backtest(db, preset: CriteriaPreset) -> dict:
     result["meta"] = {
         "weighting": "capped_equal (cap=10%, 超出部分现金持有)",
         "total_cost_roundtrip": f"{(1 + cost_buy) * (1 - cost_sell) - 1:+.4%}",
-        "years": YEARS,
+        "years": ARGS_YEARS,
         "limitations": [
             "回测年限受本地历史数据限制（2021Q3 起财务数据，约 3 年）",
             "存在幸存者偏差：已退市股票可能不在数据源中",
@@ -235,9 +353,19 @@ async def run_preset_backtest(db, preset: CriteriaPreset) -> dict:
 
 
 async def main() -> None:
+    parse_args()
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     stamp = dt.date.today().strftime("%Y%m%d")
+    tag = f"-{ARGS_TAG}" if ARGS_TAG else ""
     async with managed_session() as db:
+        end = ARGS_END or dt.date.today()
+        if ARGS_START is not None:
+            start = ARGS_START
+        else:
+            start = end.replace(year=end.year - ARGS_YEARS)
+        print(f"预取共享数据（{start} ~ {end}）…", flush=True)
+        shared = await prepare_shared_data(db, start, end, skip_financial=ARGS_SKIP_FINANCIAL)
+        print("共享数据预取完成，开始逐预设计算", flush=True)
         for name in PRESET_NAMES:
             preset = (
                 await db.execute(select(CriteriaPreset).where(CriteriaPreset.name == name).limit(1))
@@ -245,16 +373,18 @@ async def main() -> None:
             if preset is None:
                 print(f"[{name}] 预设不存在，跳过", flush=True)
                 continue
-            print(f"[{name}] 开始回测（{YEARS} 年）…", flush=True)
+            start_desc = ARGS_START.isoformat() if ARGS_START else f"backtest {ARGS_YEARS}y"
+            end_desc = ARGS_END.isoformat() if ARGS_END else "today"
+            print(f"[{name}] 开始回测（start={start_desc} end={end_desc}）…", flush=True)
             try:
-                result = await run_preset_backtest(db, preset)
+                result = await run_preset_backtest(db, preset, shared)
                 await db.commit()
             except Exception as e:  # noqa: BLE001 — 单预设失败不阻塞后续预设
                 await db.rollback()
                 print(f"[{name}] 失败: {e}", flush=True)
                 logger.exception("回测失败 %s", name)
                 continue
-            path = REPORT_DIR / f"backtest-{name}-{stamp}.json"
+            path = REPORT_DIR / f"backtest-{name}{tag}-{stamp}.json"
             path.write_text(
                 json.dumps(result, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
             )
