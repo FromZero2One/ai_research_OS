@@ -473,6 +473,15 @@ _BOND_RATE_CODE = (
     + ' "cn_10y": float(row["中国国债收益率10年"])}))\n'
 )
 
+_BOND_RATE_HISTORY_CODE = (
+    _AKSHARE_PROLOGUE
+    + "import akshare as ak, json\n"
+    + "df = ak.bond_zh_us_rate()\n"
+    + 'out = [{"date": str(row.iloc[0]), "cn_10y": float(row["中国国债收益率10年"])} '
+    + "for _, row in df.iterrows() if row[\"中国国债收益率10年\"] is not None]\n"
+    + 'print("__R__:" + json.dumps(out, ensure_ascii=False, default=str))\n'
+)
+
 
 async def fetch_bond_rate() -> dict | None:
     """最新中国 10 年期国债收益率（bond_zh_us_rate，单值快照）。
@@ -490,6 +499,30 @@ async def fetch_bond_rate() -> dict | None:
         logger.warning("国债收益率拉取失败: %s", e)
         return None
     return result if isinstance(result, dict) else None
+
+
+async def fetch_bond_rate_history() -> list[dict]:
+    """中国 10 年期国债收益率历史序列，供回测按调仓日做 point-in-time 取值。"""
+    import asyncio
+
+    from core.logging import logger
+
+    try:
+        rows = await asyncio.to_thread(_run_child, _BOND_RATE_HISTORY_CODE, 120)
+    except Exception as e:  # noqa: BLE001 — 历史利率失败仅降级估值锚
+        logger.warning("国债收益率历史拉取失败: %s", e)
+        return []
+    out = []
+    for row in rows or []:
+        try:
+            date = _date.fromisoformat(str(row.get("date"))[:10])
+            value = float(row.get("cn_10y"))
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            out.append({"date": date, "cn_10y": value})
+    out.sort(key=lambda item: item["date"])
+    return out
 
 
 def _child_single(ticker: str, fn: str) -> dict:

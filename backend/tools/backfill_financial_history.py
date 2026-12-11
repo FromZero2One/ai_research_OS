@@ -33,6 +33,7 @@ from sqlalchemy import func, select  # noqa: E402
 from core.database import managed_session  # noqa: E402
 from core.logging import logger  # noqa: E402  # noqa: E402
 from market.models import FinancialMetric  # noqa: E402
+from screener.backtest_data import _missing_periods  # noqa: E402
 from screener import ingest  # noqa: E402
 
 START_YEAR = 2005
@@ -80,7 +81,12 @@ async def existing_periods() -> set[str]:
         "Q1": "0331", "Q2": "0630", "Q3": "0930",
         "Q4": "1231", "Annual": "1231", "Semi": "0630",
     }
-    return {f"{y}{period_rank.get(p, '1231')}" for y, p, n in rows if n and n > 0}
+    periods = {(y, p) for y, p, n in rows if n and n > 0}
+    missing = await _missing_periods(db, sorted(periods))
+    return {
+        f"{y}{period_rank.get(p, '1231')}"
+        for y, p in periods - missing
+    }
 
 
 async def backfill(start_year: int, only: list[str] | None) -> None:

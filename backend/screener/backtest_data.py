@@ -449,6 +449,13 @@ async def fetch_index_daily(start: dt.date, end: dt.date) -> list[dict]:
     return out
 
 
+async def fetch_bond_yield_history() -> list[dict]:
+    """历史中国 10 年期国债收益率（回测估值锚用）。"""
+    from screener.ingest import fetch_bond_rate_history
+
+    return await fetch_bond_rate_history()
+
+
 # ── 价格快照 / 总股本 / 基准收益 ────────────────────────────────
 
 

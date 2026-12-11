@@ -101,6 +101,7 @@ class SharedData:
         financials_by_period: dict,
         shares: dict[str, float],
         industry_map: dict[str, str | None],
+        bond_yields: list[dict],
         bench: list[dict],
         market_by_date: dict[dt.date, dict[str, tuple[float | None, float | None]]],
     ) -> None:
@@ -112,6 +113,7 @@ class SharedData:
         self.financials_by_period = financials_by_period
         self.shares = shares
         self.industry_map = industry_map
+        self.bond_yields = bond_yields
         self.bench = bench
         self.market_by_date = market_by_date
 
@@ -128,6 +130,15 @@ class SharedData:
         if tickers is None:
             return {t: v[1] for t, v in data.items()}
         return {t: data.get(t, (None, None))[1] for t in tickers}
+
+    def bond_yield(self, day: dt.date) -> float | None:
+        """调仓日或之前最近一期 10 年期国债收益率（百分数）。"""
+        value = None
+        for row in self.bond_yields:
+            if row["date"] > day:
+                break
+            value = row["cn_10y"]
+        return value
 
 
 async def prepare_shared_data(
@@ -194,6 +205,9 @@ async def prepare_shared_data(
         ).all()
     }
 
+    bond_yields = await backtest_data.fetch_bond_yield_history()
+    logger.info("国债收益率历史：%d 条", len(bond_yields))
+
     bench = await backtest_data.fetch_index_daily(start, end)
 
     # 【核心优化】预取调仓日 + 最后交易日的全市场收盘/成交量（内存字典）
@@ -214,7 +228,7 @@ async def prepare_shared_data(
         start=start, end=end, tickers=all_tickers, rebalance_dates=rebalance_dates,
         last_trade_date=price_dates[-1],
         financials_by_period=financials_by_period, shares=shares,
-        industry_map=industry_map, bench=bench,
+        industry_map=industry_map, bond_yields=bond_yields, bench=bench,
         market_by_date=market_by_date,
     )
 
@@ -228,6 +242,7 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
     financials_by_period = shared.financials_by_period
     shares = shared.shares
     industry_map = shared.industry_map
+    bond_yield = shared.bond_yield
 
     FINANCIAL_STYLES = {"financial", "bank", "insurance"}
     scope = preset.style_tag if preset.style_tag in FINANCIAL_STYLES else "industrial"
@@ -253,6 +268,13 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
         snapshot_rows = []
         for t, close in closes.items():
             shares_n = shares.get(t)
+            fin_metrics = {entry.metric_name for entry in fin.get(t, [])}
+            if {'gross_loans', 'non_performing_loan'} & fin_metrics:
+                financial_type = 'bank'
+            elif {'earned_premium', 'solvency_ar'} & fin_metrics:
+                financial_type = 'insurance'
+            else:
+                financial_type = None
             snapshot_rows.append(
                 {
                     "ticker": t,
@@ -261,6 +283,8 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
                     "market_cap": close * shares_n if shares_n else None,
                     "turnover": None,
                     "industry": industry_map.get(t),
+                    "financial_type": financial_type,
+                    "bond_yield_10y": bond_yield(rdate),
                 }
             )
 
