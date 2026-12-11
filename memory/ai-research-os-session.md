@@ -1,4 +1,4 @@
-﻿---
+---
 name: ai-research-os-session
 description: AI Research OS 进度快照 — 完成度、已知限制、下一步、机器环境
 metadata:
@@ -11,6 +11,32 @@ metadata:
 `E:\Project\ai_research_OS\`（Windows；旧机器路径 /home/wsm/codes/... 已废弃）
 
 ## 变更日志
+- **2026-12-11（v6 回测全链路验证 + 生死表完成）**:
+  - 短窗口/16 年主窗口/2015 子窗口/2018 子窗口均 8/8 跑通；汇总 `backend/screener/reports/summary-v6main-v6w2015-v6w2018.md`。
+  - 修复 4 个 0 结果根因：2023/2024/2025 Q4 年报核心指标缺失（独立回补成功）；行业表为空（申万 31 行业 / 5223 股入库）；回测缺历史国债收益率（point-in-time 注入）；保险公司按 F10 指标标注。
+  - `backfill_financial_history.py` 改为核心指标/F10 marker 判断是否跳过；`--only` 会覆盖覆盖率报告。
+  - 跨窗口结论：深度价值/金融/银行/保险/高成长一致正超额；核心资产/GARP/周期反转翻转。金融价值 16 年最大回撤 -89.96% 需专项复核。
+  - 待用户裁决后再进 P2；未提交改动：`tools/backfill_financial_history.py`、`screener/ingest.py`、`screener/backtest_data.py`、`tools/run_backtest_queue.py`、roadmap；memory 本机不提交。回测相关 35 tests 绿。
+﻿- **2026-12-10 下午（回测改造 + 短窗口验证 4/8）**:
+  - 16 年回测首跑实测过慢（串行 8 套预估 4h+），根因 = 8 预设重复查询相同数据。PyTorch 矩阵化评估后否决（瓶颈 90% 在查库 IO）。
+  - **方案 A 落地**（run_backtest_queue.py 大改）：SharedData 预取（查询 2100+→~80）、行情双列合并（_load_day_market）、末期卖出日修正（恢复真实最后交易日）、--skip-financial 开关（F10 某期补拉卡磁盘 IO 30min+，实测放弃改用已有 80 期数据）、cost 常量提升（修 UnboundLocalError：空持仓期 continue 跳过定义 → meta 崩溃，深度价值/金融/银行/保险 4 套触发）。
+  - **外部 MySQL 大 IN 查询死区确认**（100+ 参数 IN × 长区间无限挂起，单票 0.3s 稳定）→ read_timeout=120 兜底 + 逐票拉取脚本 pull_daily_verbose.py（10 只/批实测 ~20s/只）；本地日线已集齐（5371/5386，99.7%），**回测脱离远端 MySQL**。
+  - 短窗口（2024 起）验证：高成长/周期反转/GARP/核心资产 4 套出结果（高成长 +3.5% 超额 / 核心资产 -14.3%，方向符合证伪记录）；4 套 cost bug 已修复待重跑。
+  - **明日**：①重跑短窗口补 4 套 ②16 年主窗口 --tag v6main --skip-financial ③子窗口 v6w2015/v6w2018 ④summarize_backtest.py 出生死表 ⑤用户裁决 → P2。详见 roadmap §八之一「12-10 回测改造记录」。
+  - 未提交改动：backtest_data.py、run_backtest_queue.py、parallel_daily_pull.py、pull_daily_verbose.py、summarize_backtest.py + roadmap/memory（明天回测出结果后一并提交过目）。
+- **2026-12-09（v6 批次：二轮评审 + C1-C4 + P1 数据回补完成）**:
+  - 第二轮金融分析师评审落档 roadmap §六（4 纰漏 → C1-C4），C1 数字检查缺数据豁免（37758c0）、C2 TTM 历史期补拉（dcfaca0）、C4 死代码（042cd7a）、C3 结构化源三路探测不可用挂观察。
+  - v6 批次立项（§七）：8 预设三分判定；P1 窗口定稿 = 数据 2005-2026 全量回补 + 回测 2010-2026 主窗口 + 2015/2018 子窗口对照；P3 六套预设处置方案定稿（GARP v2 质量趋势硬门槛 / 周期反转 v2 PPI 开关 / 深度价值只加标注 / 核心资产降格预警清单 / 高成长等重测 / 金融价值跟随）。
+  - **P1 数据回补完成**（0dc9e0c 工具 + 7ee787f 前置验证记录）：80 期零失败 246 分钟，本地 2005-2026 全量库（2092→11645 家）；F10 深度因子「无历史」判断被回补反转——2005-2011 覆盖 80-85%，16 年窗口全程可用。
+  - **明日续接**：回测重跑（run_backtest_queue.py 先加起止年份参数，8 预设 × 3 窗口挂机数小时）→ 生死表用户裁决停顿点 → P2 三维度基建。详见 roadmap §八快照。
+  - main 领先远端 6 提交未推送。
+- **2026-12-04（v4 收尾 + v5 首项 + 真实 run 验证）**:
+  - 提交链（全部已推送）：e93aec0 T8 质押快照刷新（scheduler 8:30 job）、5843fd5 v5 绝对估值锚（earnings_yield_spread=1/PE−国债10年 ≥2.0 挂入深度价值/金融价值，迁移 c5e7a9b1d3f5）、4859e27 计划文档、5235fab 筛选触发修复。
+  - 真实 run 揪出 2 个单测盲区并修复：① spawn_bg 在 commit 前启动→后台查不到 run 永远 pending（改 commit 后 spawn）；② fetch_bond_rate 把 _run_child 的 dict 返回值当字符串解析→run failed（改按 dict 处理+失败降级 None）；③ _VALUATION_INPUT_MAP 漏 earnings_yield_spread 输入映射（required_data_metrics KeyError）。
+  - 两轮真实 run（67f00254 双预设 / e1fe8835 五预设）：量化规则含新估值锚全链路跑通；卡点=知识库数据不足（审计意见/诉讼/现金覆盖检索不到），印证「知识库缺口清单」观察项。run_outcomes 已攒 2 轮。
+  - **运维教训（再次实测）**：uvicorn --reload 下改任何 backend/ 文件会杀掉运行中的 run——跑批期间严禁改文件，改完必须等 reload 完成再触发。
+  - 后端 uvicorn（session 41661）仍在本机 8000 端口运行，docker 依赖栈在跑；明日继续可复用或重启。
+
 - **2026-12-03（v4 批次收尾，T5/T6a/T7 全部完成）**:
   - 今日提交链（main 领先远端 4 个，均未推送）：237d387 禁用已证伪预设、1a7e9cb 测试提速（fast 层 3.9s / 全量 6m24s）、9a64963 质押排雷（stock_pledge 表 + ingest_marketwide_pledge + fact_checks.pledge_ratio，>30% fail / 20~30% insufficient / 不在名单 pass / 券商不豁免）、faaa01c 计划文档复查更新。
   - 全量 366 用例绿（7m24s）。
