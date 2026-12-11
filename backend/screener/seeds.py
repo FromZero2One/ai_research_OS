@@ -1,4 +1,4 @@
-"""Screener 预设库内置种子 — 指标定义 + 内置五套预设（唯一事实源）。
+"""Screener 预设库内置种子 — 指标定义 + 内置八套预设（唯一事实源）。
 
 迁移 upgrade() 与测试 conftest（create_all 后）都从这里取数，
 保证开发库（alembic）与测试库（create_all）种子一致。

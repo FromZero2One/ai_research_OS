@@ -300,11 +300,11 @@ scheduler、`_ensure_market_data`、tools 均未接线——生产库若从未�
 
 | 任务 | 状态 | 提交 | 要点 |
 |---|---|---|---|
-| T5 禁用已证伪预设 | ✅ | `237d387` | seeds 三套 failed 预设 is_active=False + 种子刷新迁移 f8a3c1d9e5b7；trigger_run 服务端拦截（422「预设已禁用」）；presets 路由默认返回全量（灰态可见）；前端灰态渲染 + 不可勾选 + 全选跳过；测试 5 文件调整 + 2 新用例（inactive 422 拦截、种子禁用状态断言）。实测：全量 356 用例绿（1 个 presets_service 断言随语义更新修复） |
-| T6a 质押排雷 | ✅ | `9a64963` | stock_pledge 表（迁移 a9b2c4d6e8f0）+ ingest_marketwide_pledge（幂等先删再插）+ fact_checks pledge_ratio 检查器（不在名单 pass / >30% fail / 20~30% insufficient / 金融股豁免）+ 深度价值与金融价值预设挂载（seeds 刷新迁移 b4d6e8f0a2c4）。测试：TestPledgeRatio 8 用例 + TestIngestPledge 2 用例 + 预设挂载断言。实测：全量 366 用例绿（7m24s） |
+| T5 禁用已证伪预设 | ✅ | `237d387` | seeds 三套 failed 预设 is_active=False（`backend/screener/seeds.py` 核心资产/高成长/GARP）+ 种子刷新迁移 f8a3c1d9e5b7；trigger_run 服务端拦截（422「预设已禁用」，`backend/screener/service.py` 第488-490行）；presets 路由默认返回全量（灰态可见）；前端灰态渲染 + 不可勾选 + 全选跳过；测试 5 文件调整 + 2 新用例（inactive 422 拦截、种子禁用状态断言）。实测：全量 356 用例绿（1 个 presets_service 断言随语义更新修复） |
+| T6a 质押排雷 | ✅ | `9a64963` | stock_pledge 表（迁移 a9b2c4d6e8f0；`backend/market/models.py` `StockPledge` ORM 第170行）+ ingest_marketwide_pledge（`backend/screener/ingest.py`，幂等先删再插）+ fact_checks pledge_ratio 检查器（`backend/screener/fact_checks.py` 第349-399行 `_check_pledge_ratio_sync`：不在名单 pass / >30% fail / 20~30% insufficient / 银行保险豁免 / 券商不豁免）+ 深度价值与金融价值预设挂载（`backend/screener/seeds.py` 刷新迁移 b4d6e8f0a2c4）；候选层 IN 查询接线（`backend/screener/service.py` 第720-744行）。测试：TestPledgeRatio 8 用例 + TestIngestPledge 2 用例 + 预设挂载断言。实测：全量 366 用例绿（7m24s） |
 | T6b 减持排雷 | ⬜ 挂观察 | — | 触发条件：T6a 稳定后；前置设计问题见 T6b 条目 |
-| T7 测试提速 | ✅ | `1a7e9cb` | pyproject 注册 fast marker；22 个纯函数测试文件打 pytest.mark.fast；conftest clean_tables 去 autouse、改为 client/async_client/test_session 显式依赖；test_core 一个绕过 fixture 的用例补 test_session。实测：fast 层 200 用例 3.9s（原无法单独跑）；全量 6 分 24 秒（原 10 分钟+ 且常超时） |
-| T8 质押快照刷新接线 | ✅ | `e93aec0` | scheduler 每日工作日 8:30 job（方案 A，同 outcomes_backfill 模式）：PLEDGE_SNAPSHOT_SCHEDULE 配置 + refresh_pledge_snapshot job 入口（自开 session 幂等重灌）+ scheduler/app 注册。手动触发：POST /api/v1/scheduler/run/pledge_snapshot。全量 365/368 绿（1 个 document 用例偶发，单跑通过，非本次引入） |
+| T7 测试提速 | ✅ | `1a7e9cb` | pyproject 注册 fast marker（`backend/pyproject.toml`）；22 个纯函数测试文件打 pytest.mark.fast；conftest clean_tables 去 autouse、改为 client/async_client/test_session 显式依赖（`backend/tests/conftest.py`）；test_core 一个绕过 fixture 的用例补 test_session。实测：fast 层 200 用例 3.9s（原无法单独跑）；全量 6 分 24 秒（原 10 分钟+ 且常超时） |
+| T8 质押快照刷新接线 | ✅ | `e93aec0` | scheduler 每日工作日 8:30 job（方案 A，同 outcomes_backfill 模式）：PLEDGE_SNAPSHOT_SCHEDULE 配置 + refresh_pledge_snapshot job 入口（`backend/screener/ingest.py` `refresh_pledge_snapshot`，自开 session 幂等重灌）+ scheduler/app 注册（`backend/api/app.py` 第104-106行 `register_job("pledge_snapshot", ...)`）。手动触发：POST /api/v1/scheduler/run/pledge_snapshot。全量 365/368 绿（1 个 document 用例偶发，单跑通过，非本次引入） |
 
 ### 实施顺序
 
@@ -347,6 +347,13 @@ T5 禁用 failed 预设（0.5天） → T6 接口验证（0.5天） → T6 可�
 ### v3 完成状态
 
 **本期 T0–T4 全部完成**（5 提交，未推送）。要点：T1 端到端实测真数据出数；T2 发现并修正商誉接口单位（×100）、全市场清单改用同报告期 zcfz 差集、小基数占比护栏（茅台应收 1327% 误报修正）；T3 接口半天验证通过、三年回填；T4 成本核实为既有 0.28% 更保守未调参，封顶语义取「超限现金持有」。下一触发点：T1 攒 3~4 轮跟踪数据后决策 T3 是否入规则。
+
+**代码级索引**：
+- T0：`backend/alembic/versions/b1c9e5a7d3f2_drop_valuation_history.py`（drop 迁移，upgrade/downgrade 双向）；`backend/tests/conftest.py` `ALL_TABLES` 同步
+- T1：`backend/screener/outcomes.py`（`compute_outcome` / `backfill_outcomes`，前复权/停牌冻结/退市实记）；`backend/api/app.py` 第103行 `register_job("outcomes_backfill", backfill_outcomes)`
+- T2：`backend/screener/fact_checks.py`（`_red_flag_ratio_check` 通用模板、`_check_receivable_divergence_sync` / `_check_inventory_divergence_sync` / `_check_goodwill_ratio_sync`，占比护栏）；`backend/screener/ingest.py`（`parse_zcfz_row` 扩 monetary_funds/accounts_receivable/inventory；`parse_sy_row` 商誉专题 ×100 归一；差集补 0）
+- T3：`backend/screener/ingest.py`（`parse_fhps_row` / `ingest_marketwide_fhps`，股息率×100、payout_ratio=per10/10/eps×100）；`backend/screener/seeds.py` 已注册 `dividend_yield`/`payout_ratio` 指标，**未**入预设规则（criteria_hash 保护）
+- T4：`backend/screener/backtest.py`（`capped_equal_weights`，单票 ≤10%，超限现金持有；`weighted_period_return`）；`backend/tools/run_backtest_queue.py` 已接入封顶加权 + `meta` 字段
 
 </details>
 
@@ -638,12 +645,12 @@ Phase 1 前置验证（0.5d）→ Phase 1 数据全量回补+回测重跑（3-4d
 
 | 任务 | 状态 | 产出/提交 |
 |---|---|---|
-| P1 前置验证 | ✅ 完成 | 三项探测结论落档（见 Phase 1 内「验证结果」） |
-| P1 回补工具 | ✅ 已提交 | `tools/backfill_financial_history.py`（0dc9e0c） |
-| P1 数据回补 | ✅ 完成 | 80 期零失败 / 246 分钟；本地 2005-2026 全量库建成 |
-| P1 回测重跑 | ✅ **完成（2026-12-11）** | 短窗口/主窗口/子窗口 8/8 全通；生死表已落档（ea36d90） |
-| P2 三维度基建 | ⬜ 等用户裁决 | 裁决点见 §八之一「12-11 生死表结果与裁决停顿」 |
-| P3 预设逐套优化 | ⬜ 等 P2 | 方案已定稿（见 Phase 3） |
+| P1 前置验证 | ✅ 完成 | 三项探测结论落档（见 Phase 1 内「验证结果」）：外部 MySQL 日线 1990-2026 全覆盖；F10 深度因子全量回补后 2005-2011 80-85%/2012 起 ~50%；三类基础接口（yjbb/zcfz/xjll）2005Q1 起可用。代码：`backend/screener/ingest.py`（`fetch_bond_rate`/`fetch_bond_rate_history` 国债收益率）+`backend/screener/backtest_data.py` |
+| P1 回补工具 | ✅ 已提交 | `backend/tools/backfill_financial_history.py`（0dc9e0c），80 期零失败 / 246 分钟 |
+| P1 数据回补 | ✅ 完成 | 本地 2005-2026 全量库建成（分年 14.5 万~65 万行，2092→11645 家）；`backend/tools/backfill_financial_history.py` 执行 |
+| P1 回测重跑 | ✅ **完成（2026-12-11）** | 短窗口/主窗口/子窗口 8/8 全通；代码：`backend/tools/run_backtest_queue.py`（`--start/--end/--tag`，SharedData 预取，查询 2100+→~80 次）+`backend/screener/backtest.py`（`capped_equal_weights` / `compute_nav_and_stats`）+`backend/screener/backtest_data.py`；生死表：`backend/screener/reports/summary-v6main-v6w2015-v6w2018.md` |
+| P2 三维度基建 | ⬜ 等用户裁决 | 裁决点见 §八之一「12-11 生死表结果与裁决停顿」；拟 `backend/screener/valuation.py`（估值锚/质量趋势/周期位置共享指标） |
+| P3 预设逐套优化 | ⬜ 等 P2 | 方案已定稿（见 Phase 3）；代码入口 `backend/screener/seeds.py` BUILTIN_PRESETS |
 | P4 新策略 | ⬜ 本批不启动 | |
 
 **关键事实（明日直接用）**：
