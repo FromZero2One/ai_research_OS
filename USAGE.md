@@ -226,7 +226,17 @@ make ingest-sample # 加载示例数据
 
 ### 数据库备份与恢复
 
-全库备份脚本：`backend/tools/backup_db.ps1`（容器内 pg_dump + gzip → `backups/`，保留最近 4 份）。
+有两个备份脚本，用途不同：
+
+| 脚本 | 用途 | 特点 |
+|------|------|------|
+| `backend/tools/backup_db.ps1` | **日常自动备份** | 容器内 pg_dump + gzip → `backups/`，保留最近 4 份，备份含 `--clean --if-exists` 可直接覆盖导入 |
+| `backend/tools/backup_pg.ps1` | **跨机器迁移** | 整库备份/恢复两模式（`-Action Backup/Restore`），备份不含 `--clean`，恢复到空库；供把系统搬到另一台机器时使用 |
+
+跑策略核心数据（行情/财务/行业/质押/选股记录/前瞻收益 run_outcomes）**全在 PostgreSQL**，
+迁移到新机器时只需恢复 PG，无需从 akshare 重新拉取历史数据。
+
+#### 1. 日常备份（backup_db.ps1）
 
 ```powershell
 # 手动备份（依赖栈须在运行）
@@ -249,7 +259,35 @@ docker exec airesearch-postgres psql -U airesearch -d airesearch -f /tmp/restore
 docker exec airesearch-postgres rm /tmp/restore.sql
 ```
 
-> 备份只覆盖 PostgreSQL（行情/财务/筛选/文档元数据）；Qdrant 向量库由文档重索引天然重建，不纳入备份。
+#### 2. 跨机器迁移（backup_pg.ps1）
+
+```powershell
+# 旧机器：备份（默认存 backups\，-BackupDir 可指定其他目录/盘符）
+powershell -ExecutionPolicy Bypass -File backend\tools\backup_pg.ps1 -Action Backup
+# → backups\airesearch_YYYYMMDD_HHMMSS.sql.gz（全库 gzip，实测约 780 MB）
+
+# 新机器：先启动依赖栈，再恢复
+docker compose -f docker/docker-compose.yml up -d
+powershell -ExecutionPolicy Bypass -File backend\tools\backup_pg.ps1 -Action Restore -BackupDir D:\AIBackups\airesearch_YYYYMMDD_HHMMSS.sql.gz
+# -BackupDir 传目录时：目录下只有一个 .sql.gz 自动识别，多个会让你选
+```
+
+**迁移后必做**：
+
+1. `cd backend && PYTHONPATH=. alembic upgrade head` —— 校准迁移版本
+2. 检查 `backend/.env` 中机器相关路径（`AKSHARE_MCP_DIR`、`BACKTEST_MYSQL_URL` 等），按新机器实际情况修改
+3. 启动后端（Windows 注意加代理清理前缀或直接用 `start-dev.cmd`）
+
+**迁移到新机器还需（非 PG 数据）**：
+
+| 数据 | 位置 | 处理 |
+|------|------|------|
+| 选股报告/回测 JSON | `backend/screener/reports/` | 直接拷贝目录 |
+| 年报 PDF | `backend/data/uploads/` | 直接拷贝目录（避免从巨潮重下） |
+| Qdrant 向量 | docker volume | 不拷贝则需重新上传+索引年报（耗时） |
+| Ollama / BGE-M3 | — | 新机器安装并 `ollama pull bge-m3` |
+
+> 备份只覆盖 PostgreSQL；Qdrant 向量库由文档重索引天然重建，不纳入备份。Redis 仅缓存，无需备份。
 
 ---
 
