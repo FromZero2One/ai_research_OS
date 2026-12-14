@@ -11,6 +11,17 @@ metadata:
 `E:\Project\ai_research_OS\`（Windows；旧机器路径 /home/wsm/codes/... 已废弃）
 
 ## 变更日志
+- **2026-12-14（WP-C 价格数据层落地 + 20 只试点验收通过，未提交）**:
+  - 迁移 `d7f1a3c5e9b2` 给 `market.stock_prices` 加 `outstanding_share`（开发库已 upgrade，head 从 `c5e7a9b1d3f5` 前进）。新口径三列语义定死：`close`=不复权真实成交价（估值/市值）、`adjusted_close`=close×当日生效 hfq 因子（收益）、`outstanding_share`=流通股本。
+  - **复权口径实测（不是猜的）**：`ak.stock_zh_a_daily(adjust='hfq-factor')` 返回 `['date','hfq_factor']`、**日期降序、值是字符串、首行 `1900-01-01→1.0` 是上市基准哨兵**；因子在**除权日当天生效**（与 akshare 自带 hfq 序列比对：当日生效误差 9.9e-4＝两位小数舍入，次日生效差 7%）。`build_price_rows()` 按「因子日≤当日的最后一条」前向填充，早于首个因子日一律 1.0。
+  - 新增：`screener/backtest_data.py` 的 `sina_symbol/_as_date/_as_float/build_price_rows/_sina_child_code/_fetch_sina_batch_sync/fetch_daily_from_sina`（批内串行、单票失败不毁批、按 `adjusted_close IS NOT NULL` 断点续传）；灌库工具 `tools/pull_daily_sina.py`（`--tickers/--file/--source pg|akshare`、板块过滤、`--shard/--total`、`--purge-history`、`--dry-run`）。
+  - **`sync_daily_to_pg` 改为 Core 批量 INSERT（顺带改的，性能必需）**：原先 ORM `add_all+flush` 退化成「一行一条 INSERT…RETURNING」，28k 行要 12 分钟；改批量后 9.5 秒（约 90 倍），旧外部 MySQL 路径同步受益。分块 1500 行是撞过 `asyncpg 32767 绑定参数上限` 后定的。
+  - **20 只试点验收（70,781 行）**：`close<=0` 从 8,600+ 行（茅台 1517 / 招行 1175 / 五粮液 970 / 神华 788 / 海康 660 / 兴业 650 / 工行 568 / 平安 496 …）**降到 0**；`adjusted_close`、`outstanding_share` 填充率 100%；**复权后单日最大涨跌幅 20.004%**（正好科创/创业板涨跌停），不复权 close 仍保留 66.9% 的除权跳水（口径分工正确）；因子单调性 1e-6 阈值下 0 违反。**逐日比对库里 adjusted_close vs akshare 自带 hfq：70,781 天仅 3 天偏差且都正好 0.0050（akshare 两位小数舍入边界）**。工行 2023-07-17→2024-06-06 单除息区间：旧口径 +22.38% vs 新口径 +30.38%（分红 8pp 以前是凭空丢的）。
+  - 测试：`tests/test_screener_backtest_data.py` 增至 21 条全绿（外部真值夹具 24 天、除息日生效、降序因子输入、脏行丢弃、分红回补、purge 语义、断点续传认 adjusted_close）；另 4 个回测测试文件 44 条绿。**坑：测试库用 `Base.metadata.create_all` 建表、不会给已存在的表加列 → 加列后必须先 DROP `airesearch_test` 再跑 pytest**（本次已删并由 conftest 重建）。
+  - **全量重灌的瓶颈是写不是取**：取数稳定态 ~3.6s/只（5000 只串行 ≈5h，可分片）；但试点边删边插只有 60-90 行/秒（首批冷启动 7 只花 12.9 分钟）。空表基准（30k 行）：现状 4 索引 insert 8,179 行/秒、去 2 个冗余索引 15,152、COPY 32,679、仅 unique(ticker,date)+COPY 59,215。慢的根因 = 往 1200 万行老表边删边插 + 随机 UUID 主键索引冷缓存（`pg_stat_activity` 全是 `IO DataFileRead`）。
+  - **`ix_market_stock_prices_id` 与主键索引完全重复**（`UUIDMixin` 上 `index=True` 给每张表都建了个多余的 id 索引；`ix_*_ticker` 也是 unique(ticker,date) 的左前缀）→ 4 个索引里 2 个是纯写放大，待用户拍板是否出迁移删掉。
+  - 遗留与提醒：① 新浪日线只给**近 16 年**（601288 从 2010-07-15 起）→ 回测起始日需从 2010-01 挪到 ≥2010-08；② 北交所/新三板代码新浪直接报错（`430139` 实测 `'date'` / `No value to decode`），表内既有的 253 只非 A 股脏行要趁重灌一并清掉；③ A+H 股的 `outstanding_share` 偏大（工行 3192 亿股 vs A 股 2696 亿股，+18%），中行/石油/石化/平安都对得上 → Stage 2 的 `market_cap_on` 要不要强约束 A 股口径待定；④ **试点 20 只是新口径、其余 5178 只仍是旧 qfq 口径 → 全量重灌前不要跑回测**。
+  - 未提交改动：`market/models.py`（加列，注意该文件带 BOM）、`screener/backtest_data.py`、`tests/test_screener_backtest_data.py`、新增 `alembic/versions/d7f1a3c5e9b2_add_outstanding_share.py`、`tools/pull_daily_sina.py`。提交需先过目。备份 `backups/airesearch_20261214_125259.sql.gz`（779.6MB，已做过真实恢复演练）仍是最新的可用备份。
 - **2026-12-14（回测可信度修复：WP-A 探测 + WP-B 统计口径完成）**:
   - 立项文档 `docs/superpowers/specs/2026-12-14-backtest-validity-fix-design.md`（Q1-Q16 问题清单 + WP-A~F 工作包 + 决策落定），探测记录 `docs/plan/2026-12-14-backtest-validity-probe.md`。触发点是「基于价值投资视角的项目评审」，核心结论：**v6 生死表的超额数字不可信**。
   - 决策（用户拍板）：D1′ 复权改新浪不复权价 + `hfq-factor` 乘法因子（原路线 A 被探测否掉：外部库只有减法 qfq）；D2 先试点再全量；D3 接受 pb 归母口径断点（`yjbb` 自带每股净资产，股本可约掉）；D4 定性条款标注「未评估」；D6 `outcomes.py` 并入；D7 市值改新浪按日流通股本、门槛数值不动；D8 扣非只对初筛候选逐票拉。
