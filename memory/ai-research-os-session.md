@@ -11,6 +11,17 @@ metadata:
 `E:\Project\ai_research_OS\`（Windows；旧机器路径 /home/wsm/codes/... 已废弃）
 
 ## 变更日志
+- **2026-12-14（WP-C 全量重灌 + 整表换名完成，价表已切到新口径）**:
+  - 走方案 B（新建表灌完再换名）：`CREATE TABLE market.stock_prices_new (LIKE market.stock_prices INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`（列逐字复制、**索引一个不带**）→ `COPY` 灌数 → `build-indexes` 用 `stg_` 前缀建回 4 个索引 → `verify` → 一个事务里只做 10 次改名。旧表留 `market.stock_prices_old`（索引改名 `*_old`），`tools/rebuild_price_table.py rollback --yes` 反向改名回退（swap↔rollback 往返已在测试库真跑过）。
+  - 规模与耗时：**13,647,707 行 / 5,222 只 / 2010-01-04~2026-12-11**；取数 49 分钟（3 分片并行、约 100 只/分钟）+ 建索引 **4.7 分钟**。对照原地重灌实测 60-90 行/秒（1200 万行≈两天）——收益全部来自「装载期不建索引 + COPY 顺序追加 + `maintenance_work_mem=1GB` 免外排」。
+  - `verify --deep` 全绿：`close<=0` **0 行**（换名前老表 57,566 行）、`adjusted_close`/`outstanding_share` 填充率 100%、无重复 (ticker,date)、**非 A 股代码 0 只残留**（老表 253 只脏票随重建消失）、日志与数据逐票逐行相等、ORM 元数据与实际表列/索引逐字一致、回测读路径与每日同步依赖的 `uq_stock_prices_ticker_date` 在位。
+  - 新增：`screener/price_staging.py`（建表 / COPY+日志 / 验收 / 建索引 / 换名 / 回退）、`tools/rebuild_price_table.py`（prepare/status/pull/verify/build-indexes/swap/rollback）、`tests/test_screener_price_staging.py`（15 条）。改动：`fetch_daily_from_sina` 加 `sink` 契约参数（不传时行为与原来完全一致）。
+  - 断点续传改读 `market.price_load_log`（与数据同事务提交，「日志有行 = 该票完整」）——装载期大表没索引，数不动。**`price_load_log` 和 `stock_prices_old` 都不在 ORM 元数据里，alembic autogenerate 会想 DROP 它们，属预期，别当成 bug**。
+  - 踩过的坑（都能复现）：① psycopg2 执行过 SELECT 就停在 idle-in-transaction，此时切 `autocommit` 直接报错 → `build_indexes` 与换名前都必须先 `conn.commit()`；② 索引名在同一 schema 全局唯一，`_old` 仍占着 `stock_prices_pkey` 等原名，所以只能先建 `stg_` 前缀、在换名事务里改名（改名秒级，无索引窗口压进一个事务）；③ PK/UNIQUE 只能 `ALTER TABLE ... RENAME CONSTRAINT`，`ALTER INDEX RENAME` 会被拒；④ 新浪收盘后**分批发布**日线，16:00 后才开拉的批次带得上当日 bar、早先拉到的没有 → 表里出现过只有 1268/5222 只的「半天」，已切掉，并给 verify 加「最后一天覆盖完整」WARN；⑤ **57 只已退市票**新浪只留复权因子表、日线接口恒报 `No value to decode`（4 种日期参数全败，与区间无关）→ 新表不含这 57 只（它们在老表有 2010 起的完整历史，现整体留在 `stock_prices_old`）。
+  - **两次「疑似数据缺陷」其实是我的检查写错了**：600381 停牌 14 个月做重组缩股，hfq 因子 8.19→1.02 而复权价 17.04→17.90 完全连续 → 后复权因子在缩股/重组时**本来就可以合法倒退**；8 天「单日复权涨跌幅>300%」全是 000620 斯太尔(2011)、000156(2012) 这类借壳上市复牌首日（当天无涨跌幅限制）。结论：复权侧该盯的不变量是「复权序列连续」，不是「因子单调」；因子倒退与剧烈跳变一律降级 WARN（人工抽查），FAIL 只留「不可能为真」的项。
+  - ⛔ **Stage 2 接线完成前不要跑回测**：`_load_day_closes`/`_load_day_market` 仍取 `close`（老口径下 close 就是前复权价），而新表 `close` 已是不复权真实价——此时跑回测会把每个除权日当成真跳水，比修之前更错。
+  - 下一步（Stage 2，逐项给方案再开工）：① `SharedData.day_closes` / `outcomes.py` 改读 `adjusted_close`（缺失回退 close 并计数）；② `fetch_all_tickers` 接 `pool.board_of`；③ `fetch_index_daily` 加 `H00300` 作基准（现 `sh000300` 低估 2.20pp/年）；④ 新增 `market_cap_on` = 不复权 close × 当日流通股本（修 D7 与「用 2025-09-25 单点总股本算历史市值」的前视），A+H 股口径待定；⑤ `prepare_shared_data` 默认只读 PG + `--pull-daily` 显式开关；⑥ 回测起始日 2010-01 → ≥2010-08（新浪只有近 16 年）；⑦ `ix_market_stock_prices_id` 与主键索引逐字重复、`ix_*_ticker` 是 unique 左前缀 → 删冗余索引的迁移待拍板；⑧ 验收稳定后人工 `DROP market.stock_prices_old` + `price_load_log`。
+  - 回退材料：`backups/airesearch_20261214_125259.sql.gz`（779.6MB，做过真实恢复演练）+ `market.stock_prices_old`（换名前的完整原表）。过程日志：`backend/rebuild_shard{0,1,2}.out`（已 gitignore）。
 - **2026-12-14（WP-C 价格数据层落地 + 20 只试点验收通过，未提交）**:
   - 迁移 `d7f1a3c5e9b2` 给 `market.stock_prices` 加 `outstanding_share`（开发库已 upgrade，head 从 `c5e7a9b1d3f5` 前进）。新口径三列语义定死：`close`=不复权真实成交价（估值/市值）、`adjusted_close`=close×当日生效 hfq 因子（收益）、`outstanding_share`=流通股本。
   - **复权口径实测（不是猜的）**：`ak.stock_zh_a_daily(adjust='hfq-factor')` 返回 `['date','hfq_factor']`、**日期降序、值是字符串、首行 `1900-01-01→1.0` 是上市基准哨兵**；因子在**除权日当天生效**（与 akshare 自带 hfq 序列比对：当日生效误差 9.9e-4＝两位小数舍入，次日生效差 7%）。`build_price_rows()` 按「因子日≤当日的最后一条」前向填充，早于首个因子日一律 1.0。
