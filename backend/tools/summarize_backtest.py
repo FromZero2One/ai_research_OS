@@ -1,4 +1,4 @@
-﻿"""生死表汇总：读取 backtest-*-<tag>-*.json，输出 8 预设 × 多窗口对照表。
+"""生死表汇总：读取 backtest-*-<tag>-*.json，输出 8 预设 × 多窗口对照表。
 
 用法（cd backend）：
     .venv\\Scripts\\python tools\\summarize_backtest.py --tag v6main
@@ -14,8 +14,14 @@ from pathlib import Path
 REPORT_DIR = Path(__file__).resolve().parent.parent / "screener" / "reports"
 
 ORDER = [
-    "深度价值", "金融价值", "银行价值", "保险价值",
-    "核心资产", "高成长", "质量价值 GARP", "周期反转",
+    "深度价值",
+    "金融价值",
+    "银行价值",
+    "保险价值",
+    "核心资产",
+    "高成长",
+    "质量价值 GARP",
+    "周期反转",
 ]
 
 
@@ -32,15 +38,30 @@ def load_reports(tags: list[str]) -> dict[str, dict[str, dict]]:
 
 
 def fmt_pct(v) -> str:
+    """带符号百分比：CAGR / 超额 / 回撤要看方向。"""
     if v is None:
         return "-"
     return f"{v:+.2%}"
 
 
+def fmt_ratio(v) -> str:
+    """无符号百分比：胜率这类 0~1 的比率，加正号没有信息量。"""
+    if v is None:
+        return "-"
+    return f"{v:.2%}"
+
+
+def fmt_num(v, digits: int = 2) -> str:
+    """统一小数位——旧版直接打印原始 float，表里出现 0.7821639221101716。"""
+    if v is None:
+        return "-"
+    return f"{v:.{digits}f}"
+
+
 def main(tags: list[str]) -> None:
     reports = load_reports(tags)
     lines: list[str] = []
-    lines.append("# v6 回测生死表\n")
+    lines.append(f"# 回测生死表：{' + '.join(tags)}\n")
 
     for tag in tags:
         rs = reports.get(tag, {})
@@ -49,8 +70,10 @@ def main(tags: list[str]) -> None:
             continue
         lines.append(f"## 窗口 {tag}")
         lines.append("")
-        lines.append("| 预设 | 区间 | CAGR | 基准CAGR | 超额 | Sharpe | 最大回撤 | 胜率 | 期数 |")
-        lines.append("|---|---|---|---|---|---|---|---|---|")
+        lines.append(
+            "| 预设 | 区间 | CAGR | 基准CAGR | 超额 | Sharpe | 最大回撤 | 胜率 | 期数 | 期/年 |"
+        )
+        lines.append("|---|---|---|---|---|---|---|---|---|---|")
         for name in ORDER:
             r = rs.get(name)
             if r is None:
@@ -60,10 +83,20 @@ def main(tags: list[str]) -> None:
             lines.append(
                 f"| {name} | {period} | {fmt_pct(s.get('cagr'))} "
                 f"| {fmt_pct(s.get('bench_cagr'))} | {fmt_pct(s.get('excess_cagr'))} "
-                f"| {s.get('sharpe', '-')} | {fmt_pct(s.get('max_drawdown'))} "
-                f"| {fmt_pct(s.get('win_rate'))} | {s.get('periods_count', '-')} |"
+                f"| {fmt_num(s.get('sharpe'))} | {fmt_pct(s.get('max_drawdown'))} "
+                f"| {fmt_ratio(s.get('win_rate'))} | {s.get('periods_count', '-')} "
+                f"| {fmt_num(s.get('rebalance_per_year'))} |"
             )
         lines.append("")
+        # 年化口径与往返成本随表展示：同一张表里新旧口径数字差异极大，不标注必被误读
+        meta = next(iter(rs.values()), {}).get("meta", {})
+        if meta:
+            lines.append(
+                f"> 年化口径：{meta.get('annualization', '旧报告未记录（按季度写死，已废弃）')}；"
+                f"一次往返成本 {meta.get('total_cost_roundtrip', '-')}；"
+                f"实际区间 {meta.get('years', '-')} 年"
+            )
+            lines.append("")
 
     # 跨窗口对照：超额方向一致性
     lines.append("## 跨窗口超额对照")

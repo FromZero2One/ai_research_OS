@@ -6,18 +6,21 @@
 - 收益一律前复权 close
 - 停牌（卖出价缺失）→ 收益 0 + suspended 标注
 - 最大回撤按调仓日净值序列（MVP 简化）
+- 年化按实际自然日数（365.25/天），风险指标同一口径；调仓一年约 3 期而非 4 期
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import math
+import statistics
 
 # 报告期 → 披露完成截止日（Q4 年报为次年 4-30）
 _DISCLOSURE_DEADLINE = {
-    "Q1": (4, 30),     # 当年 4-30
-    "Q2": (8, 31),     # 当年 8-31
-    "Q3": (10, 31),    # 当年 10-31
-    "Q4": (4, 30),     # 次年 4-30
+    "Q1": (4, 30),  # 当年 4-30
+    "Q2": (8, 31),  # 当年 8-31
+    "Q3": (10, 31),  # 当年 10-31
+    "Q4": (4, 30),  # 次年 4-30
 }
 
 
@@ -33,17 +36,32 @@ def build_disclosure_map(
     return m
 
 
-def pick_financial_period(asof: dt.date) -> tuple[int, str]:
+def pick_financial_period(
+    asof: dt.date,
+    disclosure_map: dict[tuple[int, str], dt.date] | None = None,
+) -> tuple[int, str]:
     """asof 日前最近一个**已完整披露**的报告期。
 
     4-30~8-30 窗口用上一年 Q4（年报优先于当年 Q1，spec 决策）。
     无已披露报告期（asof 太早）→ ValueError。
+
+    上年 Q4 的披露截止日（次年 4-30）与当年 Q1 的截止日是同一天，平票必须按规则
+    判定而不是依赖 dict 构造顺序——旧实现靠 `max()` 平票取先者碰巧命中年报，任何
+    改动（调整构造顺序、换映射类型）都可能悄悄翻转成当年 Q1。
+    disclosure_map 只为让平票行为可单测（可注入乱序映射），生产调用不传。
     """
-    m = build_disclosure_map()
+    m = disclosure_map if disclosure_map is not None else build_disclosure_map()
     candidates = [(d, yp) for yp, d in m.items() if d <= asof]
     if not candidates:
         raise ValueError(f"调仓日 {asof} 之前无任何已披露报告期")
-    return max(candidates, key=lambda x: x[0])[1]
+    latest = max(d for d, _ in candidates)
+    tied = sorted(yp for d, yp in candidates if d == latest)
+    if len(tied) > 1:
+        annual = [yp for yp in tied if yp[1] == "Q4"]
+        if len(annual) != 1:
+            raise ValueError(f"调仓日 {asof} 报告期平票且无唯一年报可取：{tied}")
+        return annual[0]
+    return tied[0]
 
 
 def generate_rebalance_dates(
@@ -146,11 +164,85 @@ def compute_holding_returns(
             net_sell = sell * (1.0 - cost_sell)
             return_row = net_sell / net_buy - 1.0
             suspended = False
-        out.append({
-            **cand, "buy": buy, "sell": sell, "return": return_row,
-            "suspended": suspended,
-        })
+        out.append(
+            {
+                **cand,
+                "buy": buy,
+                "sell": sell,
+                "return": return_row,
+                "suspended": suspended,
+            }
+        )
     return out
+
+
+_DAYS_PER_YEAR = 365.25
+
+
+def annualize(nav: float, days: float) -> float:
+    """按**实际自然日数**年化：`nav ** (365.25 / days) - 1`。
+
+    调仓频率不是整季度：披露截止日只有 4-30 / 8-31 / 10-31 三个，一年实际 3 期。
+    旧实现写死 `nav ** (4 / 期数)`，在 16 年窗口上把约 17.7% 的年化报成 25.2%。
+    nav<=0 或 days<=0 → 0.0（与旧实现对空序列的处理一致，不 raise）。
+    """
+    if nav <= 0 or days <= 0:
+        return 0.0
+    return nav ** (_DAYS_PER_YEAR / days) - 1.0
+
+
+def _period_days(period: dict) -> int:
+    """单期自然日数；字段缺失或与日期不自洽 → 直接报错。
+
+    宁可让回测跑不完，也不静默退回「每期一个季度」的假设——那正是年化虚高的成因。
+    """
+    days = period.get("period_days")
+    buy = period.get("rebalance_date")
+    sell = period.get("sell_date")
+    if days is None or buy is None or sell is None:
+        raise ValueError(f"调仓期 {buy} 缺少 sell_date/period_days：年化按实际天数，字段必须齐全")
+    days = int(days)
+    from_dates = (dt.date.fromisoformat(str(sell)) - dt.date.fromisoformat(str(buy))).days
+    if from_dates != days:
+        raise ValueError(f"调仓期 {buy} 的 sell_date 与 period_days 不一致：{from_dates} != {days}")
+    return days
+
+
+def _total_days(periods: list[dict]) -> float:
+    """区间总自然日数 = 各期 period_days 之和（各期首尾相接，覆盖整段区间）。"""
+    return float(sum(_period_days(p) for p in periods))
+
+
+def build_period_result(
+    rebalance_date: dt.date,
+    sell_date: dt.date,
+    *,
+    period_return: float,
+    bench_return: float,
+    holdings: list[dict] | None = None,
+    empty: bool = False,
+    invested_weight: float | None = None,
+) -> dict:
+    """单期结果的唯一出口（回测每一期都必须经此构造）。
+
+    `bench_return` 是**必填**参数：空仓期策略侧收益记 0（视为现金），基准收益仍要按
+    该区间指数收益照常计入。旧实现在空仓期把 bench 写成 0，等于把基准净值冻结在空仓
+    段上，导致同一窗口下八套预设的「基准 CAGR」互不相同，跨预设的超额不可比。
+    invested_weight = 该期实际投入权重（≤1，差额为现金），供暴露度统计使用。
+    """
+    if sell_date <= rebalance_date:
+        raise ValueError(f"卖出日 {sell_date} 必须晚于调仓日 {rebalance_date}")
+    return {
+        "year": rebalance_date.year,
+        "rebalance_date": rebalance_date.isoformat(),
+        "sell_date": sell_date.isoformat(),
+        "period_days": (sell_date - rebalance_date).days,
+        "return": 0.0 if empty else float(period_return),
+        "bench": float(bench_return),
+        "holdings": holdings or [],
+        "empty": empty,
+        "invested_weight": invested_weight,
+    }
 
 
 def _segment_stats(periods: list[dict]) -> dict:
@@ -169,14 +261,15 @@ def _segment_stats(periods: list[dict]) -> dict:
         if p["return"] > p["bench"]:
             wins += 1
     n = len(periods)
-    cagr = nav ** (4.0 / n) - 1.0 if n > 0 and nav > 0 else 0.0
-    bench_cagr = (
-        bench_nav ** (4.0 / n) - 1.0 if n > 0 and bench_nav > 0 else 0.0
-    )
+    days = _total_days(periods)
+    cagr = annualize(nav, days)
+    bench_cagr = annualize(bench_nav, days)
     return {
         "periods_count": n,
         "start": periods[0].get("rebalance_date") if periods else None,
-        "end": periods[-1].get("rebalance_date") if periods else None,
+        # 区间终点是卖出日而非调仓日：末期持有到最后一个交易日
+        "end": periods[-1].get("sell_date") if periods else None,
+        "total_days": days,
         "total_return": nav - 1.0,
         "bench_total_return": bench_nav - 1.0,
         "cagr": cagr,
@@ -202,67 +295,72 @@ def split_sample_stats(periods: list[dict]) -> dict | None:
     return {
         "first_half": first,
         "second_half": second,
-        "consistent_excess": (
-            first["excess_cagr"] > 0 and second["excess_cagr"] > 0
-        ),
+        "consistent_excess": (first["excess_cagr"] > 0 and second["excess_cagr"] > 0),
         "disclaimer": "对半切分仅作稳健性观察；回测未做参数优化，不等同严格样本外验证。",
     }
 
 
-def compute_nav_and_stats(
-    periods: list[dict], risk_free_rate: float = 0.0
-) -> dict:
+def compute_nav_and_stats(periods: list[dict], risk_free_rate: float = 0.0) -> dict:
     """调仓期收益序列 → 汇总指标 + 逐年明细。
 
-    periods 每项含 year/rebalance_date/return/bench/holdings。
-    风险指标按季度调仓年化（×√4）；risk_free_rate 为年化无风险利率。
+    periods 每项须由 build_period_result 产出（含 rebalance_date / sell_date /
+    period_days / return / bench / holdings）。所有年化一律按**实际自然日数**；
+    risk_free_rate 为年化无风险利率，逐期按其实际持有天数折算。
     """
     nav = 1.0
     bench_nav = 1.0
     peak = 1.0
     max_dd = 0.0
     yearly: list[dict] = []
+    days_list: list[int] = []
     for p in periods:
+        days = _period_days(p)
+        days_list.append(days)
         nav *= 1.0 + p["return"]
         bench_nav *= 1.0 + p["bench"]
         peak = max(peak, nav)
         if peak > 0:
             max_dd = min(max_dd, nav / peak - 1.0)
-        yearly.append({
-            "year": p["year"],
-            "rebalance_date": p["rebalance_date"],
-            "return": p["return"],
-            "bench": p["bench"],
-            "excess": p["return"] - p["bench"],
-            "nav": nav,
-            "holdings": p.get("holdings", []),
-        })
+        yearly.append(
+            {
+                "year": p["year"],
+                "rebalance_date": p["rebalance_date"],
+                "sell_date": p["sell_date"],
+                "period_days": days,
+                "empty": bool(p.get("empty", False)),
+                "return": p["return"],
+                "bench": p["bench"],
+                "excess": p["return"] - p["bench"],
+                "nav": nav,
+                "holdings": p.get("holdings", []),
+            }
+        )
 
     n = len(periods)
+    total_days = float(sum(days_list))
+    years = total_days / _DAYS_PER_YEAR
+    avg_days = total_days / n if n else 0.0
     total_return = nav - 1.0
     bench_total = bench_nav - 1.0
-    # CAGR：每期约一个季度 → 年化 = nav^(4/n) - 1
-    cagr = nav ** (4.0 / n) - 1.0 if n > 0 and nav > 0 else 0.0
-    bench_cagr = bench_nav ** (4.0 / n) - 1.0 if n > 0 and bench_nav > 0 else 0.0
+    cagr = annualize(nav, total_days)
+    bench_cagr = annualize(bench_nav, total_days)
     wins = sum(1 for y in yearly if y["excess"] > 0)
 
-    import math
-    import statistics
-
     returns = [float(p["return"]) for p in periods]
-    period_rf = (1.0 + risk_free_rate) ** 0.25 - 1.0 if risk_free_rate > -1 else 0.0
-    mean_excess = (
-        statistics.fmean(returns) - period_rf if returns else 0.0
-    )
+    # 无风险利率按该期实际持有天数折算（一年约 3 期，不再一律按季度的 0.25 次方）
+    period_excess = [
+        r - ((1.0 + risk_free_rate) ** (d / _DAYS_PER_YEAR) - 1.0)
+        for r, d in zip(returns, days_list)
+    ]
+    mean_excess = statistics.fmean(period_excess) if period_excess else 0.0
     stdev = statistics.pstdev(returns) if len(returns) > 1 else 0.0
-    annual_vol = stdev * math.sqrt(4)
-    sharpe = mean_excess / stdev * math.sqrt(4) if stdev > 0 else 0.0
+    ann_factor = math.sqrt(_DAYS_PER_YEAR / avg_days) if avg_days > 0 else 0.0
+    annual_vol = stdev * ann_factor
+    sharpe = mean_excess / stdev * ann_factor if stdev > 0 else 0.0
 
-    downside = [min(r - period_rf, 0.0) for r in returns]
-    downside_dev = (
-        math.sqrt(statistics.fmean([d * d for d in downside])) if downside else 0.0
-    )
-    sortino = mean_excess / downside_dev * math.sqrt(4) if downside_dev > 0 else 0.0
+    downside = [min(e, 0.0) for e in period_excess]
+    downside_dev = math.sqrt(statistics.fmean([x * x for x in downside])) if downside else 0.0
+    sortino = mean_excess / downside_dev * ann_factor if downside_dev > 0 else 0.0
     calmar = cagr / abs(max_dd) if max_dd < 0 else 0.0
 
     return {
@@ -278,6 +376,12 @@ def compute_nav_and_stats(
         "calmar": calmar,
         "win_rate": wins / n if n else 0.0,
         "periods_count": n,
+        # 年化口径可追溯：区间自然日数、实际年数、每期均天数、一年几期、空仓期数
+        "total_days": total_days,
+        "years": years,
+        "avg_period_days": avg_days,
+        "rebalance_per_year": n / years if years > 0 else 0.0,
+        "empty_periods": sum(1 for y in yearly if y["empty"]),
         "split_sample": split_sample_stats(periods),
         "yearly": yearly,
     }

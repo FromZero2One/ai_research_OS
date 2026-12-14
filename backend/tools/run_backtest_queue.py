@@ -66,7 +66,8 @@ def parse_args() -> None:
     ap.add_argument("--end", type=str, default=None, help="结束日 YYYY-MM-DD（默认今天）")
     ap.add_argument("--tag", type=str, default="", help="报告文件名附加标签")
     ap.add_argument(
-        "--skip-financial", action="store_true",
+        "--skip-financial",
+        action="store_true",
         help="跳过历史财务补拉（缺数据期直接进入回测，候选按 missing_data_policy 处理）",
     )
     a = ap.parse_args()
@@ -80,8 +81,6 @@ def parse_args() -> None:
     ARGS_TAG = a.tag
     global ARGS_SKIP_FINANCIAL
     ARGS_SKIP_FINANCIAL = a.skip_financial
-
-
 
 
 class SharedData:
@@ -149,9 +148,9 @@ async def prepare_shared_data(
 
     MIN_ACTIVE_UNIVERSE = 100
     active = set(
-        (
-            await db.execute(select(Company.ticker).where(Company.is_active.is_(True)))
-        ).scalars().all()
+        (await db.execute(select(Company.ticker).where(Company.is_active.is_(True))))
+        .scalars()
+        .all()
     )
     market = set(await backtest_data.fetch_all_tickers(start, end))
     if len(active) >= MIN_ACTIVE_UNIVERSE:
@@ -163,7 +162,8 @@ async def prepare_shared_data(
             tickers = sorted(market)
             logger.info(
                 "活跃公司与外部日线交集过小（%d 只），改用全市场：%d 只",
-                len(overlap), len(market),
+                len(overlap),
+                len(market),
             )
     else:
         tickers = sorted(market)
@@ -222,15 +222,40 @@ async def prepare_shared_data(
 
     logger.info(
         "共享数据预取完成：%d 调仓期 / %d 只票 / 财务 %d 期 / 行情 %d 天",
-        len(rebalance_dates), len(all_tickers), len(periods), len(fetch_days),
+        len(rebalance_dates),
+        len(all_tickers),
+        len(periods),
+        len(fetch_days),
     )
     return SharedData(
-        start=start, end=end, tickers=all_tickers, rebalance_dates=rebalance_dates,
+        start=start,
+        end=end,
+        tickers=all_tickers,
+        rebalance_dates=rebalance_dates,
         last_trade_date=price_dates[-1],
-        financials_by_period=financials_by_period, shares=shares,
-        industry_map=industry_map, bond_yields=bond_yields, bench=bench,
+        financials_by_period=financials_by_period,
+        shares=shares,
+        industry_map=industry_map,
+        bond_yields=bond_yields,
+        bench=bench,
         market_by_date=market_by_date,
     )
+
+
+def _bench_return_or_fail(bench: list[dict], buy_day: dt.date, sell_day: dt.date) -> float:
+    """基准在 [buy_day, sell_day] 的收益；指数在该区间缺数据 → 直接失败，不做 0 替代。
+
+    `backtest_data._bench_return` 在区间内不足两个收盘时静默返回 0，会把「基准数据
+    缺口」伪装成「这段时间大盘没涨」，并破坏「同窗口各预设基准 CAGR 必须相等」这条
+    不变量——缺口落在哪一期会随各预设的空仓期分布而变。宁可整轮失败也不出错误结论。
+    """
+    in_window = [b["close"] for b in bench if buy_day <= b["date"] <= sell_day]
+    if len(in_window) < 2 or not in_window[0]:
+        raise RuntimeError(
+            f"基准指数在 {buy_day} ~ {sell_day} 覆盖不足（{len(in_window)} 个收盘）："
+            "拒绝用 0 收益替代，请补齐基准数据或收窄回测窗口"
+        )
+    return backtest_data._bench_return(bench, buy_day, sell_day)
 
 
 async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) -> dict:
@@ -269,10 +294,10 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
         for t, close in closes.items():
             shares_n = shares.get(t)
             fin_metrics = {entry.metric_name for entry in fin.get(t, [])}
-            if {'gross_loans', 'non_performing_loan'} & fin_metrics:
-                financial_type = 'bank'
-            elif {'earned_premium', 'solvency_ar'} & fin_metrics:
-                financial_type = 'insurance'
+            if {"gross_loans", "non_performing_loan"} & fin_metrics:
+                financial_type = "bank"
+            elif {"earned_premium", "solvency_ar"} & fin_metrics:
+                financial_type = "insurance"
             else:
                 financial_type = None
             snapshot_rows.append(
@@ -291,20 +316,24 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
         portfolio, _excluded = backtest.select_portfolio(
             rdate, preset.quant_rules, snapshot_rows, fin, limit=20, scope=scope
         )
-        if not portfolio:
-            periods_result.append(
-                {
-                    "year": rdate.year,
-                    "rebalance_date": rdate.isoformat(),
-                    "return": 0.0,
-                    "bench": 0.0,
-                    "holdings": [],
-                }
-            )
-            continue
-
         # 卖出日 = 下一调仓日；末期持有到最后一个交易日
         sell_date = rebalance_dates[i + 1] if i + 1 < len(rebalance_dates) else last_trade_date
+
+        if not portfolio:
+            # 空仓期：策略侧收益记 0（视作现金），基准收益仍按该区间指数涨跌照实计入。
+            # 旧实现把 bench 也写成 0，等于把基准净值冻结在空仓段上，导致同一窗口下
+            # 各预设的基准 CAGR 互不相同（空仓期落在哪几期各不相同），超额不可比。
+            periods_result.append(
+                backtest.build_period_result(
+                    rdate,
+                    sell_date,
+                    period_return=0.0,
+                    bench_return=_bench_return_or_fail(bench, rdate, sell_date),
+                    empty=True,
+                    invested_weight=0.0,
+                )
+            )
+            continue
         held_tickers = [c["ticker"] for c in portfolio]
         buy_prices = shared.day_closes(rdate, held_tickers)
         sell_prices = shared.day_closes(sell_date, held_tickers)
@@ -322,24 +351,22 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
         )
         # 封顶等权：单票权重 ≤ 10%，超出部分以现金持有（等权 5% 时无封顶触发）
         weights = backtest.capped_equal_weights(len(holdings), cap=0.10)
-        period_ret = backtest.weighted_period_return(
-            [h["return"] for h in holdings], weights
-        )
+        period_ret = backtest.weighted_period_return([h["return"] for h in holdings], weights)
 
-        # 基准同期收益（bench 在循环外已拉取一次，此处复用）
-        bench_ret = backtest_data._bench_return(bench, rdate, sell_date)
-
+        # 期结果统一由 build_period_result 产出（sell_date / period_days 必填，
+        # 年化按实际天数依赖它们；bench 漏传会在签名处直接报错）
         periods_result.append(
-            {
-                "year": rdate.year,
-                "rebalance_date": rdate.isoformat(),
-                "return": period_ret,
-                "bench": bench_ret,
-                "holdings": [
+            backtest.build_period_result(
+                rdate,
+                sell_date,
+                period_return=period_ret,
+                bench_return=_bench_return_or_fail(bench, rdate, sell_date),
+                holdings=[
                     {k: h[k] for k in ("ticker", "name", "buy", "sell", "return", "suspended")}
                     for h in holdings
                 ],
-            }
+                invested_weight=sum(weights),
+            )
         )
 
     # ⑤ 汇总（{"summary": {...}, "yearly": [...]}，原样落盘）
@@ -353,12 +380,43 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
     result["preset_name"] = preset.name
     result["start"] = start.isoformat()
     result["end"] = end.isoformat()
+    # 自述信息由实跑结果生成：年化区间、调仓频率、所用财务期次、数据截止日。
+    # 旧版把「2021Q3 起、约 3 年」写死，16 年窗口的报告里仍自称 3 年。
+    used_periods = sorted({backtest.pick_financial_period(d) for d in rebalance_dates})
+    fin_note = (
+        "无可用财务期次"
+        if not used_periods
+        else (
+            f"所用财务期次 {used_periods[0][0]} 年 {used_periods[0][1]} ~ "
+            f"{used_periods[-1][0]} 年 {used_periods[-1][1]}"
+        )
+    )
+    span_note = (
+        "无有效调仓期"
+        if not periods_result
+        else (
+            f"年化区间 {periods_result[0]['rebalance_date']} ~ "
+            f"{periods_result[-1]['sell_date']}（{stats['total_days']:.0f} 自然日）"
+        )
+    )
     result["meta"] = {
         "weighting": "capped_equal (cap=10%, 超出部分现金持有)",
-        "total_cost_roundtrip": f"{(1 + cost_buy) * (1 - cost_sell) - 1:+.4%}",
-        "years": ARGS_YEARS,
+        # 一次完整往返的财富系数 = (1 - 卖出成本) / (1 + 买入成本)，负值即成本拖累。
+        # 旧写法 (1+买入成本)(1-卖出成本)-1 把买入成本当成收益加成，成本少报约 6 倍。
+        "total_cost_roundtrip": f"{(1 - cost_sell) / (1 + cost_buy) - 1:+.4%}",
+        "years": round(stats["years"], 2),
+        "requested_years": ARGS_YEARS,
+        "requested_start": ARGS_START.isoformat() if ARGS_START else None,
+        "requested_end": ARGS_END.isoformat() if ARGS_END else None,
+        "annualization": "按实际自然日数年化（nav ** (365.25 / 区间天数)）",
+        "periods_count": stats["periods_count"],
+        "rebalance_per_year": round(stats["rebalance_per_year"], 2),
+        "avg_period_days": round(stats["avg_period_days"], 1),
+        "empty_periods": stats["empty_periods"],
         "limitations": [
-            "回测年限受本地历史数据限制（2021Q3 起财务数据，约 3 年）",
+            span_note,
+            fin_note,
+            f"价格数据截止 {last_trade_date}（末期持有到该日）",
             "存在幸存者偏差：已退市股票可能不在数据源中",
         ],
     }
@@ -372,6 +430,7 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
         "市值为近似值：调仓日收盘价 × 当前总股本",
         "存在幸存者偏差：已退市股票可能不在数据源中",
         "财务可见性：有公告日的指标按公告日过滤；缺失公告日的按披露截止日近似",
+        "估值与盈利指标为累计报告期口径，未做 TTM 归一；扣非净利润未纳入回测（仅实时链路取用）",
     ]
     return result
 
