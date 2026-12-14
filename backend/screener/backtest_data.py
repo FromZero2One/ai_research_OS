@@ -18,6 +18,7 @@ import datetime as dt
 from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Callable
+from typing import Protocol
 
 from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -387,29 +388,30 @@ def _fetch_sina_batch_sync(
     return res
 
 
-async def fetch_daily_from_sina(
-    db: AsyncSession,
-    tickers: list[str],
-    start: dt.date,
-    end: dt.date,
-    *,
-    batch_size: int = 25,
-    child_timeout: int = 1800,
-    purge_history: bool = False,
-    on_progress: Callable[[int, int, int], None] | None = None,
-) -> dict[str, int]:
-    """新浪日线 → market.stock_prices（close 不复权 / adjusted_close 后复权 / 流通股本）。
+class PriceSink(Protocol):
+    """落库出口的最小契约；staging 版由 screener/price_staging.StagingSink 实现。
 
-    断点续传：区间内已有 ≥200 根**带 adjusted_close** 的票跳过——旧外部库灌的行该列
-    为空，不会被误判为已完成。每批一个子进程、一次提交（本地库即进度，崩溃不丢已完成批次）。
-    purge_history=True 时按票清空全部历史行再插：旧行是前复权口径，与本次的不复权口径
-    不能混存。返回 {ticker: 落库行数}，失败或区间内无数据的票不在返回中。
+    抽这个契约是因为整表重建要在一张没有索引的空表上用 COPY 灌数，落库方式与生产路径
+    （AsyncSession + 先删后插）完全不同，而取数、复权、重试、进度这些逻辑两边一模一样。
+    """
+
+    async def already_loaded(self) -> set[str]: ...
+
+    async def write_batch(self, daily: dict[str, list[dict]]) -> int: ...
+
+    async def commit(self) -> None: ...
+
+
+async def _pg_done_tickers(db: AsyncSession, start: dt.date, end: dt.date) -> set[str]:
+    """生产表的断点续传判据：区间内已有 ≥200 根**带 adjusted_close** 的票视为已完成。
+
+    旧外部库灌的行该列为空，因此不会被误判为已完成。
     """
     from sqlalchemy import func
 
     from market.models import StockPrice
 
-    done = set(
+    return set(
         (
             await db.execute(
                 select(StockPrice.ticker)
@@ -425,6 +427,36 @@ async def fetch_daily_from_sina(
         .scalars()
         .all()
     )
+
+
+async def fetch_daily_from_sina(
+    db: AsyncSession | None,
+    tickers: list[str],
+    start: dt.date,
+    end: dt.date,
+    *,
+    batch_size: int = 25,
+    child_timeout: int = 1800,
+    purge_history: bool = False,
+    on_progress: Callable[[int, int, int], None] | None = None,
+    sink: PriceSink | None = None,
+) -> dict[str, int]:
+    """新浪日线 → market.stock_prices（close 不复权 / adjusted_close 后复权 / 流通股本）。
+
+    断点续传：区间内已有 ≥200 根**带 adjusted_close** 的票跳过——旧外部库灌的行该列
+    为空，不会被误判为已完成。每批一个子进程、一次提交（本地库即进度，崩溃不丢已完成批次）。
+    purge_history=True 时按票清空全部历史行再插：旧行是前复权口径，与本次的不复权口径
+    不能混存。返回 {ticker: 落库行数}，失败或区间内无数据的票不在返回中。
+
+    传 sink 时落库与断点续传判据全部交给 sink（整表重建走 staging 空表 + COPY），
+    此时 db 可以不给；不传 sink 时行为与原来完全一致（db 必给）。
+    """
+    if sink is not None:
+        done = await sink.already_loaded()
+    else:
+        if db is None:
+            raise RuntimeError("落生产表要传 db，落 staging 要传 sink，二者必给其一")
+        done = await _pg_done_tickers(db, start, end)
     pending = [t for t in tickers if t not in done]
     logger.info(
         "新浪日线：共 %d 只，已完成 %d 只，待拉取 %d 只", len(tickers), len(done), len(pending)
@@ -465,8 +497,12 @@ async def fetch_daily_from_sina(
                 daily[ticker] = bars
             else:
                 logger.info("新浪日线 %s 区间内无可用数据", ticker)
-        n_rows = await sync_daily_to_pg(db, daily, purge_history=purge_history)
-        await db.commit()
+        if sink is not None:
+            n_rows = await sink.write_batch(daily)
+            await sink.commit()
+        else:
+            n_rows = await sync_daily_to_pg(db, daily, purge_history=purge_history)
+            await db.commit()
         for ticker, bars in daily.items():
             out[ticker] = len(bars)
         if on_progress:
