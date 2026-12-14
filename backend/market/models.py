@@ -22,6 +22,8 @@ class StockPrice(Base, UUIDMixin, TimestampMixin):
     close: Mapped[float | None] = mapped_column(Float, nullable=True)
     volume: Mapped[float | None] = mapped_column(Float, nullable=True)
     adjusted_close: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # 流通股本（新浪 outstanding_share，流通 A 股口径）：不复权 close × 本列 = 流通市值
+    outstanding_share: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     # Composite unique: one row per ticker per date (幂等灌库前提)
     __table_args__: tuple[dict[str, str], ...] = (
