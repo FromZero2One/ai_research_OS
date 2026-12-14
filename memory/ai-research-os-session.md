@@ -11,6 +11,15 @@ metadata:
 `E:\Project\ai_research_OS\`（Windows；旧机器路径 /home/wsm/codes/... 已废弃）
 
 ## 变更日志
+- **2026-12-14（回测可信度修复：WP-A 探测 + WP-B 统计口径完成）**:
+  - 立项文档 `docs/superpowers/specs/2026-12-14-backtest-validity-fix-design.md`（Q1-Q16 问题清单 + WP-A~F 工作包 + 决策落定），探测记录 `docs/plan/2026-12-14-backtest-validity-probe.md`。触发点是「基于价值投资视角的项目评审」，核心结论：**v6 生死表的超额数字不可信**。
+  - 决策（用户拍板）：D1′ 复权改新浪不复权价 + `hfq-factor` 乘法因子（原路线 A 被探测否掉：外部库只有减法 qfq）；D2 先试点再全量；D3 接受 pb 归母口径断点（`yjbb` 自带每股净资产，股本可约掉）；D4 定性条款标注「未评估」；D6 `outcomes.py` 并入；D7 市值改新浪按日流通股本、门槛数值不动；D8 扣非只对初筛候选逐票拉。
+  - 探测硬事实：外部库日线只有 qfq（601288 raw 2.92 vs qfq -0.12）；本地 `market.stock_prices` 1213 万行中 `close<=0` **64,526 行**、|相邻日收益|>60% 11,432 行；票池混入**非 A 股 253 只**（新三板 221 + 北交所 32），2020-04-30 快照里 87 只非 A 股全部可选；`stock_value_entity` 只有 2025-09-25 一个交易日 → 历史市值是用今天的股本算的；基准分红缺口实测 **2.20pp/年**（`sh000300` 0.717% vs `H00300` 2.914%）。
+  - **WP-B 已改完（未提交）**：`backtest.py` 新增 `annualize()` 按实际天数年化（旧的 `nav**(4/n)` 假设一年 4 期，实际一年 3 期）、`build_period_result()` 成为期收益唯一出口且 `bench_return` 必填（空仓期不再把基准写成 0）、`pick_financial_period` 平票显式选年报不再赌 dict 顺序；`compute_nav_and_stats` 新增 `total_days/years/avg_period_days/rebalance_per_year/empty_periods`；runner 的 `meta` 改由实跑结果生成（旧版 16 年窗口的报告自称「约 3 年」）、往返成本从 -0.0502% 修正为 **-0.3096%**、基准指数区间覆盖不足改为**报错**而非静默 0；`summarize_backtest.py` 加「期/年」列、Sharpe 统一 2 位、胜率去加号、标题不再写死 v6。
+  - 离线重算工具 `tools/recompute_v6_annualized.py`（只读 JSON）量化了「只修年化」的影响：v6main 深度价值 CAGR **+25.20% → +18.03%**、超额 **+20.94% → +14.91%**；冻结期数（保险 17/49、银行 13/49）正好解释了八套预设「基准 CAGR」互不相同的现象。叠加基准分红修正后金融/保险两套预计转平或转负。
+  - 验证：新增 17 条单测（含同窗口跨预设基准不变量、成本公式、平票顺序无关），全量 pytest **387 passed / 2 skipped**；改动文件 ruff check/format 绿；runner 新函数做了导入级冒烟。pre-commit 未装（`.git/hooks/pre-commit` 不存在），其 mypy 钩子里 `research/schemas.py` 是模块退役后的死路径，本次未动。
+  - **下一步 = WP-C 数据重灌（不可逆）**：先 `backend/tools/backup_pg.ps1` 备份且用户在场；重灌后 `probe_local_price_quality.py` / `probe_pool_contamination.py` 作验收自查（`close<=0` 应为 0 行）。pytest 严禁与重灌并发。
+  - 未提交改动：`screener/backtest.py`、`tools/run_backtest_queue.py`、`tools/summarize_backtest.py`、`tests/test_screener_backtest_core.py` + 新增 `tools/recompute_v6_annualized.py`、`tools/probe_*.py`×4、两份文档。提交需先过目。
 - **2026-12-11（v6 回测全链路验证 + 生死表完成）**:
   - 短窗口/16 年主窗口/2015 子窗口/2018 子窗口均 8/8 跑通；汇总 `backend/screener/reports/summary-v6main-v6w2015-v6w2018.md`。
   - 修复 4 个 0 结果根因：2023/2024/2025 Q4 年报核心指标缺失（独立回补成功）；行业表为空（申万 31 行业 / 5223 股入库）；回测缺历史国债收益率（point-in-time 注入）；保险公司按 F10 指标标注。
