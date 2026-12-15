@@ -10,7 +10,7 @@
     .venv\\Scripts\\python tools\\rebuild_price_table.py pull --shard 0 --total 3 ^
         > rebuild_shard0.out   # backend/*.out 已在 .gitignore 里
 
-    # 3 一次性建回 4 个索引（用 stg_ 前缀，不动生产表；可反复重跑，已有的跳过）
+    # 3 一次性建回索引（用 stg_ 前缀，不动生产表；可反复重跑，已有的跳过）
     .venv\\Scripts\\python tools\\rebuild_price_table.py build-indexes
 
     # 4 全量验收（--deep 追加去重 + 复权序列连续性三条慢检查，各要几分钟）
@@ -278,7 +278,7 @@ def main() -> None:
     vf.add_argument("--min-tickers", type=int, default=5000)
     vf.set_defaults(fn=_cmd_verify)
 
-    bi = sub.add_parser("build-indexes", help="在 staging 表上建回 4 个索引（stg_ 前缀）")
+    bi = sub.add_parser("build-indexes", help="在 staging 表上建回索引（stg_ 前缀）")
     bi.add_argument("--maintenance-mb", dest="maintenance_mb", type=int, default=768)
     bi.add_argument("--parallel", type=int, default=2)
     bi.set_defaults(fn=_cmd_build_indexes)

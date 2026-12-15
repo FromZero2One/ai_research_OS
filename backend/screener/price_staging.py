@@ -1,7 +1,7 @@
 """价表整表重建（回测可信度修复 · 方案 B）：空表灌数 → 建索引 → 验收 → 换名。
 
 为什么整表重建而不是原地重灌：1200 万行的 market.stock_prices 上边删边插实测只有
-60~90 行/秒（4 个索引随机写 + 冷缓存，pg_stat_activity 全是 IO DataFileRead），
+60~90 行/秒（多索引随机写 + 冷缓存，pg_stat_activity 全是 IO DataFileRead），
 全量重灌按这个速度不可用。改成灌进独立的空表 stock_prices_new，**装载期间一个索引都不建**
 （COPY 顺序追加），灌完验收后再一次性建索引，最后整表改名——原表在改名前完整存活，
 可以先验收再切、随时回退。
@@ -52,28 +52,23 @@ COPY_COLUMNS = (
 # 装载期用 stg_ 前缀建索引，换名后再改回与生产表逐字相同的名字。
 # 必须先建带前缀的名字：索引名在同一 schema 内全局唯一，_old 还占着 stock_prices_pkey
 # 等原名，换名前直接建原名会撞名；改名是秒级操作，能把「无索引窗口」压到一次事务里。
+# 2026-12-15 待办⑦：ix_*_id（与主键重复）与 ix_*_ticker（unique 左前缀）已删，
+# 生产表只剩主键 + 唯一约束两个索引，重建口径同步减到 2 项。
 STAGING_TO_CANONICAL: dict[str, str] = {
     "stg_uq_stock_prices_ticker_date": "uq_stock_prices_ticker_date",
     "stg_pkey_stock_prices": "stock_prices_pkey",
-    "stg_ix_market_stock_prices_id": "ix_market_stock_prices_id",
-    "stg_ix_market_stock_prices_ticker": "ix_market_stock_prices_ticker",
 }
 
 _OLD_SUFFIX = "_old"
 CANONICAL_TO_STAGING = {v: k for k, v in STAGING_TO_CANONICAL.items()}
 
-# 与生产表逐字一致（含 ix_*_id 与主键索引重复、ix_*_ticker 是 unique 左前缀这两处历史冗余
-# ——冗余索引要不要删是另一件事，本模块的职责是「原样建回」，不擅自改口径）。
+# 与生产表逐字一致。
 INDEX_DDL: dict[str, str] = {
     "stg_uq_stock_prices_ticker_date": (
         "ALTER TABLE {stg} ADD CONSTRAINT stg_uq_stock_prices_ticker_date UNIQUE (ticker, date)"
     ),
     "stg_pkey_stock_prices": (
         "ALTER TABLE {stg} ADD CONSTRAINT stg_pkey_stock_prices PRIMARY KEY (id)"
-    ),
-    "stg_ix_market_stock_prices_id": "CREATE INDEX stg_ix_market_stock_prices_id ON {stg} (id)",
-    "stg_ix_market_stock_prices_ticker": (
-        "CREATE INDEX stg_ix_market_stock_prices_ticker ON {stg} (ticker)"
     ),
 }
 
@@ -360,7 +355,7 @@ def verify(
     idx = _rows(conn, _IDX_SQL, (SCHEMA, STAGING_TABLE))
     idx = {r[0] for r in idx}
     missing = sorted(set(STAGING_TO_CANONICAL) - idx)
-    chk("索引已全部建好", "FAIL", not missing, f"缺 {missing}" if missing else "4 个（stg_ 前缀）")
+    chk("索引已全部建好", "FAIL", not missing, f"缺 {missing}" if missing else "2 个（stg_ 前缀）")
 
     st = staging_stats(conn)
     chk("行数达标", "FAIL", st["rows"] >= min_rows, f"{st['rows']} 行（下限 {min_rows}）")
@@ -497,10 +492,10 @@ def print_checks(checks: Iterable[Check]) -> bool:
 
 
 def build_indexes(conn, *, maintenance_mb: int = 768, parallel: int = 2) -> list[str]:
-    """在 staging 表上按 stg_ 前缀建回生产表的 4 个索引，已有的跳过（可反复重跑）。
+    """在 staging 表上按 stg_ 前缀建回生产表的索引，已有的跳过（可反复重跑）。
 
     装载期不建索引、灌完一次建成，是这个方案的全部时间收益来源：排序顺序建索引的成本
-    与表大小可预测，而边灌边建要在 1200 万行上维持 4 个索引的随机写。
+    与表大小可预测，而边灌边建要在 1200 万行上维持多个索引的随机写。
     PG 默认 maintenance_work_mem 只有 64MB，1200 万行的 unique 索引会退化成多趟外排，
     这里按会话调高并开并行 worker——只影响本次连接，不动服务端配置。
     """

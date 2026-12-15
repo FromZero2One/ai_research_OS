@@ -14,7 +14,9 @@ from core.base import Base, TimestampMixin, UUIDMixin
 class StockPrice(Base, UUIDMixin, TimestampMixin):
     __tablename__ = "stock_prices"
 
-    ticker: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    # ticker 不再单列索引：uq_stock_prices_ticker_date 的左前缀已覆盖该查询路径
+    # （2026-12-15 待办⑦删除两个冗余索引，迁移 f6b2c8d1a4e7）。
+    ticker: Mapped[str] = mapped_column(String(16), nullable=False)
     date: Mapped[date] = mapped_column(Date, nullable=False)
     open: Mapped[float | None] = mapped_column(Float, nullable=True)
     high: Mapped[float | None] = mapped_column(Float, nullable=True)
