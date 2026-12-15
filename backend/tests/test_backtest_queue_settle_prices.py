@@ -1,0 +1,203 @@
+"""回测结算价口径单测 — 估值取不复权 close、算收益取 adjusted_close，两者不可混。
+
+2026-12-15 接线：价表 close 改成不复权真实成交价后，同一次预取要同时喂估值快照和
+买卖结算两条口径；取错列不会报错，只会静默错出一个复权因子倍数（10 送 10 会被读成
+腰斩）。这里锁住两条取数口的分工与「复权价缺失不回落不复权价」这条底线。
+
+run_backtest_queue.py 在 tools/ 下且 tools 不是包，只能按文件路径加载。
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+from screener import backtest
+from screener.backtest_data import DayBar
+
+_MODULE_PATH = Path(__file__).resolve().parent.parent / "tools" / "run_backtest_queue.py"
+_spec = importlib.util.spec_from_file_location("run_backtest_queue_under_test", _MODULE_PATH)
+rbq = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(rbq)
+
+BUY = dt.date(2024, 1, 2)
+SELL = dt.date(2024, 7, 1)
+
+
+def _shared(market_by_date: dict) -> rbq.SharedData:
+    return rbq.SharedData(
+        start=BUY,
+        end=SELL,
+        tickers=["600000"],
+        rebalance_dates=[BUY],
+        last_trade_date=SELL,
+        financials_by_period={},
+        industry_map={},
+        bond_yields=[],
+        bench=[],
+        market_by_date=market_by_date,
+    )
+
+
+class TestSettlePriceSplit:
+    """day_closes（估值）与 day_settle_prices（收益）的分工。"""
+
+    def test_split_halves_raw_close_but_settle_series_stays_continuous(self):
+        """10 送 10：不复权收盘腰斩、复权收盘连续 → 期收益是 +2.5% 而不是 -50%。"""
+        shared = _shared(
+            {
+                BUY: {"600000": DayBar(close=20.0, adjusted_close=40.0, volume=1e6)},
+                SELL: {"600000": DayBar(close=10.0, adjusted_close=41.0, volume=1e6)},
+            }
+        )
+
+        # 估值口径照旧用不复权价（市值 = 不复权收盘 × 股本，不能被复权因子放大）
+        assert shared.day_closes(BUY, ["600000"]) == {"600000": 20.0}
+        assert shared.day_closes(SELL, ["600000"]) == {"600000": 10.0}
+
+        holdings = backtest.compute_holding_returns(
+            [{"ticker": "600000"}],
+            shared.day_settle_prices(BUY, ["600000"]),
+            shared.day_settle_prices(SELL, ["600000"]),
+        )
+
+        assert holdings[0]["buy"] == 40.0
+        assert holdings[0]["return"] == pytest.approx(0.025)
+        assert holdings[0]["suspended"] is False
+
+    def test_missing_adjusted_price_does_not_fall_back_to_close(self):
+        """结算日复权价缺失 → 不回落不复权 close，按停牌记账（收益 0）。"""
+        shared = _shared(
+            {
+                BUY: {"600000": DayBar(close=20.0, adjusted_close=40.0, volume=1e6)},
+                SELL: {"600000": DayBar(close=10.0, adjusted_close=None, volume=1e6)},
+            }
+        )
+
+        assert shared.day_settle_prices(SELL, ["600000"]) == {}
+        holdings = backtest.compute_holding_returns(
+            [{"ticker": "600000"}],
+            shared.day_settle_prices(BUY, ["600000"]),
+            shared.day_settle_prices(SELL, ["600000"]),
+        )
+
+        assert holdings[0]["return"] == 0.0
+        assert holdings[0]["suspended"] is True
+        # 估值侧不受复权缺口影响
+        assert shared.day_closes(SELL, ["600000"]) == {"600000": 10.0}
+
+    def test_without_ticker_filter_returns_all_available(self):
+        shared = _shared(
+            {
+                BUY: {
+                    "600000": DayBar(close=20.0, adjusted_close=40.0, volume=1e6),
+                    "600001": DayBar(close=5.0, adjusted_close=None, volume=None),
+                }
+            }
+        )
+
+        assert shared.day_settle_prices(BUY) == {"600000": 40.0}
+        assert shared.day_closes(BUY) == {"600000": 20.0, "600001": 5.0}
+
+    def test_day_volumes_reads_volume_not_price(self):
+        shared = _shared({BUY: {"600000": DayBar(close=20.0, adjusted_close=40.0, volume=0.0)}})
+
+        assert shared.day_volumes(BUY, ["600000"]) == {"600000": 0.0}
+        assert shared.day_volumes(SELL, ["600000"]) == {"600000": None}
+
+
+class TestMarketCapUsesDailyFloatShares:
+    """④ 市值 = 当日不复权收盘 × 当日流通股本（零前视），不用任何快照股本。"""
+
+    @staticmethod
+    def _shared(market_by_date: dict) -> rbq.SharedData:
+        return rbq.SharedData(
+            start=BUY,
+            end=SELL,
+            tickers=["600000"],
+            rebalance_dates=[BUY],
+            last_trade_date=SELL,
+            financials_by_period={},
+            industry_map={},
+            bond_yields=[],
+            bench=[],
+            market_by_date=market_by_date,
+        )
+
+    @staticmethod
+    def _snapshot_row(shared, day: dt.date) -> dict:
+        bars = shared.market_by_date.get(day, {})
+        closes = shared.day_closes(day)
+        out = {}
+        for t, close in closes.items():
+            osh = bars.get(t).outstanding_share if t in bars else None
+            out[t] = {"price": close, "market_cap": close * osh if osh else None}
+        return out
+
+    def test_market_cap_follows_share_change_on_same_day(self):
+        """10 送 10 当日：close 腰斩、股本翻倍 → 市值不变（复权价口径不会误判）。"""
+        shared = self._shared(
+            {
+                BUY: {
+                    "600000": DayBar(
+                        close=20.0, adjusted_close=40.0, volume=1e6, outstanding_share=1e9
+                    )
+                },
+                SELL: {
+                    "600000": DayBar(
+                        close=10.0, adjusted_close=41.0, volume=2e6, outstanding_share=2e9
+                    )
+                },
+            }
+        )
+
+        before = self._snapshot_row(shared, BUY)["600000"]
+        after = self._snapshot_row(shared, SELL)["600000"]
+
+        assert before["market_cap"] == pytest.approx(20.0 * 1e9)
+        assert after["market_cap"] == pytest.approx(10.0 * 2e9)
+        assert after["market_cap"] == pytest.approx(before["market_cap"])
+
+    def test_market_cap_none_when_float_shares_missing(self):
+        """股本缺失（如日更回填前的空档）→ market_cap=None，走 missing_data_policy。"""
+        shared = self._shared(
+            {BUY: {"600000": DayBar(close=20.0, adjusted_close=40.0, volume=1e6)}}
+        )
+
+        row = self._snapshot_row(shared, BUY)["600000"]
+
+        assert row["market_cap"] is None
+        assert row["price"] == 20.0
+
+
+class TestStartGate:
+    """起始日闸门：新浪源在 2010-08 前只有 33% 票，更早窗口拒绝计算。"""
+
+    @pytest.mark.asyncio
+    async def test_start_before_2010_09_raises_before_any_db_access(self):
+        """闸门必须在任何 DB 访问之前 raise（假 session 应保持零调用）。"""
+
+        class _Boom:
+            async def execute(self, *a, **k):
+                raise AssertionError("闸门应在 DB 访问前生效")
+
+        with pytest.raises(ValueError, match="2010-09-01"):
+            await rbq.prepare_shared_data(_Boom(), dt.date(2010, 1, 4), dt.date(2024, 12, 31))
+
+    @pytest.mark.asyncio
+    async def test_start_at_2010_09_passes_gate_reaches_db(self):
+        """起始日正好 2010-09-01 → 通过闸门走到 DB 段（用触达标志验证，不 mock 链路）。"""
+
+        touched: list[str] = []
+
+        class _Probe:
+            async def execute(self, *a, **k):
+                touched.append("db")
+                raise RuntimeError("已通过闸门，后续链路未 mock，直接停")
+
+        with pytest.raises(RuntimeError, match="已通过闸门"):
+            await rbq.prepare_shared_data(_Probe(), dt.date(2010, 9, 1), dt.date(2024, 12, 31))
+        assert touched == ["db"]

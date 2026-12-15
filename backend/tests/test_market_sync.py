@@ -174,3 +174,141 @@ async def test_idempotent_same_day_rerun(test_session, monkeypatch):
         .all()
     )
     assert len(count2) == first_run_rows
+
+
+async def test_backfill_extrapolates_from_last_known_ratio(test_session):
+    """非除权日：沿用该票最近一个已知复权比值（adjusted_close / close）补齐当日。"""
+    d1, d2 = dt.date(2026, 11, 27), dt.date(2026, 11, 30)
+    await _seed(
+        test_session,
+        [
+            {**_bar("600519", d1, close=10.0), "adjusted_close": 30.0},
+            {**_bar("600519", d2, close=10.8)},  # 日更快照写入：复权列为空
+        ],
+    )
+
+    filled = await ms._backfill_adjusted_close(test_session, d2)
+
+    assert filled == 1
+    row = (
+        (
+            await test_session.execute(
+                select(StockPrice).where(StockPrice.ticker == "600519", StockPrice.date == d2)
+            )
+        )
+        .scalars()
+        .one()
+    )
+    assert row.adjusted_close == pytest.approx(32.4)
+
+
+async def test_backfill_allows_main_board_limit_up(test_session):
+    """主板涨停正好 +10%，是日常波动不是除权，必须照补（曾被 0.10 阈值误判）。"""
+    d1, d2 = dt.date(2026, 11, 27), dt.date(2026, 11, 30)
+    await _seed(
+        test_session,
+        [
+            {**_bar("600519", d1, close=10.0), "adjusted_close": 30.0},
+            {**_bar("600519", d2, close=11.0)},
+        ],
+    )
+
+    filled = await ms._backfill_adjusted_close(test_session, d2)
+
+    assert filled == 1
+
+
+async def test_backfill_skips_suspected_ex_event(test_session):
+    """单日涨跌超过阈值 → 视为疑似除权，因子不可猜，留 NULL 等下游按停牌处理。"""
+    d1, d2 = dt.date(2026, 11, 27), dt.date(2026, 11, 30)
+    await _seed(
+        test_session,
+        [
+            {**_bar("600519", d1, close=10.0), "adjusted_close": 30.0},
+            {**_bar("600519", d2, close=5.0)},  # 缩股级别跳变
+        ],
+    )
+
+    filled = await ms._backfill_adjusted_close(test_session, d2)
+
+    assert filled == 0
+    row = (
+        (
+            await test_session.execute(
+                select(StockPrice).where(StockPrice.ticker == "600519", StockPrice.date == d2)
+            )
+        )
+        .scalars()
+        .one()
+    )
+    assert row.adjusted_close is None
+
+
+async def test_backfill_uses_nearest_known_bar_not_yesterday(test_session):
+    """外推基准是「最近一个有复权值的那天」，中间空档不阻断后续补齐。"""
+    d1, d2, d3 = dt.date(2026, 11, 26), dt.date(2026, 11, 27), dt.date(2026, 11, 30)
+    await _seed(
+        test_session,
+        [
+            {**_bar("600519", d1, close=10.0), "adjusted_close": 30.0},
+            {**_bar("600519", d2, close=20.0)},  # 当天被判疑似除权，留空
+            {**_bar("600519", d3, close=10.5)},
+        ],
+    )
+
+    filled = await ms._backfill_adjusted_close(test_session, d3)
+
+    assert filled == 1
+    row = (
+        (
+            await test_session.execute(
+                select(StockPrice).where(StockPrice.ticker == "600519", StockPrice.date == d3)
+            )
+        )
+        .scalars()
+        .one()
+    )
+    assert row.adjusted_close == pytest.approx(31.5)
+
+
+async def test_backfill_leaves_new_listing_without_history_null(test_session):
+    """库里没有历史复权值的新票不猜，保持 NULL。"""
+    d = dt.date(2026, 11, 30)
+    await _seed(test_session, [_bar("600999", d, close=12.0)])
+
+    filled = await ms._backfill_adjusted_close(test_session, d)
+
+    assert filled == 0
+    row = (
+        (
+            await test_session.execute(
+                select(StockPrice).where(StockPrice.ticker == "600999", StockPrice.date == d)
+            )
+        )
+        .scalars()
+        .one()
+    )
+    assert row.adjusted_close is None
+
+
+async def test_daily_update_backfills_written_bars(test_session, monkeypatch):
+    """整轮日更跑完，当日快照行应带上复权值（右端口径不能继续裸着）。"""
+    d1 = dt.date(2026, 11, 27)
+    await _seed(test_session, [{**_bar("600519", d1, close=10.0), "adjusted_close": 30.0}])
+
+    result, _ = await _run_update(monkeypatch, "2026-11-30", test_session)
+
+    assert result["status"] == "ok", f"job skipped: {result}"
+    assert result["adjusted_filled"] >= 1
+    row = (
+        (
+            await test_session.execute(
+                select(StockPrice).where(
+                    StockPrice.ticker == "600519", StockPrice.date == dt.date(2026, 11, 30)
+                )
+            )
+        )
+        .scalars()
+        .one()
+    )
+    assert row.adjusted_close == pytest.approx(30.0 * row.close / 10.0)

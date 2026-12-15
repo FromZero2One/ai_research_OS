@@ -3,6 +3,9 @@
 每天一次全市场快照（新浪 Market_Center，~5,400 只）→ 批量 upsert 当日 OHLCV。
 不再逐只拉全历史（那样 5,000 只会跑十几小时），也不依赖 Company.is_active
 （之前只刷新 8 只种子美股，导致 A 股行情永不更新）。
+
+快照只给不复权收盘价，写完必须回填 adjusted_close：全表复权口径是 2026-12-14
+整表重灌换来的，右端只要几天没复权值，回测结算价就无处取数（见 _backfill_adjusted_close）。
 """
 
 from __future__ import annotations
@@ -12,7 +15,7 @@ import datetime as dt
 import re
 
 import httpx
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from core.database import managed_session
@@ -29,6 +32,44 @@ _INDEX_URL = "https://hq.sinajs.cn/list=sh000001"
 _SNAPSHOT_URL = (
     "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/"
     "Market_Center.getHQNodeData"
+)
+
+# 疑似除权的单日涨跌阈值（相对上一根不复权收盘）。取 0.21 而不是 0.10：
+# 主板涨跌停正好是 ±10%，用 0.10 会把每个涨停日判成疑似除权（浮点比较也压不住），
+# 科创板/创业板的日常涨跌幅上限是 ±20%，超过 21% 基本只可能是除权除息。
+# 阈值以内的普通波动照补因子，阈值以外的宁缺毋错留 NULL。
+_EX_EVENT_TOL = 0.21
+
+# 当日复权收盘 = 当日不复权收盘 × 该票最近一个已知的复权比值（adjusted_close / close）。
+# 后复权因子只在除权除息日变，非除权日这个外推就是精确解；阈值内的行照补，超阈值的
+# 行留 NULL 并告警，由回测侧的覆盖率闸门与停牌分支兜住。
+# 已知局限：现金分红除息日的跌幅通常小于阈值，这类票当日沿用旧因子，复权价会带上
+# 约等于股息率的误差（只影响该票当日与之后的水平线）；彻底修法要接除权事件表。
+_ADJ_BACKFILL_SQL = text(
+    """
+    WITH today AS (
+        SELECT s.ticker, s.close
+        FROM market.stock_prices s
+        WHERE s.date = :target AND s.adjusted_close IS NULL AND s.close > 0
+    ),
+    known AS (
+        SELECT DISTINCT ON (s.ticker)
+               s.ticker, s.close AS prev_close, s.adjusted_close AS prev_adj
+        FROM market.stock_prices s
+        JOIN today t ON t.ticker = s.ticker
+        WHERE s.date < :target AND s.adjusted_close IS NOT NULL AND s.close > 0
+        ORDER BY s.ticker, s.date DESC
+    )
+    UPDATE market.stock_prices sp
+    SET adjusted_close = round((t.close * (k.prev_adj / k.prev_close))::numeric, 6)
+    FROM today t
+    JOIN known k ON k.ticker = t.ticker
+    WHERE sp.ticker = t.ticker
+      AND sp.date = :target
+      AND sp.adjusted_close IS NULL
+      AND abs(t.close / k.prev_close - 1.0) <= :tol
+    RETURNING sp.ticker
+    """
 )
 
 
@@ -88,6 +129,47 @@ async def _fetch_snapshot(client: httpx.AsyncClient) -> list[dict]:
     return rows
 
 
+async def _backfill_adjusted_close(session, target: dt.date) -> int:
+    """把当日 adjusted_close 为空的行按最近已知复权比值外推补齐，返回补上的行数。
+
+    补不上的（疑似除权 / 无历史因子的新票）保持 NULL 并记警告——宁缺毋错：
+    回退成不复权 close 会让下游在同一收益窗口里两种口径相除。
+    """
+    result = await session.execute(_ADJ_BACKFILL_SQL, {"target": target, "tol": _EX_EVENT_TOL})
+    filled = len(result.fetchall())
+    remaining = (
+        await session.execute(
+            text(
+                "SELECT count(*) FROM market.stock_prices "
+                "WHERE date = :target AND adjusted_close IS NULL"
+            ),
+            {"target": target},
+        )
+    ).scalar()
+    if remaining:
+        sample = (
+            (
+                await session.execute(
+                    text(
+                        "SELECT ticker FROM market.stock_prices "
+                        "WHERE date = :target AND adjusted_close IS NULL "
+                        "ORDER BY ticker LIMIT 10"
+                    ),
+                    {"target": target},
+                )
+            )
+            .scalars()
+            .all()
+        )
+        logger.warning(
+            "Market data update: %s 有 %d 只未补出 adjusted_close（疑似除权或无历史因子），样例 %s",
+            target,
+            remaining,
+            ", ".join(sample),
+        )
+    return filled
+
+
 async def market_data_update() -> dict:
     """全市场 A 股日更：一次快照 → 批量 upsert 最近交易日的 OHLCV。
 
@@ -135,7 +217,15 @@ async def market_data_update() -> dict:
             .on_conflict_do_nothing(index_elements=["ticker", "date"])
         )
         await session.execute(stmt)
+        filled = await _backfill_adjusted_close(session, target)
         await session.commit()
 
-    logger.info("Market data update: %s 批量写入 %d 只", target, len(payload))
-    return {"status": "ok", "date": str(target), "rows": len(payload)}
+    logger.info(
+        "Market data update: %s 批量写入 %d 只（复权回填 %d 只）", target, len(payload), filled
+    )
+    return {
+        "status": "ok",
+        "date": str(target),
+        "rows": len(payload),
+        "adjusted_filled": filled,
+    }

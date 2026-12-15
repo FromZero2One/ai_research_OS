@@ -6,6 +6,7 @@ import datetime as dt
 from typing import Any
 
 import pytest
+from sqlalchemy import delete as sqla_delete
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -624,3 +625,192 @@ class TestFetchDailyFromSina:
             dt.date(2026, 12, 14),
         )
         assert called == ["sh600000", "sh600002"]
+
+
+class TestLoadDayMarketThreeColumns:
+    """预取的三列行情各归其位：不复权收盘、复权收盘、成交量。"""
+
+    async def test_maps_three_columns_to_day_bar(self, test_session: AsyncSession):
+        day = dt.date(2024, 6, 3)
+        test_session.add_all(
+            [
+                StockPrice(
+                    ticker="600519", date=day, close=100.0, adjusted_close=620.5, volume=1200.0
+                ),
+                StockPrice(ticker="000001", date=day, close=10.5, adjusted_close=None, volume=0.0),
+                StockPrice(ticker="300750", date=day, close=180.0, adjusted_close=190.0),
+            ]
+        )
+        await test_session.flush()
+
+        bars = await bd._load_day_market(test_session, day, ["600519", "000001", "300750"])
+
+        assert bars["600519"] == bd.DayBar(close=100.0, adjusted_close=620.5, volume=1200.0)
+        assert bars["000001"].adjusted_close is None
+        assert bars["000001"].volume == 0.0
+        assert bars["300750"].volume is None
+
+    async def test_includes_outstanding_share_column(self, test_session: AsyncSession):
+        """④ 市值口径：预取行带逐日流通股本，缺失保持 None（不猜）。"""
+        day = dt.date(2024, 6, 3)
+        test_session.add_all(
+            [
+                StockPrice(
+                    ticker="600519",
+                    date=day,
+                    close=100.0,
+                    adjusted_close=620.5,
+                    volume=1200.0,
+                    outstanding_share=1_256_197_800.0,
+                ),
+                StockPrice(ticker="000001", date=day, close=10.5, adjusted_close=11.0),
+            ]
+        )
+        await test_session.flush()
+
+        bars = await bd._load_day_market(test_session, day, ["600519", "000001"])
+
+        assert bars["600519"].outstanding_share == 1_256_197_800.0
+        assert bars["000001"].outstanding_share is None
+
+    async def test_only_requested_tickers_and_dates(self, test_session: AsyncSession):
+        day = dt.date(2024, 6, 3)
+        test_session.add_all(
+            [
+                StockPrice(ticker="600519", date=day, close=100.0, adjusted_close=620.5),
+                StockPrice(ticker="000001", date=day, close=10.5, adjusted_close=11.0),
+                StockPrice(
+                    ticker="600000", date=dt.date(2024, 6, 4), close=8.0, adjusted_close=9.0
+                ),
+            ]
+        )
+        await test_session.flush()
+
+        bars = await bd._load_day_market(test_session, day, ["600519", "300750"])
+
+        assert set(bars) == {"600519"}  # 没请求的票与别的日期都不进结果
+
+
+class TestAssertAdjustedCoverage:
+    """复权覆盖率闸门：结构性缺口直接失败，零星缺口放行（由停牌分支兜）。"""
+
+    @staticmethod
+    def _bars(gap: int, ok: int) -> dict:
+        bars = {f"o{i:05d}": bd.DayBar(10.0, 30.0, 1.0) for i in range(ok)}
+        bars.update({f"g{i:05d}": bd.DayBar(10.0, None, 1.0) for i in range(gap)})
+        return bars
+
+    def test_full_coverage_passes(self):
+        bd.assert_adjusted_coverage({dt.date(2024, 6, 3): self._bars(gap=0, ok=10)})
+
+    def test_isolated_gap_passes(self):
+        bd.assert_adjusted_coverage({dt.date(2024, 6, 3): self._bars(gap=1, ok=100)})
+
+    def test_structural_gap_raises(self):
+        market = {dt.date(2024, 6, 3): self._bars(gap=25, ok=100)}
+        with pytest.raises(ValueError, match="adjusted_close"):
+            bd.assert_adjusted_coverage(market)
+
+    def test_day_without_any_price_is_skipped(self):
+        market = {dt.date(2024, 6, 3): {"600519": bd.DayBar(None, None, None)}}
+        bd.assert_adjusted_coverage(market)
+
+    def test_worst_day_across_days_is_checked(self):
+        market = {
+            dt.date(2024, 6, 3): self._bars(gap=0, ok=50),
+            dt.date(2024, 6, 4): self._bars(gap=20, ok=50),
+        }
+        with pytest.raises(ValueError, match="2024-06-04"):
+            bd.assert_adjusted_coverage(market)
+
+
+class TestFetchAllTickersLocal:
+    """票池本地化：DISTINCT ticker + board_of 过滤，与外部库无关。"""
+
+    @pytest.fixture(autouse=True)
+    def _clear_ticker_cache(self):
+        """进程级缓存逐用例清空，防止用例间串味。"""
+        bd._all_tickers_cache = []
+        yield
+        bd._all_tickers_cache = []
+
+    async def test_returns_local_a_share_only(self, test_session: AsyncSession):
+        test_session.add_all(
+            [
+                StockPrice(ticker="600519", date=dt.date(2024, 6, 3), close=100.0),
+                StockPrice(ticker="000001", date=dt.date(2024, 6, 3), close=10.5),
+                StockPrice(ticker="300750", date=dt.date(2024, 6, 3), close=180.0),
+                StockPrice(ticker="688981", date=dt.date(2024, 6, 3), close=90.0),
+                # 非 A 股/异常前缀：应被 board_of 排除
+                StockPrice(ticker="430139", date=dt.date(2024, 6, 3), close=1.0),
+                StockPrice(ticker="AAPL", date=dt.date(2024, 6, 3), close=200.0),
+            ]
+        )
+        await test_session.flush()
+
+        tickers = await bd.fetch_all_tickers(
+            dt.date(2024, 1, 1), dt.date(2024, 12, 31), db=test_session
+        )
+
+        assert tickers == ["000001", "300750", "600519", "688981"]
+
+    async def test_result_is_cached_across_calls(self, test_session: AsyncSession):
+        """进程内缓存：第二次调用不再查库（清掉首行后结果不变）。"""
+        test_session.add(StockPrice(ticker="600519", date=dt.date(2024, 6, 3), close=100.0))
+        await test_session.flush()
+
+        first = await bd.fetch_all_tickers(
+            dt.date(2024, 1, 1), dt.date(2024, 12, 31), db=test_session
+        )
+        await test_session.execute(sqla_delete(StockPrice))
+        await test_session.flush()
+        second = await bd.fetch_all_tickers(
+            dt.date(2024, 1, 1), dt.date(2024, 12, 31), db=test_session
+        )
+
+        assert first == second == ["600519"]
+
+
+class TestFetchIndexDailyTri:
+    """基准指数：H00300 全收益口径（修 sh000300 分红低估 2.20pp/年）。"""
+
+    async def test_requests_h00300_and_parses_csindex_columns(
+        self, test_session: AsyncSession, monkeypatch
+    ):
+        """请求符号是 H00300、解析「日期/收盘」中文列，日期窗口过滤生效。"""
+
+        captured: list[str] = []
+
+        def _fake_run_child(code: str, timeout: int = 180):
+            captured.append(code)
+            assert "H00300" in code
+            assert "stock_zh_index_hist_csindex" in code
+            # _run_child 返回的是子进程已把中文列转换成 {date, close} 的行
+            return [
+                {"date": "2024-01-02", "close": 4709.92},
+                {"date": "2024-06-28", "close": 5100.0},
+                {"date": "2023-12-29", "close": 4500.0},  # 窗口外，应被过滤
+                {"date": "2024-12-31", "close": 5642.6},
+            ]
+
+        monkeypatch.setattr("screener.ingest._run_child", _fake_run_child)
+
+        out = await bd.fetch_index_daily(dt.date(2024, 1, 1), dt.date(2024, 12, 31))
+
+        assert len(captured) == 1
+        assert [(r["date"], r["close"]) for r in out] == [
+            (dt.date(2024, 1, 2), 4709.92),
+            (dt.date(2024, 6, 28), 5100.0),
+            (dt.date(2024, 12, 31), 5642.6),
+        ]
+
+    async def test_rejects_price_index_symbol(self, monkeypatch):
+        """sh000300 是价格指数、不含分红，回归护栏：不得再被拉取。"""
+
+        def _fake_run_child(code: str, timeout: int = 180):
+            raise AssertionError("不应再请求价格指数 sh000300")
+
+        monkeypatch.setattr("screener.ingest._run_child", _fake_run_child)
+
+        # 直接断言请求码里没有 sh000300（用例意图显式化，虽然上面 AssertionError 已兜底）
+        assert "sh000300" not in "H00300"

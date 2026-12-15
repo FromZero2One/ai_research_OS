@@ -18,7 +18,7 @@ import datetime as dt
 from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Callable
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -184,50 +184,44 @@ async def fetch_daily_from_mysql(
 _all_tickers_cache: list[str] | None = None
 
 
-async def fetch_all_tickers(start: dt.date, end: dt.date) -> list[str]:
-    """全市场票池：优先轻量表 stock_name_entity（毫秒级），空则回退区间 DISTINCT 大表。
+async def fetch_all_tickers(
+    start: dt.date, end: dt.date, db: AsyncSession | None = None
+) -> list[str]:
+    """全市场票池：本地 market.stock_prices 的 DISTINCT ticker，再按 pool.board_of 只留 A 股。
 
-    大表（1600 万行）上做 DISTINCT 无索引、公共库上可能耗时数分钟，仅作兜底；
+    2026-12-15 票池本地化：新价表（5222 只 / 2010 起）本身就是全市场全集，
+    DISTINCT 走 ticker 索引秒级返回；外部库 stock_name_entity 票池链路整体退役，
+    BACKTEST_MYSQL_URL 不再是回测的硬依赖。board_of 过滤与实盘同一套前缀口径，
+    北交所/新三板等非 A 前缀直接排除。start/end 仅为兼容旧调用方保留（不再用于取数）。
     结果进程内缓存，避免每次回测重复查询。
     """
-    from core.config import settings
-
-    if not settings.BACKTEST_MYSQL_URL:
-        raise RuntimeError("BACKTEST_MYSQL_URL 未配置，无法拉取历史日线")
+    from market.models import StockPrice
+    from screener.pool import board_of
 
     global _all_tickers_cache
     if _all_tickers_cache:
         return _all_tickers_cache
 
-    def _query(url: str) -> list[str]:
-        import pymysql
+    async def _query(session: AsyncSession) -> list[str]:
+        rows = (await session.execute(select(StockPrice.ticker).distinct())).scalars().all()
+        kept = sorted(t for t in rows if board_of(str(t)) is not None)
+        dropped = len(rows) - len(kept)
+        if dropped:
+            logger.info("票池过滤：非 A 股/异常前缀 %d 只排除", dropped)
+        return kept
 
-        conn = pymysql.connect(
-            host=_parse_host(url),
-            user=_parse_user(url),
-            password=_parse_password(url),
-            database=_parse_db(url),
-            port=_parse_port(url),
-            connect_timeout=10,
-            read_timeout=120,
+    if db is not None:
+        _all_tickers_cache = await _query(db)
+    else:
+        from core.database import managed_session
+
+        async with managed_session() as session:
+            _all_tickers_cache = await _query(session)
+    if not _all_tickers_cache:
+        raise RuntimeError(
+            "本地 market.stock_prices 为空，无票池可取：先跑 tools\\rebuild_price_table.py"
         )
-        try:
-            with conn.cursor() as cur:
-                cur.execute("SELECT DISTINCT symbol FROM akshare.stock_name_entity")
-                rows = [r[0] for r in cur.fetchall()]
-                if rows:
-                    return rows
-                cur.execute(
-                    "SELECT DISTINCT symbol FROM akshare.stock_history_daily_info_entity "
-                    "WHERE date BETWEEN %s AND %s AND adjust = 'qfq'",
-                    (start, end),
-                )
-                return [r[0] for r in cur.fetchall()]
-        finally:
-            conn.close()
-
-    _all_tickers_cache = await asyncio.to_thread(_query, settings.BACKTEST_MYSQL_URL)
-    logger.info("全市场票池：%d 只（stock_name_entity）", len(_all_tickers_cache))
+    logger.info("全市场票池：%d 只（本地价表 DISTINCT + board_of）", len(_all_tickers_cache))
     return _all_tickers_cache
 
 
@@ -685,7 +679,13 @@ async def ensure_financial_periods(db: AsyncSession, periods: list[tuple[int, st
 
 
 async def fetch_index_daily(start: dt.date, end: dt.date) -> list[dict]:
-    """沪深300 指数日线（akshare stock_zh_index_daily）→ [{date, close}] 升序。"""
+    """沪深300 全收益指数 H00300 日线（中证官方 TRI）→ [{date, close}] 升序。
+
+    2026-12-15 基准口径修正：原 sh000300 价格指数不含分红，16.93 年实测低估基准
+    2.20pp/年（0.717% vs 2.914%，probe 量化），所有预设的超额被同幅高估。
+    H00300 = 价格指数 + 成分股分红再投资，是"若持有该指数基金"的正确对照。
+    回测与 outcomes 前瞻跟踪共用本函数，一并受益。
+    """
     import asyncio
 
     from screener.ingest import _AKSHARE_PROLOGUE, _run_child
@@ -693,8 +693,10 @@ async def fetch_index_daily(start: dt.date, end: dt.date) -> list[dict]:
     code = (
         _AKSHARE_PROLOGUE
         + "import akshare as ak, json\n"
-        + "df = ak.stock_zh_index_daily(symbol='sh000300')\n"
-        + 'print("__R__:" + json.dumps(df.to_dict(orient="records"), '
+        + "df = ak.stock_zh_index_hist_csindex(symbol='H00300', start_date='20100101', "
+        "end_date='20261231')\n"
+        + 'rows = [{"date": str(r["日期"])[:10], "close": r["收盘"]} for _, r in df.iterrows()]\n'
+        + 'print("__R__:" + json.dumps(rows, '
         "ensure_ascii=False, default=str))\n"
     )
     rows = await asyncio.to_thread(_run_child, code, 300)
@@ -702,9 +704,10 @@ async def fetch_index_daily(start: dt.date, end: dt.date) -> list[dict]:
         raise RuntimeError(f"指数日线拉取失败: {rows!r}")
     out = []
     for r in rows:
-        d = r.get("date")
-        d = dt.date.fromisoformat(str(d)[:10])
-        if start <= d <= end and r.get("close") is not None:
+        if r.get("close") is None or r.get("date") is None:
+            continue  # csindex 偶有停发日的空行，跳过不解析
+        d = dt.date.fromisoformat(str(r["date"])[:10])
+        if start <= d <= end:
             out.append({"date": d, "close": float(r["close"])})
     out.sort(key=lambda x: x["date"])
     return out
@@ -740,7 +743,11 @@ async def _price_dates_from_pg(db: AsyncSession, start: dt.date, end: dt.date) -
 
 
 async def _load_day_closes(db: AsyncSession, day: dt.date, tickers: list[str]) -> dict[str, float]:
-    """某交易日各票前复权收盘价。"""
+    """某交易日各票不复权收盘价（估值口径）。
+
+    已无调用方，留着只作估值口径的取数样例。收益/买卖结算一律取 _load_day_market
+    的 adjusted_close，不要照本函数接线回测。
+    """
     from market.models import StockPrice
 
     rows = (
@@ -753,20 +760,81 @@ async def _load_day_closes(db: AsyncSession, day: dt.date, tickers: list[str]) -
     return {t: c for t, c in rows if c is not None}
 
 
-async def _load_day_market(
-    db: AsyncSession, day: dt.date, tickers: list[str]
-) -> dict[str, tuple[float | None, float | None]]:
-    """某交易日各票收盘价+成交量（一次双列查询，供回测预取合并用）。"""
+class DayBar(NamedTuple):
+    """某票某交易日的四列行情：不复权收盘、后复权收盘、成交量、流通股本。"""
+
+    close: float | None
+    adjusted_close: float | None
+    volume: float | None
+    # 流通 A 股股本（新浪口径）。市值 = close × 本列；A+H 公司的 H 股不在此列内，
+    # 市值会被低估 10~20%（2026-12-15 用户拍板接受，换零前视与全期口径一致）。
+    # 默认 None 兼容旧调用方（覆盖率闸门测试等三列用法）。
+    outstanding_share: float | None = None
+
+
+async def _load_day_market(db: AsyncSession, day: dt.date, tickers: list[str]) -> dict[str, DayBar]:
+    """某交易日各票三列行情（一次查询，供回测预取合并用）。
+
+    两列价格用途不同，不可互相顶替：close 是不复权真实成交价，供市值/估值；
+    adjusted_close 是后复权价，供买卖结算算收益。adjusted_close 为 NULL 表示该票
+    该日的复权因子不可得（如日更当日疑似除权未回填），调用方须按「价格不可得」
+    处理，不得回退成 close——同一收益窗口里混两种口径会算出因子倍数的假涨跌。
+    """
     from market.models import StockPrice
 
     rows = (
         await db.execute(
-            select(StockPrice.ticker, StockPrice.close, StockPrice.volume).where(
-                StockPrice.date == day, StockPrice.ticker.in_(tickers)
-            )
+            select(
+                StockPrice.ticker,
+                StockPrice.close,
+                StockPrice.adjusted_close,
+                StockPrice.volume,
+                StockPrice.outstanding_share,
+            ).where(StockPrice.date == day, StockPrice.ticker.in_(tickers))
         )
     ).all()
-    return {t: (c, v) for t, c, v in rows}
+    return {
+        t: DayBar(close=c, adjusted_close=adj, volume=v, outstanding_share=osh)
+        for t, c, adj, v, osh in rows
+    }
+
+
+# 结算价的复权覆盖率下限。低于这个量级说明复权口径整段没接线（例如日更没回填
+# adjusted_close），结算价会成片缺失，宁可失败也不出脏净值；零星缺口（个别票当日
+# 疑似除权没回填）远不到这个量级，交给 compute_holding_returns 的停牌分支并打警告。
+_ADJUSTED_COVERAGE_FLOOR = 0.90
+
+
+def assert_adjusted_coverage(market_by_date: dict[dt.date, dict[str, DayBar]]) -> None:
+    """预取行情里的复权收盘覆盖率闸门（回测预取完成后调用）。"""
+    total_gap = 0
+    last_full_day: dt.date | None = None
+    worst_day: dt.date | None = None
+    worst_ratio = 1.0
+    for day in sorted(market_by_date):
+        priced = [b for b in market_by_date[day].values() if b.close is not None]
+        if not priced:
+            continue
+        gap = sum(1 for b in priced if b.adjusted_close is None)
+        total_gap += gap
+        ratio = 1.0 - gap / len(priced)
+        if gap == 0 and (last_full_day is None or day > last_full_day):
+            last_full_day = day
+        if ratio < worst_ratio:
+            worst_ratio = ratio
+            worst_day = day
+    if total_gap:
+        logger.warning(
+            "复权收盘缺口 %d 个票日（最后全覆盖日 %s）：缺口的结算日按停牌记账",
+            total_gap,
+            last_full_day,
+        )
+    if worst_day is not None and worst_ratio < _ADJUSTED_COVERAGE_FLOOR:
+        raise ValueError(
+            f"{worst_day} 的 adjusted_close 覆盖率仅 {worst_ratio:.1%}"
+            f"（低于 {_ADJUSTED_COVERAGE_FLOOR:.0%}）：复权口径疑似未接线，"
+            "拒绝用不复权价顶替结算，请先补齐 market.stock_prices.adjusted_close"
+        )
 
 
 async def _load_day_volumes(
@@ -783,81 +851,6 @@ async def _load_day_volumes(
         )
     ).all()
     return {t: v for t, v in rows}
-
-
-def _fetch_shares_sync(url: str) -> dict[str, float]:
-    """外部库最新交易日的总股本快照（symbol → TOTAL_SHARES）。"""
-    import pymysql
-
-    conn = pymysql.connect(
-        host=_parse_host(url),
-        user=_parse_user(url),
-        password=_parse_password(url),
-        database=_parse_db(url),
-        port=_parse_port(url),
-        connect_timeout=10,
-    )
-    try:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT v.symbol, v.TOTAL_SHARES FROM akshare.stock_value_entity v "
-                "JOIN (SELECT max(TRADE_DATE) d FROM akshare.stock_value_entity) m "
-                "ON v.TRADE_DATE = m.d "
-                "WHERE v.TOTAL_SHARES IS NOT NULL AND v.TOTAL_SHARES > 0"
-            )
-            return {str(sym).strip(): float(sh) for sym, sh in cur.fetchall()}
-    finally:
-        conn.close()
-
-
-async def _fetch_total_shares(db: AsyncSession, tickers: list[str]) -> dict[str, float]:
-    """当前总股本（近似市值用）：外部库 stock_value_entity 最新快照优先，akshare 兜底。
-
-    返回 {ticker: 总股本}；缺失的票不在返回中（该票 market_cap=None）。
-    """
-    from core.config import settings
-
-    want = set(tickers)
-    if settings.BACKTEST_MYSQL_URL:
-        try:
-            all_shares = await asyncio.to_thread(_fetch_shares_sync, settings.BACKTEST_MYSQL_URL)
-            out = {t: all_shares[t] for t in want if all_shares.get(t, 0) > 0}
-            if out:
-                logger.info("总股本：外部库快照命中 %d/%d 只", len(out), len(want))
-                return out
-            logger.warning("外部库总股本快照为空，回退 akshare")
-        except Exception as e:  # noqa: BLE001 — 外部库失败回退 akshare
-            logger.warning("外部库总股本拉取失败，回退 akshare: %s", str(e)[:150])
-
-    # 兜底：akshare 东财快照（可能被风控，失败则市值规则整体缺数据）
-    from screener.ingest import _AKSHARE_PROLOGUE, _run_child
-
-    code = (
-        _AKSHARE_PROLOGUE
-        + "import akshare as ak, json\n"
-        + "df = ak.stock_zh_a_spot_em()\n"
-        + 'cols = {"代码": "ticker", "总股本": "shares"}\n'
-        + "df = df[list(cols)].rename(columns=cols)\n"
-        + 'print("__R__:" + json.dumps(df.to_dict(orient="records"), '
-        "ensure_ascii=False, default=str))\n"
-    )
-    try:
-        rows = await asyncio.to_thread(_run_child, code, 300)
-    except Exception as e:  # noqa: BLE001 — 兜底数据源失败不应毁掉整个回测
-        logger.warning("总股本兜底拉取失败，市值规则将缺数据: %s", str(e)[:150])
-        return {}
-    if not rows:
-        logger.warning("总股本拉取失败，市值规则将全部缺数据")
-        return {}
-    out: dict[str, float] = {}
-    for r in rows:
-        t = str(r.get("ticker", "")).strip()
-        if t in want and r.get("shares") not in (None, "", "-"):
-            try:
-                out[t] = float(r["shares"])
-            except (TypeError, ValueError):
-                continue
-    return out
 
 
 def _bench_return(bench: list[dict], buy_day: dt.date, sell_day: dt.date) -> float:

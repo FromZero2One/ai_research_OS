@@ -11,9 +11,15 @@
     .venv\\Scripts\\python tools\\run_backtest_queue.py --start 2010-01-01 --end 2024-12-31
     .venv\\Scripts\\python tools\\run_backtest_queue.py --start 2010-01-01 --tag v6main
         # 报告文件名带 tag，避免多窗口回测互相覆盖
+    .venv\\Scripts\\python tools\\run_backtest_queue.py --pull-daily
+        # 允许从外部 MySQL 补拉日线（前复权口径，与本地新表不同，慎用）
+    .venv\\Scripts\\python tools\\run_backtest_queue.py --start 2010-09-01 --tag v6main
+        # 最早可用起点（新浪日线只回溯到 2010-08 附近，更早窗口拒绝计算）
 前置：
 - docker 依赖栈运行中（docker compose -f docker/docker-compose.yml up -d）
-- .env 配置 BACKTEST_MYSQL_URL（外部 MySQL 前复权日线）
+- 日线与票池默认只读本地 market.stock_prices（close 不复权 / adjusted_close
+  后复权 / outstanding_share 流通股本；票池 = 本地 DISTINCT ticker + board_of 过滤），
+  BACKTEST_MYSQL_URL 未配置也能跑；只有 --pull-daily 才会用到外部库
 - 可用 BACKTEST_YEARS 覆盖回测年数（默认 3）
 """
 
@@ -55,6 +61,7 @@ ARGS_START: dt.date | None = None
 ARGS_END: dt.date | None = None
 ARGS_TAG: str = ""
 ARGS_SKIP_FINANCIAL: bool = False
+ARGS_PULL_DAILY: bool = False
 
 
 def parse_args() -> None:
@@ -70,6 +77,11 @@ def parse_args() -> None:
         action="store_true",
         help="跳过历史财务补拉（缺数据期直接进入回测，候选按 missing_data_policy 处理）",
     )
+    ap.add_argument(
+        "--pull-daily",
+        action="store_true",
+        help="允许从外部 MySQL 补拉日线（前复权口径，同票先删后插，仅在本地确缺时手动开）",
+    )
     a = ap.parse_args()
     global ARGS_YEARS, ARGS_START, ARGS_END, ARGS_TAG
     if a.years is not None:
@@ -79,15 +91,19 @@ def parse_args() -> None:
     if a.end:
         ARGS_END = dt.date.fromisoformat(a.end)
     ARGS_TAG = a.tag
-    global ARGS_SKIP_FINANCIAL
+    global ARGS_SKIP_FINANCIAL, ARGS_PULL_DAILY
     ARGS_SKIP_FINANCIAL = a.skip_financial
+    ARGS_PULL_DAILY = a.pull_daily
 
 
 class SharedData:
     """跨预设共享的预取数据（一次查询，8 套预设复用）。
 
-    预取范围：调仓日全市场收盘/成交量 + 最后交易日收盘/成交量（末期卖出价）。
+    预取范围：调仓日 + 最后交易日的全市场三列行情（不复权收盘 / 后复权收盘 / 成交量）。
     消除原结构里 8 套预设 × 64 期的重复查询（512 次万行查询 → 65 次）。
+
+    两类价格分开取：day_closes() 给估值/市值（不复权），day_settle_prices() 给
+    买卖结算算收益（后复权）。取错口径不会报错，只会静默错出一个复权因子倍数。
     """
 
     def __init__(
@@ -98,11 +114,10 @@ class SharedData:
         rebalance_dates: list[dt.date],
         last_trade_date: dt.date,
         financials_by_period: dict,
-        shares: dict[str, float],
         industry_map: dict[str, str | None],
         bond_yields: list[dict],
         bench: list[dict],
-        market_by_date: dict[dt.date, dict[str, tuple[float | None, float | None]]],
+        market_by_date: dict[dt.date, dict[str, backtest_data.DayBar]],
     ) -> None:
         self.start = start
         self.end = end
@@ -110,25 +125,41 @@ class SharedData:
         self.rebalance_dates = rebalance_dates
         self.last_trade_date = last_trade_date
         self.financials_by_period = financials_by_period
-        self.shares = shares
         self.industry_map = industry_map
         self.bond_yields = bond_yields
         self.bench = bench
         self.market_by_date = market_by_date
 
     def day_closes(self, day: dt.date, tickers: list[str] | None = None) -> dict[str, float]:
+        """不复权收盘价：只供快照行的 price / market_cap（估值口径）。"""
         data = self.market_by_date.get(day, {})
         if tickers is None:
-            return {t: v[0] for t, v in data.items() if v[0] is not None}
-        return {t: data[t][0] for t in tickers if data.get(t) and data[t][0] is not None}
+            return {t: v.close for t, v in data.items() if v.close is not None}
+        return {t: data[t].close for t in tickers if data.get(t) and data[t].close is not None}
+
+    def day_settle_prices(self, day: dt.date, tickers: list[str] | None = None) -> dict[str, float]:
+        """后复权收盘价：买卖结算算收益。
+
+        adjusted_close 缺失的票直接不进结果，交给 compute_holding_returns 按
+        「价格不可得 → 收益 0 + suspended」处理。这里若回退成不复权 close，
+        同一收益窗口就是两种口径相除，等于一个复权因子倍数的假涨跌。
+        """
+        data = self.market_by_date.get(day, {})
+        if tickers is None:
+            return {t: v.adjusted_close for t, v in data.items() if v.adjusted_close is not None}
+        return {
+            t: data[t].adjusted_close
+            for t in tickers
+            if data.get(t) and data[t].adjusted_close is not None
+        }
 
     def day_volumes(
         self, day: dt.date, tickers: list[str] | None = None
     ) -> dict[str, float | None]:
         data = self.market_by_date.get(day, {})
         if tickers is None:
-            return {t: v[1] for t, v in data.items()}
-        return {t: data.get(t, (None, None))[1] for t in tickers}
+            return {t: v.volume for t, v in data.items()}
+        return {t: (data[t].volume if data.get(t) else None) for t in tickers}
 
     def bond_yield(self, day: dt.date) -> float | None:
         """调仓日或之前最近一期 10 年期国债收益率（百分数）。"""
@@ -141,9 +172,19 @@ class SharedData:
 
 
 async def prepare_shared_data(
-    db, start: dt.date, end: dt.date, skip_financial: bool = False
+    db, start: dt.date, end: dt.date, skip_financial: bool = False, pull_daily: bool = False
 ) -> SharedData:
     """票池/日线补漏/调仓日/行情/财务/股本/行业/基准 —— 一次预取。"""
+    # 起始日闸门放最前（DB 访问之前）：新浪日线只有近 16 年，首根 bar ≤ 2010-08-31
+    # 的票仅 1718/5222 只（33%），更早起点的票池大面积缺失、每期入选名单系统性偏差
+    # ——宁可失败也不出带偏差的结论。想更早窗口必须先补 2005-2010 历史源（待办⑧）。
+    if start < dt.date(2010, 9, 1):
+        raise ValueError(
+            f"回测起始日 {start} 早于 2010-09-01：本地价表（新浪源）在 2010-08 前只有 "
+            "1718/5222 只票有数据，票池会大面积缺失、入选名单系统性偏差，拒绝计算。"
+            "请把起点定在 2010-09-01 及之后；需要更早窗口先补 2005-2010 历史源"
+        )
+
     from company.models import Company
 
     MIN_ACTIVE_UNIVERSE = 100
@@ -152,12 +193,12 @@ async def prepare_shared_data(
         .scalars()
         .all()
     )
-    market = set(await backtest_data.fetch_all_tickers(start, end))
+    market = set(await backtest_data.fetch_all_tickers(start, end, db=db))
     if len(active) >= MIN_ACTIVE_UNIVERSE:
         overlap = active & market
         if len(overlap) >= MIN_ACTIVE_UNIVERSE:
             tickers = sorted(overlap)
-            logger.info("票池=活跃公司 ∩ 外部日线：%d 只", len(tickers))
+            logger.info("票池=活跃公司 ∩ 本地价表票池：%d 只", len(tickers))
         else:
             tickers = sorted(market)
             logger.info(
@@ -169,11 +210,18 @@ async def prepare_shared_data(
         tickers = sorted(market)
         logger.info("活跃公司票池过小（%d 只），改用全市场票池：%d 只", len(active), len(market))
 
-    synced_tickers = await backtest_data.fetch_daily_from_mysql(db, tickers, start, end)
-    if synced_tickers == 0 and not await backtest_data._price_dates_from_pg(db, start, end):
-        raise ValueError("外部日线数据为空（BACKTEST_MYSQL_URL 或外部库不可用）")
-    await db.flush()
-    logger.info("回测日线本次落库 %d 只", synced_tickers)
+    # 默认只读本地表：外部 MySQL 是前复权口径（close 即复权价、无流通股本），
+    # 落库走「同票先删再插」，对已按新口径重灌的票会直接毁掉它的历史序列。
+    # 确实缺数时才手动带 --pull-daily，且拉完须把那几只按新口径重灌。
+    if pull_daily:
+        synced_tickers = await backtest_data.fetch_daily_from_mysql(db, tickers, start, end)
+        await db.flush()
+        logger.info("回测日线本次从外部库落库 %d 只", synced_tickers)
+    if not await backtest_data._price_dates_from_pg(db, start, end):
+        raise ValueError(
+            f"本地 market.stock_prices 在 {start} ~ {end} 无价格日历："
+            "先跑 tools\\rebuild_price_table.py 灌库，或确认窗口起点不早于库内最早交易日"
+        )
 
     price_dates = await backtest_data._price_dates_from_pg(db, start, end)
     if not price_dates:
@@ -194,7 +242,6 @@ async def prepare_shared_data(
     )
 
     all_tickers = tickers
-    shares = await backtest_data._fetch_total_shares(db, all_tickers)
 
     from market.models import StockIndustry
 
@@ -210,15 +257,17 @@ async def prepare_shared_data(
 
     bench = await backtest_data.fetch_index_daily(start, end)
 
-    # 【核心优化】预取调仓日 + 最后交易日的全市场收盘/成交量（内存字典）
+    # 【核心优化】预取调仓日 + 最后交易日的全市场四列行情（内存字典）
     # 原结构：8 套预设 × 64 期 × ~4 次查询 = 2048 次查询；现：65 次一次性预取。
-    # 收盘价+成交量同一天合并为一次双列查询（同一天扫两遍表是浪费）。
+    # 不复权收盘 + 复权收盘 + 成交量 + 流通股本同一天合并为一次查询（扫多遍表是浪费）。
     fetch_days = sorted(set(rebalance_dates) | {price_dates[-1]})
-    market_by_date: dict[dt.date, dict[str, tuple[float | None, float | None]]] = {}
+    market_by_date: dict[dt.date, dict[str, backtest_data.DayBar]] = {}
     for i, day in enumerate(fetch_days, 1):
         market_by_date[day] = await backtest_data._load_day_market(db, day, all_tickers)
         if i % 16 == 0 or i == len(fetch_days):
             print(f"  行情预取 {i}/{len(fetch_days)} 天", flush=True)
+
+    backtest_data.assert_adjusted_coverage(market_by_date)
 
     logger.info(
         "共享数据预取完成：%d 调仓期 / %d 只票 / 财务 %d 期 / 行情 %d 天",
@@ -234,7 +283,6 @@ async def prepare_shared_data(
         rebalance_dates=rebalance_dates,
         last_trade_date=price_dates[-1],
         financials_by_period=financials_by_period,
-        shares=shares,
         industry_map=industry_map,
         bond_yields=bond_yields,
         bench=bench,
@@ -265,7 +313,6 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
     rebalance_dates = shared.rebalance_dates
     last_trade_date = shared.last_trade_date  # 真实最后交易日（末期卖出日）
     financials_by_period = shared.financials_by_period
-    shares = shared.shares
     industry_map = shared.industry_map
     bond_yield = shared.bond_yield
 
@@ -288,11 +335,14 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
         fp = backtest.pick_financial_period(rdate)
         fin = financials_by_period.get(fp, {})
 
-        # 当日快照行：价格 + 近似市值（收盘价 × 当前总股本）
+        # 当日快照行：市值 = 不复权收盘 × 当日流通 A 股股本（逐日，零前视）。
+        # 旧实现用外部库最新快照的总股本，2025-09-25 的股本被用来算 2012 年的市值，
+        # 增发/送转全部失真；流通 A 股口径对 A+H 股低估 10~20%，用户 2026-12-15 拍板接受。
+        bars = shared.market_by_date.get(rdate, {})
         closes = shared.day_closes(rdate)
         snapshot_rows = []
         for t, close in closes.items():
-            shares_n = shares.get(t)
+            osh = bars.get(t).outstanding_share if t in bars else None
             fin_metrics = {entry.metric_name for entry in fin.get(t, [])}
             if {"gross_loans", "non_performing_loan"} & fin_metrics:
                 financial_type = "bank"
@@ -305,7 +355,7 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
                     "ticker": t,
                     "name": t,
                     "price": close,
-                    "market_cap": close * shares_n if shares_n else None,
+                    "market_cap": close * osh if osh else None,
                     "turnover": None,
                     "industry": industry_map.get(t),
                     "financial_type": financial_type,
@@ -335,8 +385,8 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
             )
             continue
         held_tickers = [c["ticker"] for c in portfolio]
-        buy_prices = shared.day_closes(rdate, held_tickers)
-        sell_prices = shared.day_closes(sell_date, held_tickers)
+        buy_prices = shared.day_settle_prices(rdate, held_tickers)
+        sell_prices = shared.day_settle_prices(sell_date, held_tickers)
         buy_volumes = shared.day_volumes(rdate, held_tickers)
         sell_volumes = shared.day_volumes(sell_date, held_tickers)
         # 成交量为 0 → 停牌/不可交易（涨跌停未单独建模）
@@ -447,7 +497,9 @@ async def main() -> None:
         else:
             start = end.replace(year=end.year - ARGS_YEARS)
         print(f"预取共享数据（{start} ~ {end}）…", flush=True)
-        shared = await prepare_shared_data(db, start, end, skip_financial=ARGS_SKIP_FINANCIAL)
+        shared = await prepare_shared_data(
+            db, start, end, skip_financial=ARGS_SKIP_FINANCIAL, pull_daily=ARGS_PULL_DAILY
+        )
         print("共享数据预取完成，开始逐预设计算", flush=True)
         for name in PRESET_NAMES:
             preset = (
