@@ -18,7 +18,7 @@ def _is_st_or_delisting(name: str) -> bool:
     return bool(re.search(r"(^|\*)ST", text, re.IGNORECASE)) or "退" in text
 
 
-def _hygiene_reason(item: dict) -> str | None:
+def hygiene_reason(item: dict) -> str | None:
     """返回首个不通过原因；通过返回 None。"""
     if _is_st_or_delisting(item.get("name", "")):
         return "st"
@@ -80,7 +80,7 @@ def filter_pool(
             stats["non_a"] += 1
             continue  # 非 A 股前缀直接排除
 
-        reason = _hygiene_reason(item)
+        reason = hygiene_reason(item)
         if reason:
             stats[reason] += 1
             continue

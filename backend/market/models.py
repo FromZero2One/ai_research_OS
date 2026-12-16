@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from enum import StrEnum
 
-from sqlalchemy import Date, DateTime, Float, String, Text, UniqueConstraint
+from sqlalchemy import Date, DateTime, Float, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from core.base import Base, TimestampMixin, UUIDMixin
@@ -190,3 +190,22 @@ class StockPledge(Base, UUIDMixin, TimestampMixin):
     """质押比例（%，质押股数/总股本 ×100）"""
     trade_date: Mapped[date] = mapped_column(Date, nullable=False)
     """快照交易日期"""
+
+
+class StockListing(Base):
+    """个股上市/退市日期（沪深交易所名录，供回测上市年限过滤）。
+
+    ticker 为自然主键（一票一行，无需 UUID 主键与额外索引）；
+    delist_date 来自交易所退市名录，未退市为 NULL。
+    """
+
+    __tablename__ = "stock_listing"
+    __table_args__ = {"schema": "market"}
+
+    ticker: Mapped[str] = mapped_column(String(16), primary_key=True)
+    list_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    delist_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=True
+    )

@@ -41,6 +41,7 @@ from core.database import managed_session  # noqa: E402
 from core.logging import logger  # noqa: E402
 from screener import backtest, backtest_data  # noqa: E402
 from screener.models import CriteriaPreset  # noqa: E402
+from screener.pool import hygiene_reason  # noqa: E402
 
 PRESET_NAMES = [
     "深度价值",
@@ -115,6 +116,7 @@ class SharedData:
         last_trade_date: dt.date,
         financials_by_period: dict,
         industry_map: dict[str, str | None],
+        listings: dict[str, tuple[dt.date | None, dt.date | None]],
         bond_yields: list[dict],
         bench: list[dict],
         market_by_date: dict[dt.date, dict[str, backtest_data.DayBar]],
@@ -126,6 +128,7 @@ class SharedData:
         self.last_trade_date = last_trade_date
         self.financials_by_period = financials_by_period
         self.industry_map = industry_map
+        self.listings = listings
         self.bond_yields = bond_yields
         self.bench = bench
         self.market_by_date = market_by_date
@@ -243,7 +246,7 @@ async def prepare_shared_data(
 
     all_tickers = tickers
 
-    from market.models import StockIndustry
+    from market.models import StockIndustry, StockListing
 
     industry_map = {
         t: name
@@ -251,6 +254,19 @@ async def prepare_shared_data(
             await db.execute(select(StockIndustry.ticker, StockIndustry.industry_name))
         ).all()
     }
+    listings = {
+        t: (ld, dd)
+        for t, ld, dd in (
+            await db.execute(
+                select(StockListing.ticker, StockListing.list_date, StockListing.delist_date)
+            )
+        ).all()
+    }
+    logger.info(
+        "上市日期：%d 只（含退市 %d 只）",
+        len(listings),
+        sum(1 for _, dd in listings.values() if dd),
+    )
 
     bond_yields = await backtest_data.fetch_bond_yield_history()
     logger.info("国债收益率历史：%d 条", len(bond_yields))
@@ -284,6 +300,7 @@ async def prepare_shared_data(
         last_trade_date=price_dates[-1],
         financials_by_period=financials_by_period,
         industry_map=industry_map,
+        listings=listings,
         bond_yields=bond_yields,
         bench=bench,
         market_by_date=market_by_date,
@@ -304,6 +321,37 @@ def _total_shares_from_fin(fin_entries: list | None) -> float | None:
         return None
     shares = ni / eps
     return shares if shares > 0 else None
+
+
+def _apply_hygiene(
+    snapshot_rows: list[dict],
+    listings: dict[str, tuple[dt.date | None, dt.date | None]] | None = None,
+    rdate: dt.date | None = None,
+) -> tuple[list[dict], dict[str, int]]:
+    """回测选股前的股票池卫生过滤（与实盘 pool.hygiene_reason 同口径 + 上市年限）。
+
+    排除：ST/退市（快照行 name 为 ticker，回测暂无法识别历史 ST）、停牌（价/量/市值缺失或 0）、
+    低换手（< SCREENER_MIN_TURNOVER）、小市值（< SCREENER_MIN_MARKET_CAP）、
+    上市不满 1 年的次新股（list_date 来自 market.stock_listing）、已退市股。
+    返回 (保留行, 各原因排除计数)。
+    """
+    kept: list[dict] = []
+    excluded: dict[str, int] = {}
+    for row in snapshot_rows:
+        reason = hygiene_reason(row)
+        if reason is None and listings and rdate is not None:
+            info = listings.get(row["ticker"])
+            if info:
+                list_date, delist_date = info
+                if list_date is not None and (rdate - list_date).days < 365:
+                    reason = "new_listing"
+                elif delist_date is not None and rdate >= delist_date:
+                    reason = "delisted"
+        if reason:
+            excluded[reason] = excluded.get(reason, 0) + 1
+            continue
+        kept.append(row)
+    return kept, excluded
 
 
 def _snapshot_market_fields(
@@ -371,6 +419,7 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
 
     # ④ 逐调仓期：选股 → 买入/卖出结算 → 期收益
     periods_result: list[dict] = []
+    hygiene_totals: dict[str, int] = {}
     for i, rdate in enumerate(rebalance_dates):
         fp = backtest.pick_financial_period(rdate)
         fin = financials_by_period.get(fp, {})
@@ -405,6 +454,9 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
                 }
             )
 
+        snapshot_rows, period_hygiene = _apply_hygiene(snapshot_rows, shared.listings, rdate)
+        for reason, n in period_hygiene.items():
+            hygiene_totals[reason] = hygiene_totals.get(reason, 0) + n
         portfolio, _excluded = backtest.select_portfolio(
             rdate, preset.quant_rules, snapshot_rows, fin, limit=20, scope=scope
         )
@@ -505,6 +557,7 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
         "rebalance_per_year": round(stats["rebalance_per_year"], 2),
         "avg_period_days": round(stats["avg_period_days"], 1),
         "empty_periods": stats["empty_periods"],
+        "hygiene_excluded": hygiene_totals,
         "limitations": [
             span_note,
             fin_note,
@@ -519,7 +572,9 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
             f"单边滑点 {settings.BACKTEST_SLIPPAGE_RATE:.2%}"
         ),
         "停牌（成交量为 0）按不可交易处理；涨跌停不可交易未单独建模",
-        "市值为近似值：调仓日收盘价 × 当前总股本",
+        "选股前应用股票池卫生过滤：停牌 / 低换手(<0.05%) / 小市值(<10亿) / 上市不满 1 年",
+        "总市值 = 调仓日收盘价 × 总股本（由当期 net_income/eps 反推）；"
+        "流通市值 = 收盘价 × 当日流通股本",
         "存在幸存者偏差：已退市股票可能不在数据源中",
         "财务可见性：有公告日的指标按公告日过滤；缺失公告日的按披露截止日近似",
         "估值与盈利指标为累计报告期口径，未做 TTM 归一；扣非净利润未纳入回测（仅实时链路取用）",

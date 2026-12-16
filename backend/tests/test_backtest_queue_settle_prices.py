@@ -36,6 +36,7 @@ def _shared(market_by_date: dict) -> rbq.SharedData:
         last_trade_date=SELL,
         financials_by_period={},
         industry_map={},
+        listings={},
         bond_yields=[],
         bench=[],
         market_by_date=market_by_date,
@@ -122,6 +123,7 @@ class TestMarketCapUsesDailyFloatShares:
             last_trade_date=SELL,
             financials_by_period={},
             industry_map={},
+        listings={},
             bond_yields=[],
             bench=[],
             market_by_date=market_by_date,
@@ -263,3 +265,110 @@ class TestSnapshotMarketFields:
         assert market_cap == pytest.approx(4e10)
         assert float_cap == pytest.approx(2e10)
         assert turnover is None
+
+
+class TestApplyHygiene:
+    """3a：回测选股前卫生过滤与实盘 pool.hygiene_reason 同口径。"""
+
+    def test_filters_suspended_low_liquidity_small_cap(self):
+        rows = [
+            {
+                "ticker": "600000",
+                "name": "600000",
+                "price": 10.0,
+                "turnover": 1.0,
+                "market_cap": 5e10,
+            },
+            {
+                "ticker": "600001",
+                "name": "600001",
+                "price": 10.0,
+                "turnover": None,
+                "market_cap": 5e10,
+            },
+            {
+                "ticker": "600002",
+                "name": "600002",
+                "price": 10.0,
+                "turnover": 0.01,
+                "market_cap": 5e10,
+            },
+            {
+                "ticker": "600003",
+                "name": "600003",
+                "price": 10.0,
+                "turnover": 1.0,
+                "market_cap": 5e8,
+            },
+        ]
+
+        kept, excluded = rbq._apply_hygiene(rows)
+
+        assert [r["ticker"] for r in kept] == ["600000"]
+        assert excluded == {"suspended": 1, "low_liquidity": 1, "small_cap": 1}
+
+    def test_missing_price_or_market_cap_is_suspended(self):
+        rows = [
+            {
+                "ticker": "600000",
+                "name": "600000",
+                "price": None,
+                "turnover": 1.0,
+                "market_cap": 5e10,
+            },
+            {
+                "ticker": "600001",
+                "name": "600001",
+                "price": 10.0,
+                "turnover": 1.0,
+                "market_cap": None,
+            },
+        ]
+
+        kept, excluded = rbq._apply_hygiene(rows)
+
+        assert kept == []
+        assert excluded == {"suspended": 2}
+
+
+class TestApplyHygieneListing:
+    """3b：上市不满 1 年的次新股与已退市股排除（list_date 来自 market.stock_listing）。"""
+
+    @staticmethod
+    def _row(ticker: str) -> dict:
+        return {
+            "ticker": ticker,
+            "name": ticker,
+            "price": 10.0,
+            "turnover": 1.0,
+            "market_cap": 5e10,
+        }
+
+    def test_new_listing_excluded(self):
+        rdate = dt.date(2026, 6, 1)
+        listings = {
+            "600000": (dt.date(2000, 1, 1), None),
+            "600001": (dt.date(2025, 12, 1), None),  # 上市 6 个月
+        }
+
+        kept, excluded = rbq._apply_hygiene(
+            [self._row("600000"), self._row("600001")], listings, rdate
+        )
+
+        assert [r["ticker"] for r in kept] == ["600000"]
+        assert excluded == {"new_listing": 1}
+
+    def test_delisted_excluded(self):
+        rdate = dt.date(2026, 6, 1)
+        listings = {"600001": (dt.date(2000, 1, 1), dt.date(2026, 5, 1))}
+
+        kept, excluded = rbq._apply_hygiene([self._row("600001")], listings, rdate)
+
+        assert kept == []
+        assert excluded == {"delisted": 1}
+
+    def test_unknown_listing_kept(self):
+        kept, excluded = rbq._apply_hygiene([self._row("600001")], {}, dt.date(2026, 6, 1))
+
+        assert len(kept) == 1
+        assert excluded == {}
