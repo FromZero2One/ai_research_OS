@@ -60,11 +60,14 @@ _SPOT_CODE = (
     "            break\n"
     "        for it in data:\n"
     "            mktcap = it.get('mktcap')\n"
+    "            nmc = it.get('nmc')\n"
     "            rows.append({'ticker': it.get('code'), 'name': it.get('name'),\n"
     "                         'price': it.get('trade'),\n"
     "                         'turnover': it.get('turnoverratio'),\n"
     "                         'market_cap': (float(mktcap) * 1e4) "
-    "if mktcap not in (None, '') else None})\n"
+    "if mktcap not in (None, '') else None,\n"
+    "                         'float_market_cap': (float(nmc) * 1e4) "
+    "if nmc not in (None, '') else None})\n"
     "        page += 1\n"
     "        time.sleep(0.3)\n"
     "    if not rows:\n"
@@ -83,7 +86,7 @@ _OPS = {
 }
 
 # 快照字段（可直接求值）；其余 metric 从财务指标取
-_SNAPSHOT_FIELDS = frozenset({"price", "turnover", "market_cap"})
+_SNAPSHOT_FIELDS = frozenset({"price", "turnover", "market_cap", "float_market_cap"})
 
 
 async def fetch_market_spot(force_refresh: bool = False) -> list[dict]:
@@ -163,6 +166,7 @@ async def _fetch_market_spot_raw() -> list[dict]:
                 "price": _num(row.get("price")),
                 "turnover": _num(row.get("turnover")),
                 "market_cap": _num(row.get("market_cap")),
+                "float_market_cap": _num(row.get("float_market_cap")),
             }
         )
     logger.info("全市场快照: %d 只", len(out))

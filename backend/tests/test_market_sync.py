@@ -388,3 +388,23 @@ async def test_backfill_settlement_missing_falls_back_to_ratio(test_session):
         .one()
     )
     assert row.adjusted_close == pytest.approx(28.5)
+
+
+async def test_fetch_snapshot_derives_outstanding_share_from_nmc():
+    """日更快照：流通股本 = 流通市值 nmc(万元) × 1e4 / 现价。"""
+
+    class _Client:
+        async def get(self, url, params=None):
+            page = (params or {}).get("page", 1)
+            body = (
+                '[{"code":"600519","open":10.0,"high":11.0,"low":9.5,"trade":10.8,'
+                '"volume":1000,"nmc":13500,"mktcap":13560}]'
+                if page == 1
+                else "[]"
+            )
+            return _FakeResponse(body)
+
+    rows = await ms._fetch_snapshot(_Client())
+
+    assert rows[0]["ticker"] == "600519"
+    assert rows[0]["outstanding_share"] == pytest.approx(13500 * 1e4 / 10.8)

@@ -127,7 +127,10 @@ def ttm_value(
 def derive_valuation(
     candidate: dict, financials: list[FinancialMetricEntry]
 ) -> dict[str, float | None]:
-    """从快照 + 财务派生 PE/PB/PS。PE/PS 优先 TTM，缺历史期回退年化。"""
+    """从快照 + 财务派生 PE/PB/PS。PE/PS 优先 TTM，缺历史期回退年化。
+
+    market_cap 为总市值（实盘新浪 mktcap / 回测 close × 总股本），口径一致。
+    """
     result: dict[str, float | None] = {metric: None for metric in VALUATION_METRICS}
     try:
         market_cap = float(candidate.get("market_cap"))

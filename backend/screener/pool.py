@@ -62,7 +62,7 @@ def filter_pool(
 ) -> list[dict]:
     """按股票池声明过滤全市场快照（先做风险卫生，再做板块/自选过滤）。
 
-    spot 项结构：{ticker, name, price, turnover, market_cap}；
+    spot 项结构：{ticker, name, price, turnover, market_cap(总市值), float_market_cap(流通市值)}；
     pool 为 rules.stock_pool（type + 可选 tickers）；
     watchlist 池 = 自选公司（watched_tickers）∪ 文档内列出的 tickers，文档声明优先。
     excluded_out 可选，用于统计各原因排除数量（报告展示）。

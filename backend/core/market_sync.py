@@ -114,6 +114,11 @@ async def _fetch_snapshot(client: httpx.AsyncClient) -> list[dict]:
             close = item.get("trade")
             if len(code) != 6 or close in (None, "", 0, 0.0):
                 continue
+            # 流通股本 = 流通市值 nmc（万元）× 1e4 / 现价；日更行必须带上，
+            # 否则新写入的行 outstanding_share 为 NULL，回测最近日算不出流通市值/换手率。
+            trade = _as_float(close)
+            nmc = _as_float(item.get("nmc"))
+            osh = nmc * 1e4 / trade if (nmc and nmc > 0 and trade and trade > 0) else None
             rows.append(
                 {
                     "ticker": code,
@@ -122,6 +127,7 @@ async def _fetch_snapshot(client: httpx.AsyncClient) -> list[dict]:
                     "low": item.get("low") or None,
                     "close": close,
                     "volume": item.get("volume") or None,
+                    "outstanding_share": osh,
                     # 昨收：非除权日 = 上一交易日收盘，除权除息日 = 交易所除权参考价。
                     # 用于除息日精确复权（见 _backfill_adjusted_close），落库前会剥掉。
                     "_settlement": _as_float(item.get("settlement")),

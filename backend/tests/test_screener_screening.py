@@ -4,10 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-pytestmark = pytest.mark.fast
-
-import pytest
-
 from market.domain import FinancialMetricEntry
 from screener.screening import (
     evaluate_quant_rules,
@@ -15,6 +11,8 @@ from screener.screening import (
     rank_candidates,
     score_candidate,
 )
+
+pytestmark = pytest.mark.fast
 
 
 def _entry(year: int, period: str, name: str, value: float | None) -> FinancialMetricEntry:
@@ -116,6 +114,7 @@ class TestFetchMarketSpot:
                 "price": 1500.5,
                 "turnover": 0.32,
                 "market_cap": 1.88e12,
+                "float_market_cap": 1.50e12,
             }
         ]
         monkeypatch.setattr(
@@ -128,6 +127,7 @@ class TestFetchMarketSpot:
         assert spot[0]["ticker"] == "600519"
         assert spot[0]["price"] == 1500.5
         assert spot[0]["market_cap"] == 1.88e12
+        assert spot[0]["float_market_cap"] == 1.50e12
 
     async def test_dirty_numeric_becomes_none(self, monkeypatch):
         """akshare 对停牌股返回 '-' / NaN → 数值字段清洗为 None（走缺数据路径）。"""

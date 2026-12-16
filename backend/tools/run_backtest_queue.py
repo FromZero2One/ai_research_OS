@@ -290,21 +290,44 @@ async def prepare_shared_data(
     )
 
 
+def _total_shares_from_fin(fin_entries: list | None) -> float | None:
+    """从当期已披露财务反推总股本：net_income / eps。
+
+    两者都是报告期累计值，比值 = 加权平均总股本（实测茅台 2024 年报
+    862.28 亿 / 68.64 = 12.56 亿股，与真实总股本一致）。eps 缺失或为 0 → None，不猜。
+    """
+    if not fin_entries:
+        return None
+    vals = {e.metric_name: e.metric_value for e in fin_entries if e.metric_value is not None}
+    ni, eps = vals.get("net_income"), vals.get("eps")
+    if ni is None or eps is None or eps == 0:
+        return None
+    shares = ni / eps
+    return shares if shares > 0 else None
+
+
 def _snapshot_market_fields(
     bar: backtest_data.DayBar | None,
-) -> tuple[float | None, float | None]:
-    """快照行的 (market_cap, turnover%)。
+    fin_entries: list | None = None,
+) -> tuple[float | None, float | None, float | None]:
+    """快照行的 (market_cap 总市值, float_market_cap 流通市值, turnover%)。
 
-    市值 = 不复权收盘 × 当日流通股本（零前视）；换手率 = 成交量 / 流通股本 × 100
-    （新浪 volume 与 outstanding_share 同为「股」口径）。旧实现从外部快照带 turnover，
-    市值改逐日流通股本后丢了——当前 8 套预设都没用换手率规则，但规则引擎读这个字段，
-    缺了会让将来的换手率规则静默失效。
+    market_cap = 不复权收盘 × 总股本（总股本由当期财务 net_income/eps 反推，PIT 无前视）；
+    float_market_cap = 不复权收盘 × 当日流通 A 股股本（outstanding_share，逐日、零前视）；
+    换手率 = 成交量 / 流通股本 × 100（新浪 volume 与 outstanding_share 同为「股」）。
+    总股本缺失（eps 缺失/为 0）→ market_cap=None，走 missing_data_policy。
     """
-    if bar is None or bar.close is None or not bar.outstanding_share or bar.outstanding_share <= 0:
-        return None, None
-    market_cap = bar.close * bar.outstanding_share
-    turnover = bar.volume / bar.outstanding_share * 100.0 if bar.volume and bar.volume > 0 else None
-    return market_cap, turnover
+    if bar is None or bar.close is None:
+        return None, None, None
+    float_cap = None
+    turnover = None
+    if bar.outstanding_share and bar.outstanding_share > 0:
+        float_cap = bar.close * bar.outstanding_share
+        if bar.volume and bar.volume > 0:
+            turnover = bar.volume / bar.outstanding_share * 100.0
+    total_shares = _total_shares_from_fin(fin_entries)
+    market_cap = bar.close * total_shares if total_shares else None
+    return market_cap, float_cap, turnover
 
 
 def _bench_return_or_fail(bench: list[dict], buy_day: dt.date, sell_day: dt.date) -> float:
@@ -352,15 +375,16 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
         fp = backtest.pick_financial_period(rdate)
         fin = financials_by_period.get(fp, {})
 
-        # 当日快照行：市值 = 不复权收盘 × 当日流通 A 股股本（逐日，零前视）。
-        # 旧实现用外部库最新快照的总股本，2025-09-25 的股本被用来算 2012 年的市值，
-        # 增发/送转全部失真；流通 A 股口径对 A+H 股低估 10~20%，用户 2026-12-15 拍板接受。
+        # 当日快照行：market_cap = 总市值（不复权收盘 × 总股本，总股本由当期 net_income/eps
+        # 反推，PIT 无前视）；float_market_cap = 流通市值（× 当日流通 A 股股本）。
+        # PE/PB/PS/FCF yield 与市值门槛统一用总市值，与实盘（新浪 mktcap）口径一致。
         bars = shared.market_by_date.get(rdate, {})
         closes = shared.day_closes(rdate)
         snapshot_rows = []
         for t, close in closes.items():
-            market_cap, turnover = _snapshot_market_fields(bars.get(t))
-            fin_metrics = {entry.metric_name for entry in fin.get(t, [])}
+            entries = fin.get(t, [])
+            market_cap, float_market_cap, turnover = _snapshot_market_fields(bars.get(t), entries)
+            fin_metrics = {entry.metric_name for entry in entries}
             if {"gross_loans", "non_performing_loan"} & fin_metrics:
                 financial_type = "bank"
             elif {"earned_premium", "solvency_ar"} & fin_metrics:
@@ -373,6 +397,7 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
                     "name": t,
                     "price": close,
                     "market_cap": market_cap,
+                    "float_market_cap": float_market_cap,
                     "turnover": turnover,
                     "industry": industry_map.get(t),
                     "financial_type": financial_type,

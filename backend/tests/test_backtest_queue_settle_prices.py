@@ -204,26 +204,62 @@ class TestStartGate:
 
 
 class TestSnapshotMarketFields:
-    """快照行市值/换手率：市值 = 不复权收盘 × 流通股本；换手率 = 成交量 / 流通股本 × 100。"""
+    """快照行市值口径：market_cap=总市值(close×总股本)，float_market_cap=流通市值(close×流通股本)。"""
 
-    def test_market_cap_and_turnover(self):
+    @staticmethod
+    def _fin(ni: float, eps: float) -> list:
+        from market.domain import FinancialMetricEntry
+
+        return [
+            FinancialMetricEntry(
+                fiscal_year=2024, fiscal_period="Q4", metric_name="net_income", metric_value=ni
+            ),
+            FinancialMetricEntry(
+                fiscal_year=2024, fiscal_period="Q4", metric_name="eps", metric_value=eps
+            ),
+        ]
+
+    def test_total_and_float_market_cap_and_turnover(self):
+        bar = DayBar(close=20.0, adjusted_close=40.0, volume=5e6, outstanding_share=1e9)
+        fin = self._fin(ni=2e10, eps=10.0)  # 总股本 = 2e10 / 10 = 2e9
+
+        market_cap, float_cap, turnover = rbq._snapshot_market_fields(bar, fin)
+
+        assert market_cap == pytest.approx(4e10)  # 20 × 2e9（总市值）
+        assert float_cap == pytest.approx(2e10)  # 20 × 1e9（流通市值）
+        assert turnover == pytest.approx(0.5)  # 5e6 / 1e9 × 100
+
+    def test_missing_eps_gives_none_total_cap(self):
         bar = DayBar(close=20.0, adjusted_close=40.0, volume=5e6, outstanding_share=1e9)
 
-        market_cap, turnover = rbq._snapshot_market_fields(bar)
+        market_cap, float_cap, turnover = rbq._snapshot_market_fields(bar, [])
 
-        assert market_cap == pytest.approx(2e10)
-        assert turnover == pytest.approx(0.5)  # 5e6 / 1e9 × 100 = 0.5%
+        assert market_cap is None  # 不猜总股本
+        assert float_cap == pytest.approx(2e10)
+        assert turnover == pytest.approx(0.5)
+
+    def test_eps_zero_gives_none_total_cap(self):
+        bar = DayBar(close=20.0, adjusted_close=40.0, volume=5e6, outstanding_share=1e9)
+
+        market_cap, _float_cap, _turnover = rbq._snapshot_market_fields(
+            bar, self._fin(ni=2e10, eps=0.0)
+        )
+
+        assert market_cap is None
 
     def test_missing_share_returns_none(self):
         bar = DayBar(close=20.0, adjusted_close=40.0, volume=5e6)
 
-        assert rbq._snapshot_market_fields(bar) == (None, None)
-        assert rbq._snapshot_market_fields(None) == (None, None)
+        assert rbq._snapshot_market_fields(bar) == (None, None, None)
+        assert rbq._snapshot_market_fields(None) == (None, None, None)
 
     def test_zero_volume_gives_none_turnover(self):
         bar = DayBar(close=20.0, adjusted_close=40.0, volume=0.0, outstanding_share=1e9)
 
-        market_cap, turnover = rbq._snapshot_market_fields(bar)
+        market_cap, float_cap, turnover = rbq._snapshot_market_fields(
+            bar, self._fin(ni=2e10, eps=10.0)
+        )
 
-        assert market_cap == pytest.approx(2e10)
+        assert market_cap == pytest.approx(4e10)
+        assert float_cap == pytest.approx(2e10)
         assert turnover is None
