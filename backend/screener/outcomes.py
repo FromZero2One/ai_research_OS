@@ -1,21 +1,20 @@
-"""推荐结果前瞻跟踪 — 收益计算纯函数 + qfq 日线拉取 + 定时回填 job。
+"""推荐结果前瞻跟踪 — 收益计算纯函数 + 本地后复权日线读取 + 定时回填 job。
 
 口径（与 backtest 一致，见 models.RunOutcome docstring）：
-- 前复权收盘价（腾讯 qfq），隐含分红
+- 后复权收盘价（本地 market.stock_prices.adjusted_close，与回测同源同口径），隐含分红
 - 买入基准 = run 完成日（或其后首个交易日）收盘
 - 停牌：区间内最后可得收盘冻结（status=suspended）
 - 退市：horizon 末 + 30 天容忍期后仍无新价格 → 实记至退市日收益（status=delisted）
 - 区间内无价格：ret=None（status=no_data）
 
-拉取走 akshare 子进程（stock_zh_a_hist_tx adjust=qfq），每轮推荐仅 10-30 只，
-不会重演全市场级联问题。纯函数 compute_outcome 不做 IO，可独立单测。
+2026-12-16：不再走腾讯 qfq 子进程（qfq 有负价且与回测口径不一致），改读本地表；
+adjusted_close 为 NULL 的行按「价格不可得」跳过（与回测 day_settle_prices 一致）。
+纯函数 compute_outcome 不做 IO，可独立单测。
 """
 
 from __future__ import annotations
 
-import asyncio
 import datetime as dt
-import json
 
 HORIZONS: dict[str, int] = {
     "1m": 21,
@@ -25,23 +24,6 @@ HORIZONS: dict[str, int] = {
 
 # 退市/停牌判定容忍期（天）
 _GRACE_DAYS = 30
-
-_QFQ_DAILY_CODE = (
-    "import json, os, sys\nimport akshare as ak\ntry:\n"
-    '    ticker = os.environ["AKSHARE_TICKER"]\n'
-    '    start = os.environ["AKSHARE_START_DATE"]\n'
-    '    end = os.environ["AKSHARE_END_DATE"]\n'
-    '    symbol = ("sh" if ticker.startswith("6") else "sz") + ticker\n'
-    '    df = ak.stock_zh_a_hist_tx(symbol=symbol, start_date=start, end_date=end, adjust="qfq")\n'
-    '    if df is None or df.empty:\n        print("__R__:[]")\n'
-    "    else:\n        rows = []\n"
-    "        for _, row in df.iterrows():\n"
-    '            rows.append({"date": str(row["date"])[:10],\n'
-    '                "close": float(row["close"]) if row["close"] == row["close"] else None})\n'
-    '        print("__R__:" + json.dumps(rows, ensure_ascii=False))\n'
-    "except Exception as e:\n"
-    '    print("__E__:" + str(e), file=sys.stderr)\n'
-)
 
 
 def compute_outcome(
@@ -89,34 +71,33 @@ def compute_outcome(
     return ret, days, "delisted"
 
 
-# ── IO 层：qfq 日线拉取 ──────────────────────────────────────────────
+# ── IO 层：本地后复权日线读取 ────────────────────────────────────────
 
 
-async def fetch_qfq_daily(ticker: str, start: dt.date, end: dt.date) -> list[dict]:
-    """单票前复权日线 [{date, close}]（腾讯 qfq，子进程）。失败返回空列表。"""
-    from market.akshare_executor import build_akshare_env, run_akshare
+async def fetch_adjusted_daily(db, ticker: str, start: dt.date, end: dt.date) -> list[dict]:
+    """单票后复权日线 [{date, close}]，读本地 market.stock_prices.adjusted_close。
 
-    env = build_akshare_env(ticker)
-    env["START_DATE"] = start.strftime("%Y%m%d")
-    env["END_DATE"] = end.strftime("%Y%m%d")
-    try:
-        stdout = await asyncio.to_thread(run_akshare, _QFQ_DAILY_CODE, env, 120)
-    except Exception as e:  # noqa: BLE001 — 单票失败不拖垮回填
-        from core.logging import logger
+    adjusted_close 为 NULL 的行（复权因子不可得）跳过——与回测 day_settle_prices
+    一致，绝不回退成不复权 close（同一收益窗口混口径会算出因子倍数的假涨跌）。
+    返回按日期升序；无数据返回空列表。
+    """
+    from sqlalchemy import select
 
-        logger.warning("outcomes qfq 拉取失败 %s: %s", ticker, e)
-        return []
-    if not stdout:
-        return []
-    for line in stdout.splitlines():
-        if line.startswith("__R__:"):
-            rows = json.loads(line[6:])
-            return [
-                {"date": dt.date.fromisoformat(r["date"]), "close": r["close"]}
-                for r in rows
-                if r.get("close") is not None
-            ]
-    return []
+    from market.models import StockPrice
+
+    rows = (
+        await db.execute(
+            select(StockPrice.date, StockPrice.adjusted_close)
+            .where(
+                StockPrice.ticker == ticker,
+                StockPrice.date >= start,
+                StockPrice.date <= end,
+                StockPrice.adjusted_close.isnot(None),
+            )
+            .order_by(StockPrice.date)
+        )
+    ).all()
+    return [{"date": d, "close": float(c)} for d, c in rows]
 
 
 # ── 回填 job ─────────────────────────────────────────────────────────
@@ -161,12 +142,16 @@ async def backfill_outcomes() -> dict:
 
     async with managed_session() as db:
         runs = (
-            await db.execute(
-                select(ScreenerRun)
-                .where(ScreenerRun.status == "completed")
-                .order_by(ScreenerRun.finished_at)
+            (
+                await db.execute(
+                    select(ScreenerRun)
+                    .where(ScreenerRun.status == "completed")
+                    .order_by(ScreenerRun.finished_at)
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         for run in runs:
             finished = _parse_finished_at(run.finished_at)
             if finished is None:
@@ -181,26 +166,30 @@ async def backfill_outcomes() -> dict:
 
             # 该 run 已有的 outcome 行（终态跳过；suspended 待重算）
             existing = (
-                await db.execute(select(RunOutcome).where(RunOutcome.run_id == run.id))
-            ).scalars().all()
+                (await db.execute(select(RunOutcome).where(RunOutcome.run_id == run.id)))
+                .scalars()
+                .all()
+            )
             final_keys = {
-                (o.ticker, o.horizon)
-                for o in existing
-                if o.status in ("normal", "delisted")
+                (o.ticker, o.horizon) for o in existing if o.status in ("normal", "delisted")
             }
 
             judges = (
-                await db.execute(
-                    select(ScreenerJudgement).where(
-                        ScreenerJudgement.run_id == run.id,
-                        ScreenerJudgement.verdict == "recommend",
+                (
+                    await db.execute(
+                        select(ScreenerJudgement).where(
+                            ScreenerJudgement.run_id == run.id,
+                            ScreenerJudgement.verdict == "recommend",
+                        )
                     )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             if not judges:
                 continue
 
-            # 基准（沪深300）一次拉够区间；个股 qfq 每 ticker 拉一次
+            # 基准（沪深300全收益 H00300）一次拉够区间；个股后复权价读本地表
             bench = await fetch_index_daily(finished, today)
             prices_cache: dict[str, list[dict]] = {}
 
@@ -209,8 +198,8 @@ async def backfill_outcomes() -> dict:
                     if (j.ticker, horizon) in final_keys:
                         continue
                     if j.ticker not in prices_cache:
-                        prices_cache[j.ticker] = await fetch_qfq_daily(
-                            j.ticker, finished - dt.timedelta(days=7), today
+                        prices_cache[j.ticker] = await fetch_adjusted_daily(
+                            db, j.ticker, finished - dt.timedelta(days=7), today
                         )
                     ret, covered, status = compute_outcome(
                         prices_cache[j.ticker], finished, days, asof=today

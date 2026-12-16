@@ -21,9 +21,7 @@ class ScreenerRun(Base, UUIDMixin, TimestampMixin):
             "uq_screener_runs_active",
             "status",
             unique=True,
-            postgresql_where=text(
-                "status IN ('pending', 'screening', 'judging')"
-            ),
+            postgresql_where=text("status IN ('pending', 'screening', 'judging')"),
         ),
         {"schema": "screener"},
     )
@@ -108,10 +106,10 @@ class RunOutcome(Base, UUIDMixin, TimestampMixin):
     """推荐结果前瞻跟踪 — 推荐/候选股在 run 完成后 1/3/6 个月的收益。
 
     收益口径（与回测一致，先定死避免两套标准）：
-    - 前复权收盘价计算，隐含分红
+    - 后复权收盘价计算（本地 adjusted_close，隐含分红）
     - 停牌：按最后成交价冻结（ret 用区间首末可得收盘，suspended 标注）
     - 退市：记录至退市日的实际收益，不剔除、不记 0（delisted 标注）
-    - 基准：同期沪深300（fetch_index_daily），excess = ret - benchmark_ret
+    - 基准：同期沪深300全收益 H00300（fetch_index_daily），excess = ret - benchmark_ret
     """
 
     __tablename__ = "run_outcomes"
