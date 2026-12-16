@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import sqlalchemy as sa
 
-# ── 指标定义（key 对齐 rules_schema.KNOWN_METRICS）──────────────────────
+# ── 指标定义（key 对齐 metric_defs 表）─────────────────────────────────
 BUILTIN_METRICS: list[dict] = [
     # 行情快照
     {"key": "price", "name_cn": "现价(元)", "category": "snapshot", "data_source": "snapshot", "description": "最新收盘价"},

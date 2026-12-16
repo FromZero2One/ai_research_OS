@@ -147,7 +147,7 @@ class KnowledgeService(Protocol):
 
 @runtime_checkable
 class ScreenerService(Protocol):
-    """Interface for the LLM stock screener orchestration."""
+    """Interface for deterministic stock screener orchestration."""
 
     async def trigger_run(self, params: dict) -> Any:
         """手动触发一次筛选（presets 模式）；已有进行中运行时返回 None。"""

@@ -1,6 +1,6 @@
 """确定性初筛 — 全市场快照采集 + 量化规则求值 + 排名截断（纯函数可单测）。
 
-LLM 只负责"理解标准"和"定性深判"，本模块全部确定性执行。
+全链路零 LLM：规则来自预设/组合纯函数，本模块确定性执行。
 """
 
 from __future__ import annotations
@@ -35,7 +35,8 @@ _SPOT_CODE = (
     "import requests\n"
     "_s = requests.Session()\n"
     "_s.trust_env = False\n"
-    "_s.headers['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36'\n"
+    "_s.headers['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 Chrome/120 Safari/537.36'\n"
     "_s.headers['Referer'] = 'https://finance.sina.com.cn'\n"
     "_URL = 'https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData'\n"
     "try:\n"
@@ -62,7 +63,8 @@ _SPOT_CODE = (
     "            rows.append({'ticker': it.get('code'), 'name': it.get('name'),\n"
     "                         'price': it.get('trade'),\n"
     "                         'turnover': it.get('turnoverratio'),\n"
-    "                         'market_cap': (float(mktcap) * 1e4) if mktcap not in (None, '') else None})\n"
+    "                         'market_cap': (float(mktcap) * 1e4) "
+    "if mktcap not in (None, '') else None})\n"
     "        page += 1\n"
     "        time.sleep(0.3)\n"
     "    if not rows:\n"

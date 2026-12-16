@@ -1,4 +1,4 @@
-"""Screener ORM models — 选股运行、深判结果、标准翻译缓存。"""
+"""Screener ORM models — 选股运行、确定性判定结果、预设与指标。"""
 
 from __future__ import annotations
 
@@ -73,7 +73,7 @@ class CriteriaPreset(Base, UUIDMixin, TimestampMixin):
 
 
 class ScreenerJudgement(Base, UUIDMixin, TimestampMixin):
-    """单只候选的 LLM 深判结果（recommend 可空 — 深判失败时无结论）。"""
+    """单只候选的确定性判定结果（初筛命中 + 事实检查三态合成，零 LLM）。"""
 
     __tablename__ = "screener_judgements"
     __table_args__ = {"schema": "screener"}
@@ -93,7 +93,7 @@ class ScreenerJudgement(Base, UUIDMixin, TimestampMixin):
     criteria_hits: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     snapshot: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
-    # ok | failed — 单只深判失败不拖垮整次运行
+    # ok | failed — 单只判定失败不拖垮整次运行
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="ok")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
 

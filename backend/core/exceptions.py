@@ -52,7 +52,7 @@ class ConfigurationError(AIResearchOSError):
 
 
 class ExternalServiceError(AIResearchOSError):
-    """An external service (LLM, market data, vector store) returned an error."""
+    """An external service (market data, vector store) returned an error."""
 
     def __init__(self, service: str, detail: str) -> None:
         self.service = service

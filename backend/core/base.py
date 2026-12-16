@@ -31,13 +31,16 @@ class TimestampMixin:
 
 
 class UUIDMixin:
-    """Mixin that adds a UUID primary key."""
+    """Mixin that adds a UUID primary key.
+
+    主键本身已有唯一索引，不再额外声明 index=True——否则每张带 mixin 的表都会
+    多出一棵与主键完全重复的 B-tree（纯写放大）。2026-12-16 清理。
+    """
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
-        index=True,
     )
 
 

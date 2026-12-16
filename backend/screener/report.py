@@ -36,7 +36,7 @@ def _fmt_money(value) -> str:
 
 
 def _normalize_criterion_with_presets(text: str, preset_names: list[str]) -> str:
-    """去掉 LLM 返回的预设前缀，合并「[深度价值] 现金充裕」与「深度价值 - 现金充裕」。"""
+    """去掉历史数据里的预设前缀，合并「[深度价值] 现金充裕」与「深度价值 - 现金充裕」。"""
     s = str(text).strip()
     s = re.sub(r"^\[[^\]]+\]\s*", "", s)
     for name in sorted(preset_names, key=len, reverse=True):
@@ -114,7 +114,7 @@ def _criterion_matches_item(criterion: str, item: str) -> bool:
     """判定条目是否命中标准条目：优先精确匹配（标准化后），失败则回退子串匹配。"""
     if _normalize_criterion(criterion) == _normalize_criterion(item):
         return True
-    # 回退：原始子串匹配，保留对 LLM 措辞微小差异的兼容
+    # 回退：原始子串匹配，保留对历史措辞微小差异的兼容
     return item in criterion or criterion in item
 
 

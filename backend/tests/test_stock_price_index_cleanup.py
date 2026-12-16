@@ -21,9 +21,7 @@ def test_stock_price_model_has_no_redundant_indexes():
     assert "ix_market_stock_prices_ticker" not in index_names, (
         "ticker 单列索引已删（unique 左前缀已覆盖），不要改回来"
     )
-    # ix_market_stock_prices_id 仍由 UUIDMixin.index=True 声明产生——全表性问题，
-    # 不在⑦范围（生产库已通过迁移 f6b2c8d1a4e7 删除，声明层的全表清理另案）。
-    # 测试库 create_all 会照声明建出它，只断言不波及 ticker/date 这两个有用索引。
+    # ix_market_stock_prices_id 已随 UUIDMixin 去 index=True + 迁移 b7d9f1a3c5e8 清理。
 
 
 def test_staging_index_sets_match_production():
@@ -37,3 +35,19 @@ def test_staging_index_sets_match_production():
         "stg_pkey_stock_prices",
     }
     assert len(STAGING_TO_CANONICAL) == len(INDEX_DDL) == 2
+
+
+def test_uuid_mixin_no_longer_declares_id_index():
+    """UUIDMixin 去掉 index=True 后，metadata 里不应再有任何 ix_*_id 冗余索引。"""
+    from core.base import Base
+
+    offenders = []
+    for table in Base.metadata.sorted_tables:
+        if "id" not in table.columns:
+            continue
+        if table.columns["id"].index is True:
+            offenders.append(f"{table.schema}.{table.name}.id(index=True)")
+        for ix in table.indexes:
+            if ix.name and ix.name.endswith("_id") and list(ix.columns.keys()) == ["id"]:
+                offenders.append(f"{table.schema}.{table.name}:{ix.name}")
+    assert offenders == [], f"仍声明冗余 id 索引: {offenders}"
