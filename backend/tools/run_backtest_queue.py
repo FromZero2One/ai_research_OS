@@ -116,6 +116,7 @@ class SharedData:
         last_trade_date: dt.date,
         financials_by_period: dict,
         industry_map: dict[str, str | None],
+        industry_history: dict[str, list[tuple[dt.date, str | None]]],
         listings: dict[str, tuple[dt.date | None, dt.date | None]],
         bond_yields: list[dict],
         bench: list[dict],
@@ -128,6 +129,7 @@ class SharedData:
         self.last_trade_date = last_trade_date
         self.financials_by_period = financials_by_period
         self.industry_map = industry_map
+        self.industry_history = industry_history
         self.listings = listings
         self.bond_yields = bond_yields
         self.bench = bench
@@ -155,6 +157,24 @@ class SharedData:
             for t in tickers
             if data.get(t) and data[t].adjusted_close is not None
         }
+
+    def industry_on(self, day: dt.date) -> dict[str, str | None]:
+        """某调仓日的行业映射：按 ticker 取 start_date <= day 的最近一条历史分类。
+
+        无历史记录或历史行业名为空（2013 年前的旧代码未映射）时回退当前行业。
+        返回 {ticker: industry_name}。
+        """
+        out = dict(self.industry_map)
+        for ticker, rows in self.industry_history.items():
+            name = None
+            for start, ind in rows:
+                if start <= day:
+                    name = ind
+                else:
+                    break
+            if name:
+                out[ticker] = name
+        return out
 
     def day_volumes(
         self, day: dt.date, tickers: list[str] | None = None
@@ -254,6 +274,22 @@ async def prepare_shared_data(
             await db.execute(select(StockIndustry.ticker, StockIndustry.industry_name))
         ).all()
     }
+    from market.models import StockIndustryHistory
+
+    hist_rows = (
+        await db.execute(
+            select(
+                StockIndustryHistory.ticker,
+                StockIndustryHistory.start_date,
+                StockIndustryHistory.industry_name,
+            ).order_by(StockIndustryHistory.ticker, StockIndustryHistory.start_date)
+        )
+    ).all()
+    industry_history: dict[str, list[tuple[dt.date, str | None]]] = {}
+    for t, d, name in hist_rows:
+        industry_history.setdefault(t, []).append((d, name))
+    logger.info("行业历史：%d 只 / %d 条", len(industry_history), len(hist_rows))
+
     listings = {
         t: (ld, dd)
         for t, ld, dd in (
@@ -300,6 +336,7 @@ async def prepare_shared_data(
         last_trade_date=price_dates[-1],
         financials_by_period=financials_by_period,
         industry_map=industry_map,
+        industry_history=industry_history,
         listings=listings,
         bond_yields=bond_yields,
         bench=bench,
@@ -401,7 +438,7 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
     rebalance_dates = shared.rebalance_dates
     last_trade_date = shared.last_trade_date  # 真实最后交易日（末期卖出日）
     financials_by_period = shared.financials_by_period
-    industry_map = shared.industry_map
+    # 行业按调仓日取当时分类（见 shared.industry_on），不再直接用当前行业
     bond_yield = shared.bond_yield
 
     FINANCIAL_STYLES = {"financial", "bank", "insurance"}
@@ -429,6 +466,7 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
         # PE/PB/PS/FCF yield 与市值门槛统一用总市值，与实盘（新浪 mktcap）口径一致。
         bars = shared.market_by_date.get(rdate, {})
         closes = shared.day_closes(rdate)
+        industry_at = shared.industry_on(rdate)
         snapshot_rows = []
         for t, close in closes.items():
             entries = fin.get(t, [])
@@ -448,7 +486,7 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
                     "market_cap": market_cap,
                     "float_market_cap": float_market_cap,
                     "turnover": turnover,
-                    "industry": industry_map.get(t),
+                    "industry": industry_at.get(t),
                     "financial_type": financial_type,
                     "bond_yield_10y": bond_yield(rdate),
                 }
@@ -576,6 +614,7 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
         "总市值 = 调仓日收盘价 × 总股本（由当期 net_income/eps 反推）；"
         "流通市值 = 收盘价 × 当日流通股本",
         "存在幸存者偏差：已退市股票可能不在数据源中",
+        "行业分类按申万历史分类（计入日期）取调仓日当时行业；旧代码无名称时回退当前行业",
         "财务可见性：有公告日的指标按公告日过滤；缺失公告日的按披露截止日近似",
         "估值与盈利指标为累计报告期口径，未做 TTM 归一；扣非净利润未纳入回测（仅实时链路取用）",
     ]

@@ -192,6 +192,25 @@ class StockPledge(Base, UUIDMixin, TimestampMixin):
     """快照交易日期"""
 
 
+class StockIndustryHistory(Base):
+    """申万行业分类历史（计入日期 → 行业代码/名称），供回测按调仓日取当时行业。
+
+    数据源：申万宏源 StockClassifyUse_stock.xls（含每只股票的行业变更历史，
+    计入日期为生效日）。行业代码→一级行业名称由现有 stock_industry 反推。
+    """
+
+    __tablename__ = "stock_industry_history"
+    __table_args__ = {"schema": "market"}
+
+    ticker: Mapped[str] = mapped_column(String(16), primary_key=True)
+    start_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    industry_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    industry_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=True
+    )
+
+
 class StockListing(Base):
     """个股上市/退市日期（沪深交易所名录，供回测上市年限过滤）。
 

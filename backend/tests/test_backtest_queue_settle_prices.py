@@ -36,6 +36,7 @@ def _shared(market_by_date: dict) -> rbq.SharedData:
         last_trade_date=SELL,
         financials_by_period={},
         industry_map={},
+        industry_history={},
         listings={},
         bond_yields=[],
         bench=[],
@@ -123,7 +124,8 @@ class TestMarketCapUsesDailyFloatShares:
             last_trade_date=SELL,
             financials_by_period={},
             industry_map={},
-        listings={},
+            industry_history={},
+            listings={},
             bond_yields=[],
             bench=[],
             market_by_date=market_by_date,
@@ -372,3 +374,51 @@ class TestApplyHygieneListing:
 
         assert len(kept) == 1
         assert excluded == {}
+
+
+class TestIndustryHistory:
+    """4：行业按调仓日取历史分类（申万计入日期），无历史/无名称回退当前行业。"""
+
+    @staticmethod
+    def _shared() -> rbq.SharedData:
+        return rbq.SharedData(
+            start=dt.date(2010, 1, 1),
+            end=dt.date(2026, 12, 1),
+            tickers=["600000", "000001"],
+            rebalance_dates=[],
+            last_trade_date=dt.date(2026, 12, 1),
+            financials_by_period={},
+            industry_map={"600000": "银行", "000001": "机械设备"},
+            industry_history={
+                "000001": [
+                    (dt.date(2015, 1, 1), "电子"),
+                    (dt.date(2020, 1, 1), "计算机"),
+                ]
+            },
+            listings={},
+            bond_yields=[],
+            bench=[],
+            market_by_date={},
+        )
+
+    def test_uses_industry_effective_at_rebalance_date(self):
+        shared = self._shared()
+
+        assert shared.industry_on(dt.date(2018, 1, 1))["000001"] == "电子"
+        assert shared.industry_on(dt.date(2025, 1, 1))["000001"] == "计算机"
+
+    def test_falls_back_to_current_industry_before_first_history(self):
+        shared = self._shared()
+
+        assert shared.industry_on(dt.date(2010, 1, 1))["000001"] == "机械设备"
+
+    def test_keeps_current_industry_for_tickers_without_history(self):
+        shared = self._shared()
+
+        assert shared.industry_on(dt.date(2025, 1, 1))["600000"] == "银行"
+
+    def test_null_history_name_falls_back_to_current(self):
+        shared = self._shared()
+        shared.industry_history = {"000001": [(dt.date(2015, 1, 1), None)]}
+
+        assert shared.industry_on(dt.date(2018, 1, 1))["000001"] == "机械设备"
