@@ -122,6 +122,9 @@ async def _fetch_snapshot(client: httpx.AsyncClient) -> list[dict]:
                     "low": item.get("low") or None,
                     "close": close,
                     "volume": item.get("volume") or None,
+                    # 昨收：非除权日 = 上一交易日收盘，除权除息日 = 交易所除权参考价。
+                    # 用于除息日精确复权（见 _backfill_adjusted_close），落库前会剥掉。
+                    "_settlement": _as_float(item.get("settlement")),
                 }
             )
         page += 1
@@ -129,14 +132,79 @@ async def _fetch_snapshot(client: httpx.AsyncClient) -> list[dict]:
     return rows
 
 
-async def _backfill_adjusted_close(session, target: dt.date) -> int:
-    """把当日 adjusted_close 为空的行按最近已知复权比值外推补齐，返回补上的行数。
+def _as_float(value) -> float | None:
+    """快照字段转 float；空串/None/非数字 → None。"""
+    if value in (None, "", "-"):
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if f != f else f
+
+
+# 除息日精确复权的 settlement 差异阈值：新浪昨收保留 3 位小数、日线收盘 2 位，
+# 非除权日两者可能有 ±0.005 的舍入差；差异小于 0.5% 视为舍入噪声，不走精确公式，
+# 避免每天累积 0.05% 的因子漂移。真实分红/送转除权日的差异远大于 0.5%。
+_SETTLEMENT_EPS = 0.005
+
+
+async def _backfill_adjusted_close(
+    session, target: dt.date, settlements: dict[str, float | None] | None = None
+) -> int:
+    """把当日 adjusted_close 为空的行补齐，返回补上的行数。
+
+    两条路径：
+    1. 除权除息日精确解：快照 settlement（除权参考价）与上一根收盘差异 > 0.5% 时，
+       按 adjusted = close × prev_adj / settlement 计算——后复权因子在除权日按
+       prev_close / 参考价 跳变，这是精确公式（含现金分红，不再有 ≈股息率的误差）。
+    2. 其余行沿用「最近已知复权比值」外推（非除权日精确解；单日涨跌超 21% 的
+       疑似除权留 NULL 并告警）。
 
     补不上的（疑似除权 / 无历史因子的新票）保持 NULL 并记警告——宁缺毋错：
     回退成不复权 close 会让下游在同一收益窗口里两种口径相除。
     """
+    filled = 0
+    if settlements:
+        known = (
+            await session.execute(
+                text(
+                    """
+                    SELECT s.ticker, s.close, k.prev_close, k.prev_adj
+                    FROM market.stock_prices s
+                    JOIN LATERAL (
+                        SELECT p.close AS prev_close, p.adjusted_close AS prev_adj
+                        FROM market.stock_prices p
+                        WHERE p.ticker = s.ticker AND p.date < :target
+                          AND p.adjusted_close IS NOT NULL AND p.close > 0
+                        ORDER BY p.date DESC LIMIT 1
+                    ) k ON true
+                    WHERE s.date = :target AND s.adjusted_close IS NULL AND s.close > 0
+                    """
+                ),
+                {"target": target},
+            )
+        ).all()
+        updates = []
+        for ticker, close, prev_close, prev_adj in known:
+            settle = settlements.get(ticker)
+            if not settle or settle <= 0 or prev_close <= 0:
+                continue
+            if abs(prev_close / settle - 1.0) <= _SETTLEMENT_EPS:
+                continue  # 非除权日（或舍入噪声），交给比值外推
+            updates.append({"t": ticker, "d": target, "adj": round(close * prev_adj / settle, 6)})
+        if updates:
+            await session.execute(
+                text(
+                    "UPDATE market.stock_prices SET adjusted_close = :adj "
+                    "WHERE ticker = :t AND date = :d AND adjusted_close IS NULL"
+                ),
+                updates,
+            )
+            filled += len(updates)
+
     result = await session.execute(_ADJ_BACKFILL_SQL, {"target": target, "tol": _EX_EVENT_TOL})
-    filled = len(result.fetchall())
+    filled += len(result.fetchall())
     remaining = (
         await session.execute(
             text(
@@ -209,6 +277,7 @@ async def market_data_update() -> dict:
         logger.warning("Market data update: 快照为空，跳过")
         return {"status": "skipped", "reason": "empty_snapshot", "date": str(target)}
 
+    settlements = {row["ticker"]: row.pop("_settlement", None) for row in rows}
     payload = [{**row, "date": target, "adjusted_close": None} for row in rows]
     async with managed_session() as session:
         stmt = (
@@ -217,7 +286,7 @@ async def market_data_update() -> dict:
             .on_conflict_do_nothing(index_elements=["ticker", "date"])
         )
         await session.execute(stmt)
-        filled = await _backfill_adjusted_close(session, target)
+        filled = await _backfill_adjusted_close(session, target, settlements)
         await session.commit()
 
     logger.info(

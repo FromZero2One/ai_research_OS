@@ -312,3 +312,79 @@ async def test_daily_update_backfills_written_bars(test_session, monkeypatch):
         .one()
     )
     assert row.adjusted_close == pytest.approx(30.0 * row.close / 10.0)
+
+
+async def test_backfill_uses_settlement_on_ex_dividend_day(test_session):
+    """除息日：settlement 是除权参考价 → adjusted = close × prev_adj / settlement。"""
+    d1, d2 = dt.date(2026, 11, 27), dt.date(2026, 11, 30)
+    await _seed(
+        test_session,
+        [
+            {**_bar("600519", d1, close=10.0), "adjusted_close": 30.0},
+            {**_bar("600519", d2, close=9.5)},
+        ],
+    )
+
+    filled = await ms._backfill_adjusted_close(test_session, d2, {"600519": 9.0})
+
+    assert filled == 1
+    row = (
+        (
+            await test_session.execute(
+                select(StockPrice).where(StockPrice.ticker == "600519", StockPrice.date == d2)
+            )
+        )
+        .scalars()
+        .one()
+    )
+    assert row.adjusted_close == pytest.approx(round(9.5 * 30.0 / 9.0, 6))
+
+
+async def test_backfill_ignores_settlement_rounding_noise(test_session):
+    """非除权日 settlement 与昨收差 0.3%（三位小数舍入）→ 仍按比值外推，不引入漂移。"""
+    d1, d2 = dt.date(2026, 11, 27), dt.date(2026, 11, 30)
+    await _seed(
+        test_session,
+        [
+            {**_bar("600519", d1, close=10.0), "adjusted_close": 30.0},
+            {**_bar("600519", d2, close=9.5)},
+        ],
+    )
+
+    await ms._backfill_adjusted_close(test_session, d2, {"600519": 9.97})
+
+    row = (
+        (
+            await test_session.execute(
+                select(StockPrice).where(StockPrice.ticker == "600519", StockPrice.date == d2)
+            )
+        )
+        .scalars()
+        .one()
+    )
+    assert row.adjusted_close == pytest.approx(28.5)  # 9.5 × 30/10
+
+
+async def test_backfill_settlement_missing_falls_back_to_ratio(test_session):
+    """settlement 缺失 → 回退既有比值外推（行为与改前一致）。"""
+    d1, d2 = dt.date(2026, 11, 27), dt.date(2026, 11, 30)
+    await _seed(
+        test_session,
+        [
+            {**_bar("600519", d1, close=10.0), "adjusted_close": 30.0},
+            {**_bar("600519", d2, close=9.5)},
+        ],
+    )
+
+    await ms._backfill_adjusted_close(test_session, d2, {"600519": None})
+
+    row = (
+        (
+            await test_session.execute(
+                select(StockPrice).where(StockPrice.ticker == "600519", StockPrice.date == d2)
+            )
+        )
+        .scalars()
+        .one()
+    )
+    assert row.adjusted_close == pytest.approx(28.5)

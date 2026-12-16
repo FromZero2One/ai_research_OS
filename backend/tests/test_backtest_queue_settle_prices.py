@@ -201,3 +201,29 @@ class TestStartGate:
         with pytest.raises(RuntimeError, match="已通过闸门"):
             await rbq.prepare_shared_data(_Probe(), dt.date(2010, 9, 1), dt.date(2024, 12, 31))
         assert touched == ["db"]
+
+
+class TestSnapshotMarketFields:
+    """快照行市值/换手率：市值 = 不复权收盘 × 流通股本；换手率 = 成交量 / 流通股本 × 100。"""
+
+    def test_market_cap_and_turnover(self):
+        bar = DayBar(close=20.0, adjusted_close=40.0, volume=5e6, outstanding_share=1e9)
+
+        market_cap, turnover = rbq._snapshot_market_fields(bar)
+
+        assert market_cap == pytest.approx(2e10)
+        assert turnover == pytest.approx(0.5)  # 5e6 / 1e9 × 100 = 0.5%
+
+    def test_missing_share_returns_none(self):
+        bar = DayBar(close=20.0, adjusted_close=40.0, volume=5e6)
+
+        assert rbq._snapshot_market_fields(bar) == (None, None)
+        assert rbq._snapshot_market_fields(None) == (None, None)
+
+    def test_zero_volume_gives_none_turnover(self):
+        bar = DayBar(close=20.0, adjusted_close=40.0, volume=0.0, outstanding_share=1e9)
+
+        market_cap, turnover = rbq._snapshot_market_fields(bar)
+
+        assert market_cap == pytest.approx(2e10)
+        assert turnover is None

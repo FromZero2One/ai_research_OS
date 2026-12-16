@@ -290,6 +290,23 @@ async def prepare_shared_data(
     )
 
 
+def _snapshot_market_fields(
+    bar: backtest_data.DayBar | None,
+) -> tuple[float | None, float | None]:
+    """快照行的 (market_cap, turnover%)。
+
+    市值 = 不复权收盘 × 当日流通股本（零前视）；换手率 = 成交量 / 流通股本 × 100
+    （新浪 volume 与 outstanding_share 同为「股」口径）。旧实现从外部快照带 turnover，
+    市值改逐日流通股本后丢了——当前 8 套预设都没用换手率规则，但规则引擎读这个字段，
+    缺了会让将来的换手率规则静默失效。
+    """
+    if bar is None or bar.close is None or not bar.outstanding_share or bar.outstanding_share <= 0:
+        return None, None
+    market_cap = bar.close * bar.outstanding_share
+    turnover = bar.volume / bar.outstanding_share * 100.0 if bar.volume and bar.volume > 0 else None
+    return market_cap, turnover
+
+
 def _bench_return_or_fail(bench: list[dict], buy_day: dt.date, sell_day: dt.date) -> float:
     """基准在 [buy_day, sell_day] 的收益；指数在该区间缺数据 → 直接失败，不做 0 替代。
 
@@ -342,7 +359,7 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
         closes = shared.day_closes(rdate)
         snapshot_rows = []
         for t, close in closes.items():
-            osh = bars.get(t).outstanding_share if t in bars else None
+            market_cap, turnover = _snapshot_market_fields(bars.get(t))
             fin_metrics = {entry.metric_name for entry in fin.get(t, [])}
             if {"gross_loans", "non_performing_loan"} & fin_metrics:
                 financial_type = "bank"
@@ -355,8 +372,8 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
                     "ticker": t,
                     "name": t,
                     "price": close,
-                    "market_cap": close * osh if osh else None,
-                    "turnover": None,
+                    "market_cap": market_cap,
+                    "turnover": turnover,
                     "industry": industry_map.get(t),
                     "financial_type": financial_type,
                     "bond_yield_10y": bond_yield(rdate),
