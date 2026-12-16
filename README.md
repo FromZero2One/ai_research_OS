@@ -50,7 +50,7 @@
   └──────────────────────────────────────┘
 ```
 
-> **数据源架构**：A 股/港股统一走 akshare 子进程直连（Tencent/Sina/Eastmoney），数据落 PG（`market` schema）；美股走 yfinance（需代理）。日常行情/财务无外部 MySQL 依赖；仅预设回测可选读取外部 MySQL 历史前复权日线（`BACKTEST_MYSQL_URL`，未配置时回测不可用）。
+> **数据源架构**：A 股行情/财务走 akshare 子进程直连（Sina 日线/快照、Eastmoney 财务/分红/质押、Tencent 退市票重建），数据落 PG（`market` schema）；美股走 yfinance（需代理）。回测默认只读本地 PG（`market.stock_prices`），`BACKTEST_MYSQL_URL` 仅 `--pull-daily` 显式开关才用（已退役为可选）。
 
 ## 核心链路
 
@@ -147,7 +147,7 @@ Visit **http://localhost:5173** — the Screener workspace（价值推荐清单�
 判定链路（现口径）：确定性初筛（量化规则）→ 事实检查三检查器（审计意见/诉讼/现金覆盖，`fact_checks.py`）→ 确定性判定落 `ScreenerJudgement`（历史明细仍可查）→ 三段报告。历史评估快照中的深判数据仅作存档。详见 [backend/README.md](backend/README.md)「选股数据底座与预设评估」。
 
 总体：后端测试随两次瘦身删除了 research/portfolio/ai 及组合/表现/取消/近似命中相关用例；前端 vue-tsc/build 通过（2026-11-25 二次瘦身后验证）。改动文件 ruff 通过（仓库仍保留历史 E501 债务）。
-已知缺口：①知识库已入库 103 份年报（55,135 切片），事实性标准（审计意见/诉讼/现金覆盖）走 `fact_checks.py` 确定性判定，叙事类标准已随深判退役不再进入执行路径；②回测为脚本直调纯函数（`tools/run_backtest_queue.py`，需 `BACKTEST_MYSQL_URL`，结果落 JSON），service 层已删除；③行情已覆盖主板 2,111/2,111、全库 5,313 只；④`valuation_history` 空表已删除（2026-12-02，估值分位裁撤，见迁移 b1c9e5a7d3f2），估值历史分位如将来重拾需重建管道。其余历史缺口见 [memory/ai-research-os-session.md](memory/ai-research-os-session.md)。
+已知缺口：①知识库已入库 103 份年报（55,135 切片），事实性标准（审计意见/诉讼/现金覆盖）走 `fact_checks.py` 确定性判定，叙事类标准已随深判退役不再进入执行路径；②回测为脚本直调纯函数（`tools/run_backtest_queue.py`，默认只读本地 PG，结果落 JSON），service 层已删除；③行情已覆盖 5,279 只 / 13,817,300 行（2010-01-04~2026-12-11，含 57 只退市票；`close` 不复权 / `adjusted_close` 后复权 / `outstanding_share` 流通股本）；④`valuation_history` 空表已删除（2026-12-02，估值分位裁撤，见迁移 b1c9e5a7d3f2），估值历史分位如将来重拾需重建管道。其余历史缺口见 [memory/ai-research-os-session.md](memory/ai-research-os-session.md)。
 
 ## API (when backend is running)
 
@@ -202,4 +202,4 @@ Screener 后续（2026-10-22 排序）：
 2. ~~全链路真实端到端验证~~ ✅ 2026-10-22 — 深度价值 50 候选/21 推荐；高成长 106 候选（营收/净利同比规则生效）；F10 指标覆盖 98%+
 3. ~~预设回测~~ ✅ 2026-10-23 — MVP 已交付：`POST /screener/backtests`（5 年季度调仓、外部 MySQL 前复权日线、akshare 历史财务按需补拉、年报口径无未来函数、近似市值声明）；结果 {summary, yearly} + Markdown 报告落盘；见 `backend/screener/backtest*.py`
 4. ~~报告数据时效标注~~ ✅ 2026-10-22 — 报告概览标注「财务数据截至 2026Q2（2026-06-30）」
-5. **数据源去单点** — 财务/新闻仍依赖东财；外部 MySQL（8.137.104.120，缺财务三表）可升级为首选源，akshare 降为兜底
+5. **数据源去单点** — 财务仍依赖东财；外部 MySQL 已退役为可选（`--pull-daily`）；akshare 子进程无超时控制，建议改 httpx 直连

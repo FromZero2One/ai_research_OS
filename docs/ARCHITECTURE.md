@@ -1,6 +1,6 @@
 # AI Research OS 架构文档
 
-> 更新日期：2026-11-27（九次简化完成后）。历史决策：二次瘦身 `2026-11-24-slim-to-value-recommendation-design.md`、三次简化 `2026-11-25-llm-retire-simplify-design.md`、六次简化 `2026-11-26-deadweight-clear-analysis-quality-design.md`、七/八/九次简化 `2026-11-26-infra-deadlink-cleanup-design.md` / `2026-11-27-eighth-simplify-residual-design.md` / `2026-11-27-ninth-simplify-deadcode-design.md`。
+> 更新日期：2026-12-16（WP-C 价表重灌 + Stage 2 可信度修复 + 金融分析师评审 5 项完成后）。历史决策：二次瘦身 `2026-11-24-slim-to-value-recommendation-design.md`、三次简化 `2026-11-25-llm-retire-simplify-design.md`、六次简化 `2026-11-26-deadweight-clear-analysis-quality-design.md`、七/八/九次简化 `2026-11-26-infra-deadlink-cleanup-design.md` / `2026-11-27-eighth-simplify-residual-design.md` / `2026-11-27-ninth-simplify-deadcode-design.md`。
 
 ## 1. 系统定位
 
@@ -34,7 +34,7 @@ flowchart TD
     CO --> MK
 
     subgraph CORE["core 基础设施（地基，无业务语义）"]
-        SCH["scheduler（3 个 job）<br/>行情 18:00 / 财务 3:15 / 选股 16:30"]
+        SCH["scheduler（5 个 job）<br/>行情 18:00 / 财务 3:15 / 选股 16:30<br/>前瞻跟踪 8:00 / 质押 8:30"]
         BG["spawn_bg 后台协程<br/>（任务队列已退役）"]
         EVT["event_log 只写审计"]
         ADP["adapters: embedding / reranker<br/>vector_store / pdf_parser"]
@@ -59,10 +59,10 @@ flowchart TD
 
 | 层 | 技术 |
 |---|---|
-| 后端 | Python 3.13 + FastAPI + SQLAlchemy 2.0 (async) + Pydantic v2 + Alembic |
+| 后端 | Python 3.14（pyproject ≥3.12）+ FastAPI + SQLAlchemy 2.0 (async) + Pydantic v2 + Alembic |
 | 前端 | Vue 3.5 + Vite + TypeScript + Element Plus + TanStack Vue Query + ECharts |
 | 存储 | PostgreSQL 16（多 schema）+ Qdrant（向量）+ Redis :6380（缓存） |
-| 数据源 | akshare 子进程直连（A股：Tencent/Sina/Eastmoney）；回测可选外部 MySQL 前复权日线 |
+| 数据源 | akshare 子进程直连（A股：Sina 日线/快照、Eastmoney 财务/分红/质押、Tencent 退市票重建）；回测默认只读本地 PG，`--pull-daily` 才用外部 MySQL |
 | AI | **无 LLM（已全部退役）**；嵌入 BGE-M3（Ollama） |
 
 ### 2.2 依赖规则
@@ -84,10 +84,10 @@ company → market / document → knowledge → screener
 | 模块 | 职责 | 关键文件 |
 |---|---|---|
 | `company` | **只读列表**（`GET /companies`，供文档关联下拉）；Company 表保留供 screener 数据质量统计、market search、document 外键读 | models / service / routes |
-| `market` | 行情、财务三表、行业分类、数据保鲜——**数字唯一事实源** | `service/` + `routes/` 子目录 + akshare_executor |
+| `market` | 行情、财务三表、行业分类（含历史）、上市/退市日期、质押、数据保鲜——**数字唯一事实源** | `service/` + `routes/` 子目录 + akshare_executor |
 | `document` | 年报 PDF 上传→解析（表格按词坐标重建 Markdown）→切片打标（mda/risk/notes/announcement）→嵌入→索引 | content_classifier / table_extractor |
 | `knowledge` | 混合 RAG（Qdrant 稠密 + BM25 稀疏 + RRF + Reranker）；仅内部检索（screener 证据），查询路由已随九次简化删除 | service |
-| `screener` | 价值筛选全链：量化初筛、事实检查、三段报告（见 §4，18 个文件） | compose / screening / fact_checks / report |
+| `screener` | 价值筛选全链：量化初筛、事实检查、三段报告、回测、前瞻跟踪、价表重建（见 §4，20 个文件） | compose / screening / fact_checks / report / backtest |
 | `core` | 配置、DB、调度、事件审计、embedding 适配 | 见下 |
 
 ### 3.1 core/ 基础设施
@@ -97,7 +97,7 @@ company → market / document → knowledge → screener
 | `config.py` | pydantic-settings，读 `backend/.env`（已无任何 LLM 变量） |
 | `database.py` | 异步引擎 + `get_db` / `managed_session` |
 | `container.py` | DI 容器（懒加载单例） |
-| `scheduler.py` | APScheduler：market_data_update（工作日 18:00）、financial_data_update（3:15）、screener_schedule（16:30）——仅此三个 job |
+| `scheduler.py` | APScheduler 5 个 job：market_data_update（18:00）、financial_data_update（3:15）、screener_schedule（16:30）、outcomes_backfill（8:00）、pledge_snapshot（8:30） |
 | `background.py` | 进程内后台协程 `spawn_bg`（fire-and-forget，强引用防 GC）——选股触发/文档索引的统一后台执行路径 |
 | `event_log.py` | `core.event_log` 只写审计（never update/delete），记录 screener.triggered/completed/failed |
 | `event_service.py` | EventLogger 写入（查询/清理 API 已随七次简化删除） |
@@ -112,8 +112,8 @@ company → market / document → knowledge → screener
 
 ```mermaid
 flowchart LR
-    A["① 规则组装<br/>compose.py: 8 套内置预设<br/>quant/qualitative/fact 三通道"] --> B["② 股票池卫生<br/>ST/退市/停牌/低换手/小市值"]
-    B --> C["③ 量化初筛<br/>52 指标 × 预设评估<br/>行业隔离 + 单行业上限"]
+    A["① 规则组装<br/>compose.py: 8 套内置预设（5 启用 / 3 禁用）<br/>quant/qualitative/fact 三通道"] --> B["② 股票池卫生<br/>ST/退市/停牌/低换手/小市值"]
+    B --> C["③ 量化初筛<br/>49 指标 × 预设评估<br/>行业隔离 + 单行业上限"]
     C --> D["④ 事实检查（确定性）<br/>audit_opinion / litigation / cash_coverage<br/>fail→reject / not_found→insufficient"]
     D --> E["⑤ 判定落库<br/>确定性 ScreenerJudgement<br/>逐只幂等"]
     E --> F["⑥ 三段报告（Markdown）<br/>筛选→事实检查→不推荐原因<br/>+较上一轮对比 + 回测徽标"]
@@ -124,7 +124,7 @@ POST /api/v1/screener/runs（mode 必须为 presets）
   │
   ├─① 规则组装     compose.py：8 套只读内置预设 → quant_rules / qualitative / fact_checks 三通道（纯函数，零 LLM）
   ├─② 股票池卫生   ST/*ST/退市/停牌/低换手/小市值过滤（pool.py）
-  ├─③ 量化初筛     52 指标（估值 TTM/现金流质量/因子深度/银行保险专属）× 命中预设评估
+  ├─③ 量化初筛     49 指标（估值 TTM/现金流质量/因子深度/银行保险专属）× 命中预设评估
   │               行业隔离（工业预设排金融股；金融预设只看对应子行业）
   │               行业相对排名 + 单行业上限（SCREENER_MAX_PER_INDUSTRY）
   ├─④ 事实检查     fact_checks.py 三检查器（确定性）：
@@ -142,9 +142,11 @@ POST /api/v1/screener/runs（mode 必须为 presets）
 ### 4.2 回测（脚本化，非链路）
 
 - `tools/run_backtest_queue.py` 直调 `backtest.py` 纯函数，结果落 `screener/reports/backtest-{preset}-{date}.json`
-- 调仓日 = 法定披露截止日后首个交易日（无未来函数）；已计佣金/印花税/滑点
+- 数据默认只读本地 PG（`market.stock_prices`：`close` 不复权 / `adjusted_close` 后复权 / `outstanding_share` 流通股本；13.8M 行 / 5,279 只，含 57 只退市票）；`--pull-daily` 才可选外部 MySQL
+- 口径（2026-12-14~16 修复）：调仓日 = 法定披露截止日后首个交易日（无未来函数）；估值用不复权价、收益结算用后复权价；总市值 = 收盘 × 总股本（由当期 `net_income/eps` 反推，PIT 无前视），流通市值 = 收盘 × 当日流通股本；基准 H00300 全收益
+- 选股前卫生过滤（与实盘同口径）：停牌 / 低换手(<0.05%) / 小市值(<10亿) / 上市不满 1 年 / 已退市；行业按申万历史分类（`stock_industry_history`，按调仓日取当时行业）
+- 起始日闸门 2010-09-01（新浪日线仅近 16 年）；复权覆盖率闸门 90%；已计佣金/印花税/滑点
 - PIT 财务加载 `_load_financials_by_period` 在 `backtest_data.py`（含公告日钳制）
-- 需 `BACKTEST_MYSQL_URL`（外部前复权日线）
 - ScreenerBacktestRun ORM 类已删（`screener.backtest_runs` 表保留）
 
 ### 4.3 定时任务
@@ -155,8 +157,8 @@ POST /api/v1/screener/runs（mode 必须为 presets）
 ### 4.4 关键设计约束
 
 1. **确定性筛选与判定**：相同输入必然相同输出；全系统零 LLM
-2. **预设只读**：内置 8 套预设经 seeds.py 定义（各带 `evidence {grade, note}` 静态元数据，不入库）+ `scripts/reseed_builtin_presets.py` 幂等重灌，无 CRUD（防回测口径漂移）
-3. **表保留模式**：删除功能只删 ORM 类/代码，DB 表永不 drop（portfolios/performance_snapshots/backtest_runs/screener_rules 等均为此状态）
+2. **预设只读**：内置 8 套预设经 seeds.py 定义（各带 `evidence {grade, note}` 静态元数据，不入库）+ 迁移脚本幂等重灌，无 CRUD（防回测口径漂移）
+3. **表保留模式**：删除功能只删 ORM 类/代码，DB 表先保留（portfolios/performance_snapshots/backtest_runs/screener_rules 等）；确认无人依赖后统一清理（2026-12-16 已删 ai/portfolio/research 等 8 张遗留表，数据备份 backups/legacy_tables_20261216.json）
 4. **证据分层**：预设按 5 年回测标注 verified/neutral/failed（`PRESET_EVIDENCE`），报告显式标注，失效预设默认不进定时任务
 
 ## 5. 数据架构
@@ -165,14 +167,14 @@ POST /api/v1/screener/runs（mode 必须为 presets）
 
 | Schema | 表 | 状态 |
 |---|---|---|
-| `company` | companies（company_tags 表保留，ORM 已删） | 活跃（写入口已删，仅读；写入仅剩 seed_data.py） |
-| `market` | stock_prices, financial_metrics（PIT 公告日）, stock_industry, data_freshness | 活跃 |
+| `company` | companies, company_tags | 活跃（写入口已删，仅读；写入仅剩 seed_data.py） |
+| `market` | stock_prices（2 索引：pkey + uq(ticker,date)）, financial_metrics（PIT 公告日）, stock_industry, stock_industry_history, stock_listing, stock_pledge, data_freshness | 活跃 |
 | `document` | documents, document_chunks（content_type 打标） | 活跃 |
-| `core` | event_log（只写审计；task_records 表为退役队列残留） | 部分活跃 |
-| `screener` | screener_runs, screener_judgements（confidence 列保留恒空）, screener_metric_defs, screener_presets 活跃；screener_rules, screener_portfolios, performance_snapshots, backtest_runs **表保留代码已删** | 部分活跃 |
-| `research` / `portfolio` / `ai` | 旧表（含 ai.prompt_templates 残留记录） | **代码已删，表保留** |
+| `core` | event_log（只写审计） | 活跃 |
+| `screener` | screener_runs, screener_judgements, criteria_presets, metric_defs, run_outcomes 活跃；backtest_runs, portfolios, performance_snapshots, screener_rules **表保留代码已删** | 部分活跃 |
+| `research` / `portfolio` / `ai` | 已删（2026-12-16 迁移 b7d9f1a3c5e8 删除 8 张遗留表；非空数据备份 backups/legacy_tables_20261216.json） | 已清理 |
 
-迁移：Alembic 线性链 ~30 版本；向量不进 PG（Qdrant 独立 collection）。
+迁移：Alembic 线性链 42 版本（head d9f1b3c5e7a2）；向量不进 PG（Qdrant 独立 collection）。
 
 ### 5.2 数据分工原则（接口管"数"，PDF 管"事"）
 
@@ -181,10 +183,13 @@ POST /api/v1/screener/runs（mode 必须为 presets）
 
 ### 5.3 数据采集链
 
-- 全市场快照：新浪 `Market_Center` 分页（东财风控应对）
+- 全市场快照：新浪 `Market_Center` 分页（东财风控应对）；日更写 OHLCV + 用 `settlement` 精确回填 `adjusted_close` + 从 `nmc/trade` 反推 `outstanding_share`
+- 历史日线：新浪 `stock_zh_a_daily`（不复权 + hfq 因子 + 流通股本），整表重建走 `screener/price_staging.py` + `tools/rebuild_price_table.py`；57 只退市票用腾讯 `stock_zh_a_hist_tx` 重建
 - 财务三表：业绩/资产负债/现金流（市场级一次调用，~5000 只/期）
 - F10 主要指标：ROIC/FCFF/流动速动/周转/成长率
-- 行业：申万一级为主，新浪补缺
+- 行业：申万一级为主 + `stock_industry_history`（申万分类历史，按计入日期）；新浪补缺
+- 上市/退市日期：沪深交易所名录（`stock_listing`）
+- 基准：沪深300全收益 H00300（中证官方 TRI）
 - 年报：巨潮资讯批量拉取 → 上传索引（幂等；现有 103 份 / 55,135 切片）
 
 ## 6. 前端架构（frontend/）
@@ -212,7 +217,7 @@ src/
 | 审计 | `core.event_log` 只写（screener 触发/完成/失败等） |
 | 任务 | HTTP 触发的筛选/文档索引经 `core/background.py` 协程直跑（task_manager 持久队列已退役）；幂等靠 screener_runs 唯一索引 |
 | 可观测 | structlog；`/scheduler/status`；数据覆盖 `GET /market/freshness/coverage` |
-| 测试 | pytest ~330 用例（conftest 自动建 `airesearch_test` 库，拒绝连开发库；embedding 用确定性假向量，不依赖 Ollama）；ruff 仅改动文件；**测试与实盘运行严禁并发**（pytest 会清 dev 库 screener 表） |
+| 测试 | 45 个测试文件（conftest 自动建 `airesearch_test` 库，拒绝连开发库；embedding 用确定性假向量，不依赖 Ollama）；ruff 仅改动文件；无 CI，本地 pytest 是唯一闸门；**测试与实盘运行严禁并发**（pytest 会清 dev 库 screener 表） |
 
 ## 8. 已裁剪模块（瘦身全记录）
 
@@ -225,6 +230,7 @@ src/
 | 2026-11-26 七次简化 | **task_manager 持久任务队列退役**（后台协程直跑，删 tasks/retry 端点）、事件查询/清理 API 删除（event_log 只写保留）、比率层+估值分位整链删除（ratio_service/routes/前端 hook）、profile 摄取链删除（3 端点+service）、company_tags 空壳+openapi.json+generate_openapi.py 删除、Makefile 坏目标清理、**测试假向量化解耦 Ollama**（4 个环境豁免转绿） | a6ae52f..5812914 |
 | 2026-11-27 八次简化 | 复活文件 core/event_routes.py、shared_queries 零引用模块、ValuationRepository 孤儿类、SECRET_KEY 等无用配置删除；运维工具去 task_records 段；EventLogger 收缩为只写（-95 行） | c2db045..1fbe308 |
 | 2026-11-27 九次简化 | ingest_single_company 单只报表补采链删除（连锁 4 个 fetch/parse 死函数）、knowledge 只读查询路由删除（service 保留供内部检索）、3 个零引用脚本删除、前端 useDelete/useIngestFinancials 死钩子删除 | fb25e04..e698c57 |
+| 2026-12-14~16 价表重灌与可信度修复 | WP-C 价表整表重建换名（13.6M 行）；Stage 2 八项（双口径/覆盖率闸门/日更复权回填/逐日流通股本/票池本地化/H00300/起始日闸门/冗余索引清理）；评审 5 项（市值口径拆分/outcomes 本地化/回测卫生过滤+上市日期+退市票重建/行业历史化/清理遗留表与 UUIDMixin 冗余索引） | 58c3127..0482d24 |
 
 > 七次简化设计：`2026-11-26-infra-deadlink-cleanup-design.md`（S1.3 DI getter 勘察结论：10/10 均有消费方，无可删）。八/九次：`2026-11-27-eighth-simplify-residual-design.md`、`2026-11-27-ninth-simplify-deadcode-design.md`。
 
@@ -234,6 +240,8 @@ src/
 
 > 完整评估与候选方向见 `docs/superpowers/specs/2026-11-27-usability-assessment-next-steps.md`（九次简化后记录）。摘要：实用性 7/10（工具）/ 4/10（选股系统）；下次优先级 = ①推荐结果长期跟踪（vs 沪深300）→ ②排雷面扩容（商誉/质押/减持三项确定性检查）→ ③预设自演化。均为加法，独立立项。
 
-1. **估值规则分位数化**：硬编码绝对阈值（pe<25）改为行业分位数（industry_ranking 数据已有）
-2. 回测市值用「当前总股本 × 历史价」近似，频繁再融资公司有偏差
-3. 数据源单点：财务依赖东财
+1. **历史 ST 过滤缺失**：akshare 无带日期的沪市曾用名，回测暂无法识别历史 ST（快照行 name=ticker）；需 Tushare namechange 等源
+2. **2013 年前旧行业代码未映射**：`stock_industry_history` 88.7% 有行业名，旧代码回退当前行业（轻微前视）
+3. **A+H 股流通市值低估 10~20%**：市值口径用流通 A 股股本，已拍板接受
+4. **估值规则分位数化**：硬编码绝对阈值（pe<25）改为行业分位数（industry_ranking 数据已有）
+5. **数据源单点**：财务依赖东财；akshare 子进程无超时控制（曾两次挂死，建议改 httpx 直连）

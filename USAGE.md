@@ -275,7 +275,7 @@ powershell -ExecutionPolicy Bypass -File backend\tools\backup_pg.ps1 -Action Res
 **迁移后必做**：
 
 1. `cd backend && PYTHONPATH=. alembic upgrade head` —— 校准迁移版本
-2. 检查 `backend/.env` 中机器相关路径（`AKSHARE_MCP_DIR`、`BACKTEST_MYSQL_URL` 等），按新机器实际情况修改
+2. 检查 `backend/.env` 中机器相关路径（`AKSHARE_MCP_DIR`、`BACKTEST_MYSQL_URL` 等；`BACKTEST_MYSQL_URL` 仅 `--pull-daily` 可选），按新机器实际情况修改
 3. 启动后端（Windows 注意加代理清理前缀或直接用 `start-dev.cmd`）
 
 **迁移到新机器还需（非 PG 数据）**：
@@ -681,7 +681,7 @@ ai_research_os/
 1. 「数据质量」卡片确认行情/财务/知识库覆盖无告警
 2. 预设模式：勾选预设（如 金融价值/深度价值）→ union → 触发运行
 3. 等待 ≤2 分钟（快照 + 财务补采 + 事实检查确定性判定，无 LLM 调用），查看报告与逐只结论
-4. 回测验证用脚本 `backend/tools/run_backtest_queue.py`（需 `BACKTEST_MYSQL_URL`，结果落 JSON）
+4. 回测验证用脚本 `backend/tools/run_backtest_queue.py`（默认只读本地 PG，结果落 JSON；仅 `--pull-daily` 才需 `BACKTEST_MYSQL_URL`）
 
 ### Step 6 — 跟踪与行动
 
@@ -689,4 +689,4 @@ ai_research_os/
 
 ---
 
-*本文档随项目迭代更新. 最后更新: 2026-11-26*
+*本文档随项目迭代更新. 最后更新: 2026-12-16*

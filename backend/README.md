@@ -37,9 +37,9 @@ Company → Market + Document → Knowledge(RAG) → Screener(确定性筛选)
 → ③ 确定性判定落 `ScreenerJudgement`（量化命中 + fact_checks 结果；历史运行明细仍可查；confidence 列保留恒空，判定不再写入）
 → ④ Markdown 三段报告落 `screener/reports/`：量化筛选（数值+行业分位）→ 事实检查 → 不推荐/存疑原因（fact_checks not_found 项 + 缺数据项）；报告尾部附「较上一轮」轮次对比（新增/移出/连续推荐）与**历史前瞻命中率段**（2026-12-02 起，`run_outcomes` 按预设聚合近轮推荐 1/3/6 个月收益与超额），预设标注证据分层 grade 徽标（verified/neutral/failed）与回测证据行。
 
-**前瞻跟踪闭环（2026-12-02，T1）**：每轮 run 的推荐落 `screener.run_outcomes`（run_id/criteria_hash/推荐价），`screener/outcomes.py` 的 `compute_outcome` 纯函数按 asof 计算 1/3/6 个月实际收益（腾讯 qfq 子进程取数；停牌 30 天容忍期内冻结、退市按真实价实记）；`outcomes_backfill` 定时任务工作日 8:00（`OUTCOMES_BACKFILL_SCHEDULE`）回填到期 outcome，未到期不产行。报告与运行页据此展示历史命中率——用真实结果验证预设，替代已删除的表现快照模块。
+**前瞻跟踪闭环（2026-12-02，T1）**：每轮 run 的推荐落 `screener.run_outcomes`（run_id/criteria_hash/推荐价），`screener/outcomes.py` 的 `compute_outcome` 纯函数按 asof 计算 1/3/6 个月实际收益（本地 `market.stock_prices.adjusted_close`，与回测同源同口径；停牌 30 天容忍期内冻结、退市按真实价实记；基准 H00300 全收益）；`outcomes_backfill` 定时任务工作日 8:00（`OUTCOMES_BACKFILL_SCHEDULE`）回填到期 outcome，未到期不产行。报告与运行页据此展示历史命中率——用真实结果验证预设，替代已删除的表现快照模块。
 
-**presets**：预设标准库驱动，零 LLM 翻译。指标定义在 `screener/seeds.py`（48 个标准化指标 + 8 套内置预设，只读；2026-12-02 红旗/分红 6 指标扩充，分红两指标仅注册口径未挂规则）。**2026-11-25 起预设全部只读化**（含自建预设；规则改动走种子脚本重灌），触发时传 `preset_ids` + `combine`（union/intersection/flatten），规则纯确定性组装（`compose.py`），报告标注每只候选命中的预设（`[预设名]` 前缀 + snapshot `hits`/`presets`）。**2026-11-26 起预设带证据分层**：8 个内置预设各带 `evidence {grade: verified/neutral/failed, note}`（静态元数据在 `screener/seeds.py` 的 `PRESET_EVIDENCE`，不入库），报告预设标注 grade 徽标与回测证据行。
+**presets**：预设标准库驱动，零 LLM 翻译。指标定义在 `screener/seeds.py`（49 个标准化指标 + 8 套内置预设，5 启用 / 3 回测证伪禁用，只读；2026-12-02 红旗/分红 6 指标扩充，分红两指标仅注册口径未挂规则）。**2026-11-25 起预设全部只读化**（含自建预设；规则改动走种子脚本重灌），触发时传 `preset_ids` + `combine`（union/intersection/flatten），规则纯确定性组装（`compose.py`），报告标注每只候选命中的预设（`[预设名]` 前缀 + snapshot `hits`/`presets`）。**2026-11-26 起预设带证据分层**：8 个内置预设各带 `evidence {grade: verified/neutral/failed, note}`（静态元数据在 `screener/seeds.py` 的 `PRESET_EVIDENCE`，不入库），报告预设标注 grade 徽标与回测证据行。
 
 估值与质量指标由 `screener/valuation.py` 即时派生：PE/PS 优先 TTM（上年年报 + 本期累计 − 上年同期；历史期缺失回退单期年化），PB = 市值 / (总资产−总负债)；盈利质量 = TTM 经营现金流/净利润、TTM 经营现金流/营收、应计比率；PEG = PE / 净利同比，FCF 收益率 = FCFF / 总市值。F10 主要指标另提供 ROIC、利息保障倍数、现金比率、FCFF、现金流/营业利润、实际税率、有息负债率。历史期可用 `scripts/backfill_financial_periods.py` 回补（如 2025Q1–Q4）。财务数据由 `core/financial_sync.py` 在工作日 3:15 定时刷新（`FINANCIAL_DATA_SCHEDULE`）。
 
@@ -57,7 +57,7 @@ Company → Market + Document → Knowledge(RAG) → Screener(确定性筛选)
 
 ### 预设回测（脚本直调纯函数，落 JSON）
 
-2026-11-25 回测去框架化：`backtest_service.py`（状态机+任务队列）、`backtest_report.py` 已删除，无 API/UI/任务；运行入口为脚本 `tools/run_backtest_queue.py`——直调 `screener/backtest.py` 纯函数 + `screener/backtest_data.py` 拉数，结果写 `screener/reports/backtest-{preset}-{date}.json`（summary/yearly/holdings 字段），不再创建 task/run 行。需 `BACKTEST_MYSQL_URL`。口径与数据层说明（调仓日/前复权/成本/分段稳健性）见 `screener/backtest.py` 与报告免责声明。**2026-12-02 起加权口径为封顶等权**（`capped_equal_weights`：单票 ≤10%，票数 <10 时超限部分以现金持有）；结果 JSON 附 `meta`（权重口径、往返成本约 +0.28%、年限局限、幸存者偏差）。
+2026-11-25 回测去框架化：`backtest_service.py`（状态机+任务队列）、`backtest_report.py` 已删除，无 API/UI/任务；运行入口为脚本 `tools/run_backtest_queue.py`——直调 `screener/backtest.py` 纯函数 + `screener/backtest_data.py` 拉数，结果写 `screener/reports/backtest-{preset}-{date}.json`（summary/yearly/holdings 字段），不再创建 task/run 行。默认只读本地 PG（`--pull-daily` 才可选外部 MySQL）。2026-12-14~16 口径修复：不复权估值/后复权结算、总市值=收盘×总股本（`net_income/eps` 反推）、流通市值=收盘×流通股本、基准 H00300 全收益、起始日闸门 2010-09-01、覆盖率闸门 90%、选股前卫生过滤（停牌/低换手/小市值/次新/退市）、行业按申万历史分类取当时行业。口径与数据层说明见 `screener/backtest.py` 与报告免责声明。**2026-12-02 起加权口径为封顶等权**（`capped_equal_weights`：单票 ≤10%，票数 <10 时超限部分以现金持有）；结果 JSON 附 `meta`（权重口径、往返成本约 +0.28%、年限局限、幸存者偏差）。
 
 **首份有效成绩**（2026-10-25，3 年 / 9 个季度调仓期 / 基准 CSI300 CAGR +6.39%）：高成长 +23.84%（超额 +17.45%）、金融价值 +16.01%（超额 +9.61%、Sharpe 0.90）、周期反转 +2.65%、深度价值 -1.31%、核心资产 -8.37%、GARP -16.37%。全部 6 套均无空仓期。
 
