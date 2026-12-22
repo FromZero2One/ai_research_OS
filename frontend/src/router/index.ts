@@ -6,7 +6,6 @@ const router = createRouter({
     { path: '/', redirect: '/screener' },
     { path: '/market', name: 'market', component: () => import('@/views/Market.vue') },
     { path: '/screener', name: 'screener', component: () => import('@/views/Screener.vue') },
-    { path: '/documents', name: 'documents', component: () => import('@/views/Documents.vue') },
     { path: '/system', name: 'system', component: () => import('@/views/System.vue') },
   ],
 })

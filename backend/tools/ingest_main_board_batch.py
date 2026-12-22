@@ -1,6 +1,6 @@
 """
 分批采集主板股票行情数据。
-从 company.companies 读取 is_active=false 的主板股票，逐个调用采集接口。
+从 market.stock_listing 读取主板股票，逐个调用采集接口。
 支持中断恢复（已有 >=200 根 K 线的自动跳过）。
 
 环境变量：
@@ -14,8 +14,6 @@ import json
 import os
 import time
 import urllib.request
-
-import psycopg2
 
 from _db import connect
 
@@ -36,17 +34,18 @@ PROGRESS_FILE = os.getenv("INGEST_PROGRESS_FILE", "./ingest_progress.csv")
 
 
 def get_pending_tickers():
-    """从 company.companies 获取待采集的主板股票（is_active=false）。"""
+    """从 market.stock_listing 获取待采集的主板股票（本地价表不足 MIN_ROWS）。"""
     conn = connect()
     cur = conn.cursor()
     cur.execute(
         """
         SELECT c.ticker, c.name
-        FROM company.companies c
+        FROM market.stock_listing c
         LEFT JOIN market.stock_prices sp ON sp.ticker = c.ticker
-        WHERE c.is_active = false AND c.priority = 999
+        WHERE c.delist_date IS NULL
+          AND (c.ticker LIKE '60%%' OR c.ticker LIKE '00%%')
         GROUP BY c.ticker, c.name
-        HAVING COUNT(sp.ticker) = 0 OR COUNT(sp.ticker) < %s
+        HAVING COUNT(sp.ticker) < %s
         ORDER BY c.ticker
     """,
         (MIN_ROWS,),

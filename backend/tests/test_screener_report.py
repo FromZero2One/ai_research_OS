@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-pytestmark = pytest.mark.fast
-
 from screener.report import build_report, report_path_for
+
+pytestmark = pytest.mark.fast
 
 RUN = {
     "id": "b1a2c3d4e5f6",
@@ -157,12 +157,12 @@ class TestThreeSectionStockLayout:
         "reasons": [],
         "criteria_hits": [
             {
-                "check": "audit_opinion",
+                "check": "pledge_ratio",
                 "result": "pass",
-                "evidence": "年报披露无保留意见",
-                "citation": "[1]",
-                "detail": "年报披露无保留意见",
-                "criterion": "审计意见",
+                "evidence": "",
+                "citation": None,
+                "detail": "未列入质押名单，视为无质押",
+                "criterion": "大股东质押比例",
                 "hit": True,
             },
             {
@@ -201,7 +201,7 @@ class TestThreeSectionStockLayout:
 
     def test_fact_check_section_lists_results(self):
         report = build_report(RUN, [self.J_REC], RUN["criteria_text"], [])
-        assert "审计意见：pass" in report
+        assert "大股东质押比例：pass" in report
         assert "现金覆盖：not_found" in report
 
     def test_doubt_section_lists_not_found(self):

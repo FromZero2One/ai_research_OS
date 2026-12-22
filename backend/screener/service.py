@@ -92,18 +92,6 @@ _JUDGE_SNAPSHOT_FIELDS = (
 )
 
 
-def _create_knowledge(db: AsyncSession):
-    """事实检查用知识库（检索失败由 fact_checks 层吞掉并按 not_found 处理）。"""
-    try:
-        from knowledge.service import KnowledgeService
-
-        # 事实检查逐只检索，reranker 会显著拖慢批量任务，这里只用 hybrid RRF
-        return KnowledgeService(db, use_reranker=False)
-    except Exception as e:  # noqa: BLE001 — 知识库不可用不应阻断选股
-        logger.warning("事实检查知识库初始化失败，按无资料处理: %s", e)
-        return None
-
-
 async def _attach_industries(db: AsyncSession, candidates: list[dict]) -> None:
     """给候选补上行业/金融属性（来源 market.stock_industry；缺失时为 None）。"""
     if not candidates:
@@ -162,29 +150,6 @@ def _auto_pass_judgement(candidate: dict, fact_results: list[dict]) -> dict:
 
         judgement.update(apply_fact_check_verdict(fact_results))
     return judgement
-
-
-async def _resolve_company_id(db: AsyncSession, ticker: str) -> str | None:
-    """ticker → company.id（事实检查只检索本公司文档，避免跨公司证据污染）。"""
-    mapping = await _resolve_company_ids(db, [ticker])
-    return mapping.get(ticker)
-
-
-async def _resolve_company_ids(db: AsyncSession, tickers: list[str]) -> dict[str, str]:
-    """批量 ticker → company.id：候选循环外一次 IN 查询，
-    替代逐只 50+ 次往返。失败按缺档案处理（None 不入 map）。"""
-    if not tickers:
-        return {}
-    try:
-        from company.models import Company
-
-        rows = (
-            await db.execute(select(Company.ticker, Company.id).where(Company.ticker.in_(tickers)))
-        ).all()
-        return {t: str(cid) for t, cid in rows}
-    except Exception as e:  # noqa: BLE001 — 解析失败按无档案处理
-        logger.warning("批量解析公司档案失败: %s", e)
-        return {}
 
 
 def _latest_financials(entries: list) -> dict[str, float]:
@@ -247,9 +212,7 @@ async def _growth_inputs(
             prev_v = prev.get(metric)
             if cur_v is not None and prev_v not in (None, 0):
                 name = (
-                    "receivable_growth"
-                    if metric == "accounts_receivable"
-                    else "inventory_growth"
+                    "receivable_growth" if metric == "accounts_receivable" else "inventory_growth"
                 )
                 growth[name] = (cur_v / prev_v - 1.0) * 100
         cur_rev, prev_rev = vals.get("revenue"), prev.get("revenue")
@@ -519,7 +482,6 @@ async def trigger_run(db: AsyncSession, params: dict, enqueue: bool = True) -> S
     db.add(run)
     await db.flush()
 
-
     await EventLogger(db).record(
         source="screener",
         event_type="screener.triggered",
@@ -573,18 +535,10 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
         # ② 确定性初筛：全市场快照 → 股票池过滤 → 量化规则 → 排名截断
         spot = await screening.fetch_market_spot()
         spot_taken_at = _local_now_text()
-        from company.models import Company
-
-        watched = set(
-            (await db.execute(select(Company.ticker).where(Company.is_active.is_(True))))
-            .scalars()
-            .all()
-        )
         pool_stats: dict[str, int] = {}
         pool = filter_pool(
             spot,
             rules.get("stock_pool", {"type": "all"}),
-            watched,
             excluded_out=pool_stats,
         )
         await _attach_industries(db, pool)
@@ -619,7 +573,7 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
         _date, _year, _period = _latest_fiscal()
         financials = await _reload_financials(db, metrics=load_metrics, year=_year, period=_period)
         # TTM 地基：并入上年同期/年报两期，让 ttm_value 能算严格 TTM
-        #（否则派生 PE/质量指标回退单期年化，季节性行业噪声大）。
+        # （否则派生 PE/质量指标回退单期年化，季节性行业噪声大）。
         ttm_metrics = load_metrics & _TTM_INPUT_METRICS
         if ttm_metrics:
             for hy, hp in dict.fromkeys(((_year - 1, _period), (_year - 1, "Q4"))):
@@ -700,13 +654,9 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
         await db.commit()
 
         # ③ 确定性判定 + 事实检查（零 LLM）：判定由 _auto_pass_judgement
-        # 按 fail/not_found/pass 三态合成。company_id 循环外一次批量解析。
-        knowledge = _create_knowledge(db) if fact_checks else None
+        # 按 fail/not_found/pass 三态合成。
         from screener.fact_checks import run_fact_checks
 
-        company_ids = (
-            await _resolve_company_ids(db, [c["ticker"] for c in candidates]) if fact_checks else {}
-        )
         # 红旗增速输入：候选层小查询（应收/存货同比），metric 缺数 → 检查 not_found
         fact_needs_growth = any(
             fc.get("check") in ("receivable_divergence", "inventory_divergence")
@@ -714,9 +664,7 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
         )
         growth_map: dict[str, dict[str, float]] = {}
         if fact_needs_growth and candidates:
-            growth_map = await _growth_inputs(
-                db, [c["ticker"] for c in candidates], _year, _period
-            )
+            growth_map = await _growth_inputs(db, [c["ticker"] for c in candidates], _year, _period)
         # 质押快照（v4-T6a）：候选层一次 IN 查询；不在表 = 无质押 = pass
         fact_needs_pledge = any(fc.get("check") == "pledge_ratio" for fc in fact_checks)
         pledge_map: dict[str, float] = {}
@@ -744,8 +692,6 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
                     fin.setdefault("pledge_ratio", pledge_map.get(cand["ticker"]))
                 fact_results = await run_fact_checks(
                     fact_checks,
-                    knowledge,
-                    company_ids.get(cand["ticker"]),
                     fin,
                     financial_type=cand.get("financial_type"),
                 )

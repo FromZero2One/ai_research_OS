@@ -30,21 +30,24 @@ class TriggerParams(BaseModel):
 
 
 _DQ_METRICS = (
-    "roe", "revenue", "net_income", "operating_cash_flow",
-    "total_assets", "roic", "fcff",
+    "roe",
+    "revenue",
+    "net_income",
+    "operating_cash_flow",
+    "total_assets",
+    "roic",
+    "fcff",
 )
 _PERIOD_RANK = {"Q1": 1, "Q2": 2, "Semi": 2, "Q3": 3, "Q4": 4, "Annual": 4}
 
 
 @router.get("/data-quality")
 async def data_quality(db: AsyncSession = Depends(get_db)):
-    """选股前置数据质量：最新财务期/指标覆盖、行情覆盖、知识库状态与告警。"""
+    """选股前置数据质量：最新财务期/指标覆盖、行情覆盖与告警。"""
     from sqlalchemy import func
     from sqlalchemy import select as sa_select
 
-    from company.models import Company
-    from document.models import Document, DocumentChunk
-    from market.models import FinancialMetric, StockPrice
+    from market.models import FinancialMetric, StockListing, StockPrice
 
     periods = (
         await db.execute(
@@ -96,11 +99,12 @@ async def data_quality(db: AsyncSession = Depends(get_db)):
             for key in _DQ_METRICS
         }
 
-    a_share = Company.ticker.op("~")(r"^(60|00)")
     company_count = int(
         (
             await db.execute(
-                sa_select(func.count()).select_from(Company).where(a_share)
+                sa_select(func.count())
+                .select_from(StockListing)
+                .where(StockListing.delist_date.is_(None))
             )
         ).scalar()
         or 0
@@ -114,28 +118,10 @@ async def data_quality(db: AsyncSession = Depends(get_db)):
     bars_count = int(
         (await db.execute(sa_select(func.count()).select_from(bar_subq))).scalar() or 0
     )
-    last_price_date = (
-        await db.execute(sa_select(func.max(StockPrice.date)))
-    ).scalar()
-
-    indexed_docs = int(
-        (
-            await db.execute(
-                sa_select(func.count())
-                .select_from(Document)
-                .where(Document.is_indexed.is_(True))
-            )
-        ).scalar()
-        or 0
-    )
-    chunks = int(
-        (await db.execute(sa_select(func.count()).select_from(DocumentChunk))).scalar() or 0
-    )
+    last_price_date = (await db.execute(sa_select(func.max(StockPrice.date)))).scalar()
 
     price_coverage = round(bars_count / company_count, 4) if company_count else 0.0
     warnings: list[str] = []
-    if indexed_docs == 0:
-        warnings.append("知识库为空：含定性标准的预设会判为“数据不足”")
     if company_count and price_coverage < 0.5:
         warnings.append(
             f"行情覆盖偏低（{bars_count}/{company_count} 只具备 ≥200 根日线），"
@@ -152,7 +138,6 @@ async def data_quality(db: AsyncSession = Depends(get_db)):
             "coverage": price_coverage,
             "last_price_date": last_price_date.isoformat() if last_price_date else None,
         },
-        "knowledge": {"indexed_documents": indexed_docs, "chunks": chunks},
         "warnings": warnings,
     }
 
@@ -171,10 +156,15 @@ async def trigger_run(
     except ValueError as e:
         return JSONResponse(status_code=422, content={"error": str(e)})
     if run is None:
-        return JSONResponse(status_code=409, content={"error": "已有筛选进行中，请等待完成后再触发"})
+        return JSONResponse(
+            status_code=409, content={"error": "已有筛选进行中，请等待完成后再触发"}
+        )
     return {
-        "id": str(run.id), "status": run.status, "criteria_hash": run.criteria_hash,
-        "mode": run.mode, "combine": run.combine_mode,
+        "id": str(run.id),
+        "status": run.status,
+        "criteria_hash": run.criteria_hash,
+        "mode": run.mode,
+        "combine": run.combine_mode,
     }
 
 
@@ -182,14 +172,20 @@ async def trigger_run(
 async def list_runs(db: AsyncSession = Depends(get_db)):
     """运行历史（最新在前）。"""
     runs = (
-        await db.execute(select(ScreenerRun).order_by(ScreenerRun.created_at.desc()).limit(50))
-    ).scalars().all()
+        (await db.execute(select(ScreenerRun).order_by(ScreenerRun.created_at.desc()).limit(50)))
+        .scalars()
+        .all()
+    )
     return {
         "runs": [
             {
-                "id": str(r.id), "status": r.status, "criteria_hash": r.criteria_hash,
-                "candidate_count": r.candidate_count, "result_count": r.result_count,
-                "report_path": r.report_path, "error": r.error,
+                "id": str(r.id),
+                "status": r.status,
+                "criteria_hash": r.criteria_hash,
+                "candidate_count": r.candidate_count,
+                "result_count": r.result_count,
+                "report_path": r.report_path,
+                "error": r.error,
                 "created_at": r.created_at.isoformat() if r.created_at else None,
                 "finished_at": r.finished_at,
             }
@@ -207,22 +203,39 @@ async def get_run(run_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
     if run is None:
         raise NotFoundError("ScreenerRun", str(run_id))
     judgements = (
-        await db.execute(
-            select(ScreenerJudgement).where(ScreenerJudgement.run_id == run_id).order_by(ScreenerJudgement.created_at)
+        (
+            await db.execute(
+                select(ScreenerJudgement)
+                .where(ScreenerJudgement.run_id == run_id)
+                .order_by(ScreenerJudgement.created_at)
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return {
-        "id": str(run.id), "status": run.status, "criteria_hash": run.criteria_hash,
-        "rules": run.rules, "candidate_count": run.candidate_count,
-        "result_count": run.result_count, "report_path": run.report_path,
-        "error": run.error, "started_at": run.started_at, "finished_at": run.finished_at,
+        "id": str(run.id),
+        "status": run.status,
+        "criteria_hash": run.criteria_hash,
+        "rules": run.rules,
+        "candidate_count": run.candidate_count,
+        "result_count": run.result_count,
+        "report_path": run.report_path,
+        "error": run.error,
+        "started_at": run.started_at,
+        "finished_at": run.finished_at,
         "judgements": [
             {
-                "ticker": j.ticker, "name": j.name, "recommend": j.recommend,
+                "ticker": j.ticker,
+                "name": j.name,
+                "recommend": j.recommend,
                 "verdict": j.verdict,
-                "reasons": j.reasons, "criteria_hits": j.criteria_hits,
-                "confidence": j.confidence, "snapshot": j.snapshot,
-                "status": j.status, "error": j.error,
+                "reasons": j.reasons,
+                "criteria_hits": j.criteria_hits,
+                "confidence": j.confidence,
+                "snapshot": j.snapshot,
+                "status": j.status,
+                "error": j.error,
             }
             for j in judgements
         ],
@@ -245,9 +258,7 @@ async def get_schedule():
         "job": job,
         "schedule": settings.SCREENER_SCHEDULE,
         "presets": [
-            t.strip()
-            for t in (settings.SCREENER_SCHEDULE_PRESETS or "").split(",")
-            if t.strip()
+            t.strip() for t in (settings.SCREENER_SCHEDULE_PRESETS or "").split(",") if t.strip()
         ],
     }
 

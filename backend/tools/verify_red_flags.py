@@ -24,8 +24,6 @@ async def main() -> None:
     from screener.service import _growth_inputs, _latest_financials
 
     checks = [
-        {"check": "audit_opinion"},
-        {"check": "litigation"},
         {
             "check": "cash_coverage",
             "metric": "cash_ratio",
@@ -39,40 +37,48 @@ async def main() -> None:
     async with managed_session() as db:
         # 商誉最高的几只 + 茅台
         top_sy = (
-            await db.execute(
-                select(FinancialMetric.ticker)
-                .where(
-                    FinancialMetric.metric_name == "goodwill_ratio",
-                    FinancialMetric.fiscal_year == 2026,
-                    FinancialMetric.fiscal_period == "Q3",
+            (
+                await db.execute(
+                    select(FinancialMetric.ticker)
+                    .where(
+                        FinancialMetric.metric_name == "goodwill_ratio",
+                        FinancialMetric.fiscal_year == 2026,
+                        FinancialMetric.fiscal_period == "Q3",
+                    )
+                    .order_by(FinancialMetric.metric_value.desc())
+                    .limit(3)
                 )
-                .order_by(FinancialMetric.metric_value.desc())
-                .limit(3)
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         tickers = ["600519", *top_sy]
         print("验证票:", tickers, flush=True)
 
         rows = (
-            await db.execute(
-                select(FinancialMetric).where(
-                    FinancialMetric.ticker.in_(tickers),
-                    FinancialMetric.fiscal_year.in_((2025, 2026)),
-                    FinancialMetric.fiscal_period.in_(("Q3",)),
-                    FinancialMetric.metric_name.in_(
-                        {
-                            "accounts_receivable",
-                            "inventory",
-                            "revenue",
-                            "goodwill_ratio",
-                            "cash_ratio",
-                            "revenue_growth",
-                            "total_assets",
-                        }
-                    ),
+            (
+                await db.execute(
+                    select(FinancialMetric).where(
+                        FinancialMetric.ticker.in_(tickers),
+                        FinancialMetric.fiscal_year.in_((2025, 2026)),
+                        FinancialMetric.fiscal_period.in_(("Q3",)),
+                        FinancialMetric.metric_name.in_(
+                            {
+                                "accounts_receivable",
+                                "inventory",
+                                "revenue",
+                                "goodwill_ratio",
+                                "cash_ratio",
+                                "revenue_growth",
+                                "total_assets",
+                            }
+                        ),
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
 
         by_ticker: dict[str, list] = {}
         for m in rows:
@@ -84,8 +90,12 @@ async def main() -> None:
             fin = _latest_financials(by_ticker.get(ticker, []))
             for g, v in growth_map.get(ticker, {}).items():
                 fin.setdefault(g, v)
-            results = await run_fact_checks(checks, None, None, fin)
-            red = [r for r in results if r["check"] in ("receivable_divergence", "inventory_divergence", "goodwill_ratio")]
+            results = await run_fact_checks(checks, fin)
+            red = [
+                r
+                for r in results
+                if r["check"] in ("receivable_divergence", "inventory_divergence", "goodwill_ratio")
+            ]
             print(f"\n{ticker}:")
             for r in red:
                 print(f"  {r['criterion']}: {r['result']} — {r['detail']}")

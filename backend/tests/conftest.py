@@ -24,14 +24,6 @@ from core.config import settings
 from core.container import Container
 from core.database import get_container, get_db
 
-# Tests don't need a real embedding model — skip the 20-30s startup warmup.
-settings.EMBEDDING_PREWARM = False
-
-# Isolate tests from the development Qdrant collection: uploaded vectors and
-# searches must never touch the dev "documents" collection (which accumulates
-# stale points across runs and crowds out fresh results).
-settings.QDRANT_COLLECTION = "documents_test"
-
 # ── Dedicated test database ─────────────────────────────────────────────
 
 TEST_DB_NAME = os.getenv("TEST_DATABASE_NAME", "airesearch_test")
@@ -75,24 +67,17 @@ def _ensure_test_db() -> None:
             conn.execute(text(f'CREATE DATABASE "{TEST_DB_NAME}"'))
     admin_engine.dispose()
 
-    # 2. Extensions + schemas (models reference e.g. company.*) then
-    #    create tables. The api.app import chain registers only part of the
-    #    metadata — import every model module (same set as alembic/env.py)
-    #    or their tables are silently missing from the test DB.
-    import company.models  # noqa: F401
+    # 2. Extensions + schemas then create tables. The api.app import chain
+    #    registers only part of the metadata — import every model module
+    #    (same set as alembic/env.py) or their tables are silently missing.
     import core.event_log  # noqa: F401
-    import document.models  # noqa: F401
     import market.models  # noqa: F401
 
     test_engine = create_engine(_sync(TEST_DATABASE_URL), pool_pre_ping=True)
     with test_engine.begin() as conn:
-        conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
         for schema in (
-            "company",
             "market",
-            "document",
-            "knowledge",
             "screener",
             "core",
             "akshare",
@@ -108,34 +93,6 @@ def _ensure_test_db() -> None:
 
 
 _ensure_test_db()
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _clean_test_qdrant_collection():
-    """Drop the test-only Qdrant collection before the session starts.
-
-    Without this, points uploaded by previous test runs linger in Qdrant and
-    crowd out freshly indexed chunks from the top-k dense results.
-    """
-    import asyncio
-
-    from qdrant_client import AsyncQdrantClient
-
-    async def _drop() -> None:
-        client = AsyncQdrantClient(
-            host=settings.QDRANT_HOST,
-            port=settings.QDRANT_PORT,
-        )
-        try:
-            collections = await client.get_collections()
-            names = {c.name for c in collections.collections}
-            if settings.QDRANT_COLLECTION in names:
-                await client.delete_collection(settings.QDRANT_COLLECTION)
-        finally:
-            await client.close()
-
-    asyncio.run(_drop())
-    yield
 
 
 # ── Test async engine with NullPool (avoids asyncpg event-loop conflict) ─
@@ -183,14 +140,11 @@ cleanup_engine = create_engine(sync_url, pool_pre_ping=True)
 
 
 ALL_TABLES = [
-    "company.companies",
     "market.stock_prices",
     "market.financial_metrics",
     "market.data_freshness",
     "market.stock_industry",
     "market.stock_pledge",
-    "document.documents",
-    "document.document_chunks",
     "core.event_log",
     "screener.screener_judgements",
     "screener.run_outcomes",
@@ -217,34 +171,6 @@ def _disable_background_tasks(monkeypatch: pytest.MonkeyPatch):
         return True
 
     monkeypatch.setattr("core.background.spawn_bg", _noop)
-
-
-@pytest.fixture(autouse=True)
-def _fake_embedding(monkeypatch: pytest.MonkeyPatch):
-    """Replace the embedding model with a deterministic fake.
-
-    Tests must never depend on a real Ollama/sentence-transformers install:
-    document indexing and knowledge search only need consistent vectors
-    (same text → same vector) for storage + retrieval.
-    """
-
-    class _FakeEmbedding:
-        @property
-        def dimension(self) -> int:
-            return 8
-
-        async def embed(self, texts: list[str]) -> list[list[float]]:
-            return [[float((len(t) * (i + 1)) % 100) / 100 for i in range(8)] for t in texts]
-
-        async def embed_query(self, text: str) -> list[float]:
-            return (await self.embed([text]))[0]
-
-    def _factory() -> _FakeEmbedding:
-        return _FakeEmbedding()
-
-    monkeypatch.setattr("core.adapters.embedding.create_embedding", _factory)
-    monkeypatch.setattr("document.service.create_embedding", _factory)
-    monkeypatch.setattr("knowledge.service.create_embedding", _factory)
 
 
 @pytest.fixture(autouse=True)

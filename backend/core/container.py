@@ -22,16 +22,7 @@ if TYPE_CHECKING:
     from market.service.freshness_service import FreshnessService
 
 from core.interfaces import (
-    CompanyService as CompanyServiceProtocol,
-)
-from core.interfaces import (
-    DocumentService as DocumentServiceProtocol,
-)
-from core.interfaces import (
     FinancialService as FinancialServiceProtocol,
-)
-from core.interfaces import (
-    KnowledgeService as KnowledgeServiceProtocol,
 )
 from core.interfaces import (
     PriceService as PriceServiceProtocol,
@@ -54,9 +45,6 @@ class Container:
         self._financial: FinancialServiceProtocol | None = None
         self._search: SearchServiceProtocol | None = None
         self._freshness: FreshnessService | None = None
-        self._knowledge: KnowledgeServiceProtocol | None = None
-        self._company: CompanyServiceProtocol | None = None
-        self._document: DocumentServiceProtocol | None = None
         self._screener: ScreenerServiceProtocol | None = None
 
     @property
@@ -90,40 +78,6 @@ class Container:
 
             self._freshness = FreshnessService(self.session)
         return self._freshness
-
-    @property
-    def knowledge_service(self) -> KnowledgeServiceProtocol:
-        if self._knowledge is None:
-            import importlib.util
-
-            from knowledge.service import KnowledgeService
-
-            # Cross-encoder re-ranker improves precision on top of hybrid RRF, but
-            # it needs sentence-transformers + a cached model. Without them every
-            # search wastes time on a failed model load, so gate on availability.
-            has_reranker = (
-                importlib.util.find_spec("sentence_transformers") is not None
-            )
-            self._knowledge = KnowledgeService(
-                self.session, use_reranker=has_reranker
-            )
-        return self._knowledge
-
-    @property
-    def company_service(self) -> CompanyServiceProtocol:
-        if self._company is None:
-            from company.service import CompanyService
-
-            self._company = CompanyService(self.session)
-        return self._company
-
-    @property
-    def document_service(self) -> DocumentServiceProtocol:
-        if self._document is None:
-            from document.service import DocumentService
-
-            self._document = DocumentService(self.session)
-        return self._document
 
     @property
     def screener_service(self) -> ScreenerServiceProtocol:

@@ -333,7 +333,6 @@ function viewDetail(run: ScreenerRunSummary) {
             {{ dataQuality.prices.tickers_with_200_bars }}/{{ dataQuality.prices.companies }} 只
             （{{ formatPct(dataQuality.prices.coverage) }}）
           </div>
-          <div><span class="text-secondary">知识库：</span>{{ dataQuality.knowledge.indexed_documents }} 文档 / {{ dataQuality.knowledge.chunks }} 切片</div>
           <div><span class="text-secondary">最新行情：</span>{{ dataQuality.prices.last_price_date || '-' }}</div>
         </div>
         <div class="dq-metrics">

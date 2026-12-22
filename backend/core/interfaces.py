@@ -6,76 +6,10 @@ each module's adapter sub-package.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from market.domain import FinancialMetricEntry
-
-# ──  Embedding  ──────────────────────────────────────────────────────
-
-
-@runtime_checkable
-class EmbeddingModel(Protocol):
-    """Interface for text embedding models."""
-
-    @property
-    def dimension(self) -> int: ...
-
-    async def embed(self, texts: list[str]) -> list[list[float]]: ...
-
-    async def embed_query(self, text: str) -> list[float]: ...
-
-
-# ──  Vector Store  ───────────────────────────────────────────────────
-
-
-@dataclass
-class VectorRecord:
-    id: str
-    vector: list[float]
-    payload: dict
-    score: float | None = None
-
-
-@runtime_checkable
-class VectorStore(Protocol):
-    """Interface for vector databases (Qdrant, etc.)."""
-
-    async def upsert(self, collection: str, records: list[VectorRecord]) -> None: ...
-
-    async def search(
-        self,
-        collection: str,
-        vector: list[float],
-        top_k: int = 10,
-        score_threshold: float | None = None,
-        filter_: dict | None = None,
-    ) -> list[VectorRecord]: ...
-
-    async def delete(self, collection: str, ids: list[str]) -> None: ...
-
-    async def create_collection(self, collection: str, dimension: int) -> None: ...
-
-
-# ──  Document Parser  ────────────────────────────────────────────────
-
-
-@dataclass
-class ParsedDocument:
-    text: str
-    metadata: dict
-    chunks: list[str] | None = None
-
-
-@runtime_checkable
-class DocumentParser(Protocol):
-    """Interface for parsing raw documents into text."""
-
-    async def parse(self, content: bytes, filename: str) -> ParsedDocument: ...
-
-    def supported_extensions(self) -> set[str]: ...
-
 
 # ──  Market sub-services  ──────────────────────────────────────────────
 
@@ -122,29 +56,6 @@ class SearchService(Protocol):
     async def list_available_symbols(self, limit: int = 100) -> list[dict]: ...
 
 
-# ──  Knowledge  ────────────────────────────────────────────────────────
-
-
-@runtime_checkable
-class KnowledgeService(Protocol):
-    """Interface for hybrid RAG retrieval (dense + sparse)."""
-
-    async def search(
-        self,
-        query: str,
-        top_k: int = 10,
-        doc_type: str | None = None,
-        min_score: float = 0.0,
-    ) -> list[Any]: ...
-
-    async def search_by_document(
-        self,
-        query: str,
-        document_id: str,
-        top_k: int = 5,
-    ) -> list[Any]: ...
-
-
 @runtime_checkable
 class ScreenerService(Protocol):
     """Interface for deterministic stock screener orchestration."""
@@ -152,51 +63,3 @@ class ScreenerService(Protocol):
     async def trigger_run(self, params: dict) -> Any:
         """手动触发一次筛选（presets 模式）；已有进行中运行时返回 None。"""
         ...
-
-
-# ── Remaining business services (containerized in B7) ────────────────────
-
-
-@runtime_checkable
-class CompanyService(Protocol):
-    """Interface for read-only company lookup (CRUD/thesis retired)."""
-
-    async def search(
-        self,
-        query: str | None = None,
-        skip: int = 0,
-        limit: int = 50,
-    ) -> tuple[list[Any], int]: ...
-
-
-@runtime_checkable
-class DocumentService(Protocol):
-    """Interface for document lifecycle: ingest → parse → chunk → embed → index."""
-
-    async def process_upload(
-        self,
-        file_bytes: bytes,
-        filename: str,
-        title: str | None = None,
-        doc_type: str | None = None,
-        company_id: Any | None = None,
-    ) -> Any: ...
-
-    async def create(self, **kwargs) -> Any: ...
-
-    async def get(self, document_id: Any) -> Any: ...
-
-    async def search(
-        self,
-        query: str | None = None,
-        doc_type: str | None = None,
-        company_id: Any | None = None,
-        is_indexed: bool | None = None,
-        skip: int = 0,
-        limit: int = 50,
-    ) -> tuple[list[Any], int]: ...
-
-    async def delete(self, document_id: Any) -> None: ...
-
-
-# ── Remaining business services (containerized in B7) ────────────────────

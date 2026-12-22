@@ -11,6 +11,16 @@ metadata:
 `E:\Project\ai_research_OS\`（Windows；旧机器路径 /home/wsm/codes/... 已废弃）
 
 ## 变更日志
+- **2026-12-22（company / document / knowledge 三模块下线，八次简化）**:
+  - 删除 `backend/company/`、`backend/document/`、`backend/knowledge/`；删除 `core/adapters/{embedding,pdf_parser,reranker,vector_store}.py` 与对应配置/接口/容器项/路由；`scripts/seed_data.py` 删除。
+  - 删除事实检查审计意见/诉讼（`fact_checks.py` 仅剩财务五项，签名 `run_fact_checks(checks, financials, financial_type=None)`）、预设种子同步清理；删除覆盖矩阵 `get_coverage_matrix` 与 `GET /market/freshness/coverage`；市场搜索与 data-quality 改查 `market.stock_listing`；`pool.filter_pool` 去 watchlist 分支。
+  - 迁移 `e6d2a8b4c1f3` 已执行：drop `company`/`document`/`knowledge` schema 与表；`criteria_presets.qualitative` 剔除 audit_opinion/litigation（深度价值 qualitative 5、金融价值 2）。head = `e6d2a8b4c1f3`。
+  - 前端删 Documents 视图/路由/侧边栏/命令面板、文档与公司 hooks、Market 覆盖矩阵卡片、Screener 知识库行；`npm run build` 通过。
+  - 依赖与容器：`pyproject.toml` 去 pgvector/ollama/qdrant-client/rank-bm25/pymupdf/pdfplumber/markdown/jieba/python-multipart/python-jose/passlib；`docker-compose.yml`/`init.sql` 去 qdrant 与三 schema；`airesearch-qdrant` 容器与 `docker_qdrant_data` 卷已删；`.env` 清 QDRANT/OLLAMA/UPLOAD_DIR。
+  - 工具：`check_kb_hit`/`fetch_cninfo_reports`/`index_pending_parallel`/`upload_reports` 归档 `tools/archive/`；`run_backtest_queue.py` 去 Company 票池、直接用本地全市场票池；`ingest_main_board_batch.py` 改读 `market.stock_listing`。
+  - 验证：变更文件 ruff check/format 通过；`pytest -q` **413 passed, 2 skipped**（约 13 分钟）；`import api.app` 通过；`alembic upgrade head` 成功；`frontend npm run build` 成功。文档（AGENTS/README/USAGE/ARCHITECTURE/backend+frontend README/tools README）同步。
+  - 未提交未推送（上一提交 `8b47300` 仍在 main 领先远端 1）。`openai`/`langgraph` 依赖本次保留。
+
 - **2026-12-14（WP-C 全量重灌 + 整表换名完成，价表已切到新口径）**:
   - 走方案 B（新建表灌完再换名）：`CREATE TABLE market.stock_prices_new (LIKE market.stock_prices INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`（列逐字复制、**索引一个不带**）→ `COPY` 灌数 → `build-indexes` 用 `stg_` 前缀建回 4 个索引 → `verify` → 一个事务里只做 10 次改名。旧表留 `market.stock_prices_old`（索引改名 `*_old`），`tools/rebuild_price_table.py rollback --yes` 反向改名回退（swap↔rollback 往返已在测试库真跑过）。
   - 规模与耗时：**13,647,707 行 / 5,222 只 / 2010-01-04~2026-12-11**；取数 49 分钟（3 分片并行、约 100 只/分钟）+ 建索引 **4.7 分钟**。对照原地重灌实测 60-90 行/秒（1200 万行≈两天）——收益全部来自「装载期不建索引 + COPY 顺序追加 + `maintenance_work_mem=1GB` 免外排」。
@@ -241,19 +251,19 @@ metadata:
 > 2026-10-25 及更早的完成度/下一步/复盘/环境快照已移入 `memory/archive/ai-research-os-session-2026-10-snapshot.md`（已过时，仅供回溯）。
 
 ### 定位与架构
-- 个人价值投资清单生成器（单用户本地、无认证）；FastAPI `:8000` + Vue 3/Vite `:5173`；PostgreSQL 多 schema + Qdrant + Redis `:6380` + Ollama embedding（仅 embedding）；**全系统零 LLM**。
-- 核心链路：presets 触发 → `pool` 卫生过滤 → 确定性初筛（49 指标，行业隔离 + 行业相对排名）→ `fact_checks`（7 检查器，三态 verdict）→ 三段 Markdown 报告。
+- 个人价值投资清单生成器（单用户本地、无认证）；FastAPI `:8000` + Vue 3/Vite `:5173`；PostgreSQL 多 schema（`market`/`core`/`screener`）+ Redis `:6380`；**全系统零 LLM、零 embedding、零向量库**（2026-12-22 起）。
+- 核心链路：presets 触发 → `pool` 卫生过滤 → 确定性初筛（49 指标，行业隔离 + 行业相对排名）→ `fact_checks`（财务五项：cash_coverage/pledge_ratio/receivable_divergence/inventory_divergence/goodwill_ratio，三态 verdict）→ 三段 Markdown 报告。
 - 调度 5 个 job：`market_data_update` / `financial_data_update` / `screener_schedule`（默认 `financial,value`）/ `outcomes_backfill` / `pledge_snapshot`。
 
 ### 数据与迁移现状（2026-12-16 完成）
 - `market.stock_prices`：13,817,300 行 / 5,279 只（含 57 只退市票），2010-01-04 ~ 2026-12-11；`close` 不复权 / `adjusted_close` 后复权 / `outstanding_share` 流通股本。
 - 回测口径：双口径结算、覆盖率闸门 90%、起始日闸门 2010-09-01、基准 H00300 全收益、逐日流通股本市值、总市值 = close × PIT 总股本（`net_income/eps` 反推）、卫生过滤（停牌/低换手/小市值/次新/退市）、行业历史 `stock_industry_history`（12,944 条，`industry_on(rdate)`）。
-- 迁移 head：`e5c1f7a9b3d2`（43 版本线性链；4 张 screener 遗留表 2026-12-22 以迁移删除，删前备份 `backups/legacy_screener_tables_*.json`）；历史遗留表备份 `backups/legacy_tables_20261216.json`。
-- 年报知识库：103 份 / 55,135 切片。
+- 迁移 head：`e6d2a8b4c1f3`（44 版本线性链；2026-12-22 删 company/document/knowledge schema 与预设清理）；4 张 screener 遗留表 2026-12-22 以迁移删除，删前备份 `backups/legacy_screener_tables_*.json`；历史遗留表备份 `backups/legacy_tables_20261216.json`。
+- 年报知识库：已随 2026-12-22 下线删除（原 103 份 / 55,135 切片）。
 
 ### 环境要点（本机 Windows）
 - 启动：`start-dev.cmd`（docker + 后端 + 前端）；后端必须带 `--reload`（Windows Proactor 事件循环 WinError 64）。
-- 测试：`cd backend && .venv\Scripts\python -m pytest -q`；conftest 自动建 `airesearch_test` 库并拒绝开发库，Qdrant 用 `documents_test`，embedding 用假向量；**测试与实盘运行不要并发**。
+- 测试：`cd backend && .venv\Scripts\python -m pytest -q`；conftest 自动建 `airesearch_test` 库并拒绝开发库，无 Qdrant/embedding 依赖；**测试与实盘运行不要并发**（2026-12-22：413 passed, 2 skipped）。
 - 前端类型检查闸门：`cd frontend && npm run build`（vue-tsc -b）。
 - ruff 只对改动文件跑（全仓历史债勿动）。
 
@@ -266,7 +276,7 @@ metadata:
 
 ### 下一步候选
 - **WP-F**：用修复后的可信口径重跑 8 套预设回测，重裁 `PRESET_EVIDENCE` 与定时默认预设。
-- 历史 ST 过滤 + 退市票覆盖核对；embedding 失败静默返回零向量改显式降级。
+- 历史 ST 过滤 + 退市票覆盖核对；akshare 子进程超时控制（详见 ARCHITECTURE §9）。
 
 ## 相关文档
 - **启动命令** → [`USAGE.md`](../USAGE.md)「服务启动与停止」

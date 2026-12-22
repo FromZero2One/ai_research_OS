@@ -1,12 +1,17 @@
 # Codebase Notes — learned 2026-11-24 (learn-codebase full read)
 
+> **注意：本文件是 2026-11-24 的历史快照，许多细节已过时。**
+> 2026-12-22 起现状：`company` / `document` / `knowledge` 模块、schema 与 Qdrant/embedding/Ollama 依赖已全部删除；只剩 `market` + `screener` + `core`/`api`；全系统零 LLM、零 embedding、零向量库；任务队列、事件查询、比率/估值分位、公司中心、文档/知识库前端均已退役。
+> 当前权威说明请以 `AGENTS.md`、`README.md`、`USAGE.md`、`backend/README.md`、`docs/ARCHITECTURE.md`、`memory/ai-research-os-session.md` 为准。
+> 下文仅作历史回溯参考（其中 LLM 深判、company/document/knowledge、Qdrant/Ollama、task_manager、覆盖矩阵、Judge、webhook 等描述均已失效）。
+
 Every source file under `backend/` and `frontend/src/` was read in full (six parallel readers + project docs). This file is the consolidated, fact-grounded reference. See also `README.md`, `USAGE.md`, `backend/README.md`, and the progress snapshot in this directory.
 
 ## What the system is
 
 Personal AI value-investment screener for A-shares. **"Screener First, not AI First"**: data + deterministic rules do the screening; the LLM only does evidence-backed deep judgement of qualitative criteria. 2026-11-24 slimming deleted research/portfolio/AI-center/dashboard code (DB tables kept).
 
-Stack: FastAPI (`backend/`, uv venv at `backend/.venv`) + Vue 3/Vite (`frontend/`). Infra: Postgres :5432, Qdrant :6333, Redis :6380. One Postgres schema per module: `company`, `market`, `document`, `core`, `screener` (+ leftover research/portfolio/ai schemas, code deleted). LLM = DeepSeek via OpenAI-compatible endpoint (`LLM_PROVIDER=openai` in `.env`); embedding = Ollama `bge-m3` (1024-dim, `OLLAMA_NUM_PARALLEL=4`). No auth by design (single-user local tool).
+Stack: FastAPI (`backend/`, uv venv at `backend/.venv`) + Vue 3/Vite (`frontend/`). Infra: Postgres :5432, Redis :6380（Qdrant 已于 2026-12-22 删除）. Active schemas: `market`, `core`, `screener`（company/document/knowledge 与 research/portfolio/ai 已删除）. 无 LLM / 无 embedding. No auth by design (single-user local tool).
 
 **Dependency rule: up only.** company → market/document → knowledge → screener. Knowledge has no own schema (reuses `document` tables). Market is the ONLY source of numbers; documents/knowledge carry qualitative text only; `structured_facts`-style cross-validation is not on the report path (research module gone).
 

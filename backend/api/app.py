@@ -23,15 +23,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 # ── Register all ORM models ────────────────────────────────────────────
-# Routers resolve services lazily via the DI container. company/market/screener
-# models are imported explicitly here; core.event_log / document.models reach
-# Base.metadata via transitive imports (routes → container → services) — the
-# test suite's create_all verifies the set is complete. Keep the explicit list
-# in sync with alembic/env.py when adding modules.
-import company.models  # noqa: F401  # 注册模型到 Base.metadata
+# Routers resolve services lazily via the DI container. market/screener
+# models are imported explicitly here; core.event_log reaches Base.metadata
+# via transitive imports — the test suite's create_all verifies the set is
+# complete. Keep the explicit list in sync with alembic/env.py.
 import market.models  # noqa: F401
 import screener.models  # noqa: F401
-from company.routes import router as company_router
 from core.config import settings
 from core.exceptions import (
     AIResearchOSError,
@@ -45,8 +42,6 @@ from core.exceptions import (
 )
 from core.logging import configure_logging, logger
 from core.scheduler_routes import router as scheduler_router
-from document.routes import router as document_router
-
 from market.routes.financial_routes import router as market_financial_router
 from market.routes.freshness_routes import router as market_freshness_router
 from market.routes.price_routes import router as market_price_router
@@ -60,8 +55,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
     configure_logging()
     logger.info("Starting %s v%s", settings.APP_NAME, settings.APP_VERSION)
 
-    # Startup: verify DB connection, create vector collections, schedule jobs
-    from core.adapters.embedding import create_embedding
+    # Startup: verify DB connection and schedule jobs
     from core.database import async_session_factory, engine
 
     try:
@@ -70,15 +64,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
         logger.info("Database connection verified")
     except Exception as e:
         logger.warning("Database not available at startup: %s", e)
-
-    # Pre-warm embedding model (lazy — runs in background, doesn't block startup)
-    if settings.EMBEDDING_PREWARM:
-        try:
-            embedder = create_embedding()
-            _ = await embedder.embed(["warmup"])
-            logger.info("Embedding model ready: dim=%d", embedder.dimension)
-        except Exception as e:
-            logger.debug("Embedding model lazy-load deferred: %s", e)
 
     # DI container — routes use `request.app.state.container` or the
     # `get_container` dependency to resolve services.
@@ -225,12 +210,10 @@ def create_app() -> FastAPI:
 
     # ── Register module routers ───────────────────────────────────
 
-    app.include_router(company_router, prefix="/api/v1")
     app.include_router(market_price_router, prefix="/api/v1")
     app.include_router(market_financial_router, prefix="/api/v1")
     app.include_router(market_search_router, prefix="/api/v1")
     app.include_router(market_freshness_router, prefix="/api/v1")
-    app.include_router(document_router, prefix="/api/v1")
     app.include_router(scheduler_router, prefix="/api/v1")
     app.include_router(screener_router, prefix="/api/v1")
 

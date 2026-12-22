@@ -1,4 +1,4 @@
-"""Stock search service — PG Companies 表检索（用户的研究宇宙）。"""
+"""Stock search service — PG market.stock_listing 表检索。"""
 
 from __future__ import annotations
 
@@ -7,23 +7,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class SearchService:
-    """Search stocks by code/name in the PostgreSQL Companies table.
+    """Search stocks by code/name in market.stock_listing.
 
-    搜索范围即用户已录入的公司（A/HK/US）。全市场股票列表检索随
-    akshare MySQL 镜像层一并移除——个人研究工具的搜索对象是自建公司库。
+    搜索范围是全市场 A 股上市清单（代码 + 名称）。
     """
 
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
     async def search_stocks(self, query: str, limit: int = 20) -> list[dict]:
-        """Search companies by code or name."""
-        from company.models import Company
+        """Search stocks by code or name."""
+        from market.models import StockListing
 
         stmt = (
-            select(Company)
-            .where((Company.ticker.ilike(f"%{query}%")) | (Company.name.ilike(f"%{query}%")))
+            select(StockListing.ticker, StockListing.name)
+            .where(
+                StockListing.delist_date.is_(None),
+                (StockListing.ticker.ilike(f"%{query}%")) | (StockListing.name.ilike(f"%{query}%")),
+            )
             .limit(limit)
         )
         rows = await self.session.execute(stmt)
-        return [{"symbol": c.ticker, "name": c.name} for c in rows.scalars().all()]
+        return [{"symbol": ticker, "name": name or ""} for ticker, name in rows.all()]

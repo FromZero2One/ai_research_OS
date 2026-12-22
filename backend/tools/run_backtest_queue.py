@@ -208,30 +208,8 @@ async def prepare_shared_data(
             "请把起点定在 2010-09-01 及之后；需要更早窗口先补 2005-2010 历史源"
         )
 
-    from company.models import Company
-
-    MIN_ACTIVE_UNIVERSE = 100
-    active = set(
-        (await db.execute(select(Company.ticker).where(Company.is_active.is_(True))))
-        .scalars()
-        .all()
-    )
-    market = set(await backtest_data.fetch_all_tickers(start, end, db=db))
-    if len(active) >= MIN_ACTIVE_UNIVERSE:
-        overlap = active & market
-        if len(overlap) >= MIN_ACTIVE_UNIVERSE:
-            tickers = sorted(overlap)
-            logger.info("票池=活跃公司 ∩ 本地价表票池：%d 只", len(tickers))
-        else:
-            tickers = sorted(market)
-            logger.info(
-                "活跃公司与外部日线交集过小（%d 只），改用全市场：%d 只",
-                len(overlap),
-                len(market),
-            )
-    else:
-        tickers = sorted(market)
-        logger.info("活跃公司票池过小（%d 只），改用全市场票池：%d 只", len(active), len(market))
+    tickers = sorted(await backtest_data.fetch_all_tickers(start, end, db=db))
+    logger.info("票池=全市场本地价表票池：%d 只", len(tickers))
 
     # 默认只读本地表：外部 MySQL 是前复权口径（close 即复权价、无流通股本），
     # 落库走「同票先删再插」，对已按新口径重灌的票会直接毁掉它的历史序列。

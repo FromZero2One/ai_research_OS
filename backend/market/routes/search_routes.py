@@ -1,4 +1,4 @@
-"""Search endpoints — stock search by code/name (PG Companies table)."""
+"""Search endpoints — stock search by code/name (market.stock_listing)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ async def search_stocks(
     limit: int = Query(20, le=100),
     container: Container = Depends(get_container),
 ):
-    """Search companies by code or Chinese name."""
+    """Search stocks by code or Chinese name."""
     svc = container.search_service
     results = await svc.search_stocks(query, limit)
     return {"query": query, "count": len(results), "results": results}

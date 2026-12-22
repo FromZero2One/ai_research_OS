@@ -57,18 +57,15 @@ def board_of(ticker: str) -> str | None:
 def filter_pool(
     spot: list[dict],
     pool: dict,
-    watched_tickers: set[str],
     excluded_out: dict[str, int] | None = None,
 ) -> list[dict]:
-    """按股票池声明过滤全市场快照（先做风险卫生，再做板块/自选过滤）。
+    """按股票池声明过滤全市场快照（先做风险卫生，再按板块过滤）。
 
     spot 项结构：{ticker, name, price, turnover, market_cap(总市值), float_market_cap(流通市值)}；
     pool 为 rules.stock_pool（type + 可选 tickers）；
-    watchlist 池 = 自选公司（watched_tickers）∪ 文档内列出的 tickers，文档声明优先。
     excluded_out 可选，用于统计各原因排除数量（报告展示）。
     """
     pool_type = pool.get("type", "all")
-    extra = set(pool.get("tickers") or [])
     stats = excluded_out if excluded_out is not None else {}
     for key in _HYGIENE_KEYS:
         stats.setdefault(key, 0)
@@ -85,11 +82,6 @@ def filter_pool(
             stats[reason] += 1
             continue
 
-        if pool_type == "all":
-            out.append(item)
-        elif pool_type == "watchlist":
-            if item["ticker"] in watched_tickers or item["ticker"] in extra:
-                out.append(item)
-        elif board == pool_type:
+        if pool_type == "all" or board == pool_type:
             out.append(item)
     return out

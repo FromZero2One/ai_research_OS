@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-pytestmark = pytest.mark.fast
-
 from screener.pool import board_of, filter_pool
+
+pytestmark = pytest.mark.fast
 
 
 def _spot(*tickers: str) -> list[dict]:
@@ -19,8 +19,11 @@ def _spot(*tickers: str) -> list[dict]:
 
 def _item(ticker: str, name: str, price=10.0, turnover=1.5, market_cap=1e11) -> dict:
     return {
-        "ticker": ticker, "name": name,
-        "price": price, "turnover": turnover, "market_cap": market_cap,
+        "ticker": ticker,
+        "name": name,
+        "price": price,
+        "turnover": turnover,
+        "market_cap": market_cap,
     }
 
 
@@ -42,26 +45,22 @@ class TestBoardOf:
 
 class TestFilterPool:
     def test_all(self):
-        out = filter_pool(_spot("600519", "300750", "688981", "AAPL"), {"type": "all", "tickers": []}, set())
+        out = filter_pool(
+            _spot("600519", "300750", "688981", "AAPL"), {"type": "all", "tickers": []}
+        )
         assert [c["ticker"] for c in out] == ["600519", "300750", "688981"]
 
     def test_main_only(self):
-        out = filter_pool(_spot("600519", "300750"), {"type": "main", "tickers": []}, set())
+        out = filter_pool(_spot("600519", "300750"), {"type": "main", "tickers": []})
         assert [c["ticker"] for c in out] == ["600519"]
 
     def test_chinext_only(self):
-        out = filter_pool(_spot("600519", "300750"), {"type": "chinext", "tickers": []}, set())
+        out = filter_pool(_spot("600519", "300750"), {"type": "chinext", "tickers": []})
         assert [c["ticker"] for c in out] == ["300750"]
 
     def test_star_only(self):
-        out = filter_pool(_spot("600519", "688981"), {"type": "star", "tickers": []}, set())
+        out = filter_pool(_spot("600519", "688981"), {"type": "star", "tickers": []})
         assert [c["ticker"] for c in out] == ["688981"]
-
-    def test_watchlist_union(self):
-        """watchlist 池 = 自选公司 ∪ 文档内列出 ticker。"""
-        pool = {"type": "watchlist", "tickers": ["688981"]}
-        out = filter_pool(_spot("600519", "688981", "300750"), pool, {"600519"})
-        assert sorted(c["ticker"] for c in out) == ["600519", "688981"]
 
 
 class TestPoolHygiene:
@@ -73,7 +72,7 @@ class TestPoolHygiene:
             _item("600519", "贵州茅台"),
         ]
         stats: dict[str, int] = {}
-        out = filter_pool(items, {"type": "all"}, set(), excluded_out=stats)
+        out = filter_pool(items, {"type": "all"}, excluded_out=stats)
         assert [c["ticker"] for c in out] == ["600519"]
         assert stats["st"] == 3
 
@@ -85,7 +84,7 @@ class TestPoolHygiene:
             _item("600519", "贵州茅台"),
         ]
         stats: dict[str, int] = {}
-        out = filter_pool(items, {"type": "all"}, set(), excluded_out=stats)
+        out = filter_pool(items, {"type": "all"}, excluded_out=stats)
         assert [c["ticker"] for c in out] == ["600519"]
         assert stats["suspended"] == 1
         assert stats["low_liquidity"] == 1

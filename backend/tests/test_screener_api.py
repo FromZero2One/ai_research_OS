@@ -8,13 +8,17 @@ from fastapi.testclient import TestClient
 from screener.models import ScreenerJudgement, ScreenerRun
 
 SPOT = [
-    {"ticker": "600519", "name": "贵州茅台", "price": 1500.0, "turnover": 0.3, "market_cap": 1.88e12},
+    {
+        "ticker": "600519",
+        "name": "贵州茅台",
+        "price": 1500.0,
+        "turnover": 0.3,
+        "market_cap": 1.88e12,
+    },
     {"ticker": "300750", "name": "宁德时代", "price": 200.0, "turnover": 1.0, "market_cap": 8.8e11},
 ]
 
-QUANT_RULES = [
-    {"metric": "price", "op": "<", "value": 1000.0, "missing_data_policy": "exclude"}
-]
+QUANT_RULES = [{"metric": "price", "op": "<", "value": 1000.0, "missing_data_policy": "exclude"}]
 
 
 def _create_preset(qualitative=None) -> str:
@@ -30,8 +34,11 @@ def _create_preset(qualitative=None) -> str:
         async with test_async_engine.connect() as conn:
             session = AsyncSession(bind=conn, expire_on_commit=False)
             preset = CriteriaPreset(
-                name="低价优质", description="价格低于 1000",
-                style_tag="core", quant_rules=QUANT_RULES, qualitative=qualitative or [],
+                name="低价优质",
+                description="价格低于 1000",
+                style_tag="core",
+                quant_rules=QUANT_RULES,
+                qualitative=qualitative or [],
             )
             session.add(preset)
             await session.commit()
@@ -46,8 +53,10 @@ def _create_preset(qualitative=None) -> str:
 def preset_payload() -> dict:
     """presets 模式触发 body（唯一合法入口）。"""
     return {
-        "mode": "presets", "pool": "all",
-        "preset_ids": [_create_preset()], "combine": "union",
+        "mode": "presets",
+        "pool": "all",
+        "preset_ids": [_create_preset()],
+        "combine": "union",
     }
 
 
@@ -64,9 +73,6 @@ def screener_env(monkeypatch):
 
 
 def _async(value):
-    import asyncio
-
-    future = asyncio.get_event_loop().create_future() if False else None
     # 简单 awaitable 包装
     class _A:
         def __await__(self):
@@ -181,7 +187,8 @@ class TestSchedule:
         resp = client.get("/api/v1/screener/data-quality")
         assert resp.status_code == 200
         data = resp.json()
-        assert "financial" in data and "prices" in data and "knowledge" in data
+        assert "financial" in data and "prices" in data
+        assert "knowledge" not in data
         assert isinstance(data["warnings"], list)
         # 测试库被清空 → 财务库为空，应给出告警
         assert data["financial"]["period"] is None
@@ -223,8 +230,11 @@ class TestDeterministicJudgement:
                 session = AsyncSession(bind=conn, expire_on_commit=False)
                 session.add(
                     FinancialMetric(
-                        ticker=ticker, metric_name=metric, metric_value=value,
-                        fiscal_year=year, fiscal_period=period,
+                        ticker=ticker,
+                        metric_name=metric,
+                        metric_value=value,
+                        fiscal_year=year,
+                        fiscal_period=period,
                     )
                 )
                 await session.commit()
@@ -235,15 +245,17 @@ class TestDeterministicJudgement:
     def _fact_preset_payload(self) -> dict:
         pid = _create_preset(
             qualitative=[
-                {"type": "fact_check", "check": "cash_coverage",
-                 "threshold": 1.0, "metric": "cash_ratio"},
+                {
+                    "type": "fact_check",
+                    "check": "cash_coverage",
+                    "threshold": 1.0,
+                    "metric": "cash_ratio",
+                },
             ]
         )
         return {"mode": "presets", "pool": "all", "preset_ids": [pid], "combine": "union"}
 
-    def test_fact_fail_rejects_and_persists(
-        self, client: TestClient, screener_env
-    ):
+    def test_fact_fail_rejects_and_persists(self, client: TestClient, screener_env):
         self._seed_financial("300750", "cash_ratio", 0.5)  # 低于阈值 1.0 → fail
         resp = client.post("/api/v1/screener/runs", json=self._fact_preset_payload())
         assert resp.status_code == 201, resp.text
@@ -270,18 +282,30 @@ class TestDeterministicJudgement:
             async with test_async_engine.connect() as conn:
                 session = AsyncSession(bind=conn, expire_on_commit=False)
                 run = ScreenerRun(
-                    criteria_hash="legacy", criteria_text="历史运行",
-                    mode="presets", preset_ids=[], combine_mode="union",
-                    pool_override="all", status="completed",
-                    candidate_count=1, result_count=1,
+                    criteria_hash="legacy",
+                    criteria_text="历史运行",
+                    mode="presets",
+                    preset_ids=[],
+                    combine_mode="union",
+                    pool_override="all",
+                    status="completed",
+                    candidate_count=1,
+                    result_count=1,
                 )
                 session.add(run)
                 await session.flush()
                 session.add(
                     ScreenerJudgement(
-                        run_id=run.id, ticker="600519", name="贵州茅台",
-                        recommend=True, verdict="recommend", reasons=[],
-                        criteria_hits=[], confidence=1.0, snapshot={}, status="ok",
+                        run_id=run.id,
+                        ticker="600519",
+                        name="贵州茅台",
+                        recommend=True,
+                        verdict="recommend",
+                        reasons=[],
+                        criteria_hits=[],
+                        confidence=1.0,
+                        snapshot={},
+                        status="ok",
                     )
                 )
                 await session.commit()
@@ -314,9 +338,7 @@ class TestTriggerValidation:
         assert client.post("/api/v1/screener/runs", json={}).status_code == 422
 
     def test_freeform_mode_422(self, client: TestClient):
-        resp = client.post(
-            "/api/v1/screener/runs", json={"mode": "freeform", "preset_ids": ["x"]}
-        )
+        resp = client.post("/api/v1/screener/runs", json={"mode": "freeform", "preset_ids": ["x"]})
         assert resp.status_code == 422
 
 

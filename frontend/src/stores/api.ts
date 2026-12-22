@@ -78,88 +78,11 @@ export function useCreate<TResult, TBody = any>(url: string, invalidateKeys?: st
   })
 }
 
-// ── Companies（仅保留只读列表：文档中心「关联公司」下拉用）──
-export interface Company {
-  id: string; ticker: string; name: string
-  description: string | null; sector: string | null; industry: string | null
-  headquarters: string | null; website: string | null; is_active: boolean
-  created_at: string
-}
-
-export function useCompanies() {
-  return useList<{ items: Company[]; total: number }>(['companies', 'all'], '/companies')
-}
-
-// ── Documents ──
-export interface Document {
-  id: string; title: string; doc_type: string; source: string | null
-  company_id: string | null; is_indexed: boolean; chunk_count: number | null; created_at: string
-}
-
-export function useDocuments(docType?: MaybeRefOrGetter<string | undefined>) {
-  const filter = computed(() => toValue(docType))
-  return useList<{ items: Document[]; total: number }>(
-    computed(() => ['documents', filter.value || 'all']),
-    computed(() => (filter.value ? `/documents?doc_type=${filter.value}` : '/documents')),
-  )
-}
-
-export function useUploadDocument() {
-  const qc = useQueryClient()
-  return useMutation<{
-    id: string; title: string; doc_type: string
-    chunk_count: number; is_indexed: boolean; status: string; message: string
-  }, Error, { file: File; companyId?: string | null }>({
-    mutationFn: async ({ file, companyId }) => {
-      const formData = new FormData()
-      formData.append('file', file)
-      formData.append('title', file.name.replace(/\.[^/.]+$/, ''))
-      if (companyId) formData.append('company_id', companyId)
-      const res = await fetch(`${API_BASE}/documents/upload`, { method: 'POST', body: formData })
-      if (!res.ok) { const err = await res.json().catch(() => ({ detail: res.statusText })); throw new Error(err.detail || 'Upload failed') }
-      return res.json()
-    },
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['documents'] }) },
-  })
-}
-
-export interface DocumentIndexingStatus {
-  id: string; is_indexed: boolean; chunk_count: number | null
-  step: string; message: string; error?: string | null
-}
-
-export function useDocumentStatus(id: MaybeRefOrGetter<string | null>) {
-  return useGet<DocumentIndexingStatus>(
-    computed(() => ['document-status', toValue(id) || '']),
-    computed(() => (toValue(id) ? `/documents/${toValue(id)}/status` : '')),
-    { refetchInterval: 2000 },
-  )
-}
-
-export function useUpdateDocumentCompany() {
-  const qc = useQueryClient()
-  return useMutation<unknown, Error, { id: string; companyId: string | null }>({
-    mutationFn: ({ id, companyId }) =>
-      fetchApi(`/documents/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ company_id: companyId }),
-      }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ['documents'] }) },
-  })
-}
-
 // ── Market ──
 export interface PricePoint { date: string; open: number; high: number; low: number; close: number; volume: number }
 export interface MarketPricesResponse { ticker: string; count: number; prices: PricePoint[] }
 export interface FinancialMetricPoint { fiscal_year: number; fiscal_period: string; metric_name: string; metric_value: number }
 export interface StockSearchResult { symbol: string; name: string }
-
-export interface CoverageCell { health: 'ok' | 'warn' | 'stale' | 'missing'; age_hours?: number; checked_at?: string; record_count?: number }
-export interface CoverageRow { ticker: string; name: string; cells: Record<string, CoverageCell>; missing: string[]; worst_health: string; qualitative?: { health: 'ok' | 'partial' | 'missing'; has_mda_risk: boolean } }
-export interface CoverageMatrix { data_types: string[]; rows: CoverageRow[]; counts: { companies: number; fully_covered: number; with_gaps: number; stale: number; qualitative_ok: number } }
-export function useCoverageMatrix() {
-  return useGet<CoverageMatrix>(['market', 'freshness', 'coverage'], '/market/freshness/coverage', { refetchInterval: 60_000 })
-}
 
 export function useMarketPrices(ticker: MaybeRefOrGetter<string>, limit: number = 120) {
   return useGet<MarketPricesResponse>(
@@ -292,7 +215,6 @@ export interface ScreenerDataQuality {
     coverage: number
     last_price_date: string | null
   }
-  knowledge: { indexed_documents: number; chunks: number }
   warnings: string[]
 }
 export function useScreenerDataQuality() {

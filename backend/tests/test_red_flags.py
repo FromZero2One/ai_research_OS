@@ -102,7 +102,7 @@ class TestRedFlagChecks:
     async def _run(self, check: dict, financials: dict) -> dict:
         from screener.fact_checks import run_fact_checks
 
-        results = await run_fact_checks([check], None, None, financials)
+        results = await run_fact_checks([check], financials)
         return results[0]
 
     async def test_receivable_divergence_fail(self):
@@ -196,19 +196,15 @@ class TestRedFlagChecks:
             {"check": "goodwill_ratio", "threshold": 30.0, "exempt_financial_type": ["bank"]},
             {},
         )
-        # 先给 financial_type 链路 —— 直接调 run_fact_checks 不带 financial_type,
-        # 改为手动构造
         from screener.fact_checks import run_fact_checks
 
         results = await run_fact_checks(
             [{"check": "goodwill_ratio", "threshold": 30.0, "exempt_financial_type": ["bank"]}],
-            None,
-            None,
             {},
             financial_type="bank",
         )
         assert results[0]["result"] == "exempt"
-        assert res  # 占位避免未用警告
+        assert res["result"] == "exempt"  # 无 financial_type 时同样按数据缺口豁免
 
     async def test_goodwill_missing_data_not_found(self):
         """缺商誉指标 → 数据缺口（exempt，不判存疑）。"""
@@ -224,4 +220,3 @@ class TestRedFlagChecks:
             [{"check": "goodwill_ratio", "result": "fail", "criterion": "商誉/净资产"}]
         )
         assert verdict["verdict"] == "reject"
-

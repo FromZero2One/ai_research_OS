@@ -70,11 +70,6 @@ class TestNotFoundHandler:
     def test_unknown_route_returns_404(self, client: TestClient):
         resp = client.get("/api/v1/nonexistent")
         assert resp.status_code == 404
-
-    def test_document_not_found_structured(self, client: TestClient):
-        fake_id = "00000000-0000-0000-0000-000000000000"
-        resp = client.get(f"/api/v1/documents/{fake_id}")
-        assert resp.status_code == 404
         data = resp.json()
         assert "detail" in data or "error" in data
 
@@ -94,9 +89,7 @@ class TestSchedulerJobs:
 class TestScreenerScheduleFailure:
     """定时选股失败路径：仅记日志，不抛异常，不做任何 Webhook 推送。"""
 
-    async def test_failure_returns_failed_without_raising(
-        self, monkeypatch, test_session
-    ):
+    async def test_failure_returns_failed_without_raising(self, monkeypatch, test_session):
         from sqlalchemy import delete
 
         from core.database import managed_session
@@ -123,9 +116,7 @@ class TestScreenerScheduleFailure:
         assert "模拟选股失败" in entry["error"]
         assert "notification" not in entry and "webhook" not in entry
 
-    async def test_disabled_preset_skipped_by_schedule(
-        self, monkeypatch, test_session
-    ):
+    async def test_disabled_preset_skipped_by_schedule(self, monkeypatch, test_session):
         """v4-T5 联动：调度配置引用已禁用预设 → skipped（非 failed）。"""
         import contextlib
 
@@ -139,6 +130,7 @@ class TestScreenerScheduleFailure:
             await test_session.commit()
 
         import core.screener_schedule as schedule_mod
+
         monkeypatch.setattr(schedule_mod, "managed_session", _test_managed_session)
         # 注意：测试库有 test_screener_api 建的 core tag 自建预设（active），
         # 不能用 core——star（科创板）无种子预设也无自建，稳定返回「未找到启用的预设」
