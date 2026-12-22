@@ -16,7 +16,7 @@
   P7 基准总收益/全收益指数候选源可用性
 
 akshare 一律走 market.akshare_executor.run_akshare 子进程通道（backend venv 不装 akshare）。
-结论由人工落档 docs/plan/2026-12-14-backtest-validity-probe.md，脚本只打印。
+结论由人工落档 docs/archive/plan/2026-12-14-backtest-validity-probe.md，脚本只打印。
 """
 
 from __future__ import annotations

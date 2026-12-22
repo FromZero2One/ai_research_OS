@@ -16,7 +16,7 @@
   F4 红旗链路数据源回归（商誉 / 质押）
 
 akshare 一律走 market.akshare_executor.run_akshare 子进程通道；报告期经 AKSHARE_DATE 传入。
-结论落 docs/plan/2026-12-14-backtest-validity-probe.md，脚本只打印。
+结论落 docs/archive/plan/2026-12-14-backtest-validity-probe.md，脚本只打印。
 """
 
 from __future__ import annotations

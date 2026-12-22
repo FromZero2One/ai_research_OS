@@ -1,1 +1,2 @@
 - [AI Research OS Session](ai-research-os-session.md) — 当前实现进度与状态快照
+- [AI Research OS 变更日志归档](archive/ai-research-os-session-changelog.md) — 2026-12-22 及更早的历次删减与优化记录

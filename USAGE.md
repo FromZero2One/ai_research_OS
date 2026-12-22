@@ -2,44 +2,15 @@
 
 > **Screener First, not AI First** — 数据与规则管筛选，全系统零 LLM、零嵌入模型、零向量库。
 
-> **2026-11-24 一次瘦身**：研究中心、投资组合、AI 中心（Prompt 模板）、仪表盘四个模块代码删除（表保留）。
-> **2026-11-25 二/三次简化**：组合/再平衡、表现跟踪、回测交互路由、freeform、运行取消、近似命中、LLM 深判、日报 Webhook、CSV/自选端点删除；事实检查确定性化；预设只读。
-> **2026-11-26 六/七次简化**：知识库问答、公司中心 CRUD、持久任务队列、事件查询、比率估值分位、覆盖矩阵定性维度等退役。
-> **2026-12-22 公司/文档/知识库下线**：删除 `company` / `document` / `knowledge` 三模块代码与 schema、审计意见/诉讼检查、数据覆盖矩阵；移除 Qdrant 容器、embedding/Ollama 依赖与相关配置；知识库工具归档至 `backend/tools/archive/`。本手册已按现架构更新。
+> 历次模块删减与优化记录见 [`memory/archive/ai-research-os-session-changelog.md`](memory/archive/ai-research-os-session-changelog.md)；现行状态见 [`memory/ai-research-os-session.md`](memory/ai-research-os-session.md)。本手册按现架构维护。
 
 ---
 
 ## 一、项目架构
 
-```
-┌──────────────────────────────────────────────┐
-│  前端: Vue 3 + Vite (localhost:5173)         │
-│  后端: FastAPI (localhost:8000)              │
-│  API文档: localhost:8000/docs (Swagger UI)   │
-└──────────────────────────────────────────────┘
-              ↓
-┌──────────────────────────────────────────────┐
-│  PostgreSQL 16 ← 行情/财务/行业/选股数据      │
-│  Redis         ← 缓存（:6380）                │
-└──────────────────────────────────────────────┘
-              ↓ 数据采集（子进程直连）
-┌──────────────────────────────────────────────┐
-│  akshare (A股: Tencent/Sina/Eastmoney)       │
-│  yfinance (美股，需代理)                     │
-└──────────────────────────────────────────────┘
-```
+详见 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**（系统架构、模块清单、Screener 流水线、数据架构与已知缺口）。
 
-> **数据源说明**: A 股数据经 akshare 子进程直连采集（无外部数据库依赖），统一落 PostgreSQL（`market` schema）；docker-compose 仅包含 PostgreSQL、Redis。
-
-### 核心技术栈
-
-| 层级 | 技术 |
-|------|------|
-| 前端 | Vue 3, Vite, TypeScript, Element Plus, TanStack Vue Query, ECharts |
-| 后端 | FastAPI, SQLAlchemy 2.0 (async), Pydantic v2, Alembic |
-| 数据库 | PostgreSQL 16, Redis |
-| AI | 无（全系统零 LLM、零 embedding） |
-| 基础设施 | Docker Compose |
+技术栈摘要：前端 Vue 3 + Vite + TypeScript + Element Plus + TanStack Vue Query + ECharts；后端 FastAPI + SQLAlchemy 2.0 (async) + Pydantic v2 + Alembic；数据库 PostgreSQL 16 + Redis（:6380）；数据采集 A 股经 akshare 子进程直连（无外部数据库依赖），统一落 PostgreSQL（`market` schema）；docker-compose 仅含 PostgreSQL、Redis；全系统零 LLM、零 embedding。
 
 ---
 
@@ -457,47 +428,7 @@ docker pull pgvector/pgvector:pg16
 
 ## 十二、代码目录结构
 
-```
-ai_research_os/
-├── backend/
-│   ├── api/app.py             # FastAPI应用工厂,所有路由注册
-│   ├── core/                  # 核心基础设施
-│   │   ├── config.py          # Pydantic配置(所有.env项)
-│   │   ├── database.py        # 异步SQLAlchemy引擎 + get_db/managed_session
-│   │   ├── container.py       # DI容器(懒加载单例)
-│   │   ├── base.py            # ORM Base + TimestampMixin/UUIDMixin
-│   │   ├── interfaces.py      # Protocol 接口(服务协议)
-│   │   ├── exceptions.py      # 统一异常体系
-│   │   ├── logging.py         # structlog配置
-│   │   ├── scheduler.py       # APScheduler调度器
-│   │   ├── scheduler_routes.py# 调度 API 路由(状态+手动触发)
-│   │   ├── background.py      # 进程内后台协程(spawn_bg)
-│   │   ├── market_sync.py     # 市场数据定时采集
-│   │   ├── event_service.py / event_log.py   # 事件写入审计(只写,查询API已删)
-│   │   └── adapters/          # 外部服务适配器(cache)
-│   ├── market/                # 市场中心(service/+routes/子目录+domain/repositories/akshare_executor)
-│   ├── screener/              # 智能选股(筛选/事实检查/报告,编排型模块,零LLM)
-│   ├── alembic/versions/      # 数据库迁移脚本
-│   ├── tests/                 # pytest(专用 airesearch_test 库)
-│   ├── tools/                 # 运维/采集/回测脚本（archive/ 为归档）
-│   └── scripts/               # 工具脚本(行业与财务回补等)
-├── frontend/
-│   └── src/
-│       ├── main.ts            # 应用入口
-│       ├── App.vue            # 根组件
-│       ├── router/            # Vue Router 路由
-│       ├── stores/api.ts      # TanStack VueQuery hooks(全部API调用集中于此)
-│       ├── components/        # 共享组件(StockSearch/StockChart/CommandPalette等)
-│       └── views/             # 3个页面视图(Screener/Market/System)
-├── docker/
-│   ├── docker-compose.yml     # 数据库基础设施(postgres/redis)
-│   └── init.sql               # schema初始化
-├── start-dev.cmd              # Windows一键启动(依赖栈+后端+前端)
-├── USAGE.md                   # 本文档
-└── README.md
-```
-
-> 2026-11-24 删除 `research/`、`portfolio/`、`ai/`、`dashboard/`；2026-12-22 删除 `company/`、`document/`、`knowledge/`（回捡 `git revert` 对应提交/迁移）。
+详见 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**（§3 模块清单 / §6 前端架构）、[backend/README.md](backend/README.md) 与 [frontend/README.md](frontend/README.md)。
 
 ---
 

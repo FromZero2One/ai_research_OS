@@ -1,6 +1,6 @@
 # AI Research OS 架构文档
 
-> 更新日期：2026-12-22（company/document/knowledge 三模块下线后）。历史决策：二次瘦身 `2026-11-24-slim-to-value-recommendation-design.md`、三次简化 `2026-11-25-llm-retire-simplify-design.md`、六次简化 `2026-11-26-deadweight-clear-analysis-quality-design.md`、七/八/九次简化 `2026-11-26-infra-deadlink-cleanup-design.md` / `2026-11-27-eighth-simplify-residual-design.md` / `2026-11-27-ninth-simplify-deadcode-design.md`；2026-12-22 三模块下线见 `docs/plan/2026-12-22-company-document-knowledge-retire.md`。
+> 更新日期：2026-12-22（company/document/knowledge 三模块下线后）。历史决策：二次瘦身 `2026-11-24-slim-to-value-recommendation-design.md`、三次简化 `2026-11-25-llm-retire-simplify-design.md`、六次简化 `2026-11-26-deadweight-clear-analysis-quality-design.md`、七/八/九次简化 `2026-11-26-infra-deadlink-cleanup-design.md` / `2026-11-27-eighth-simplify-residual-design.md` / `2026-11-27-ninth-simplify-deadcode-design.md`；2026-12-22 三模块下线记录见 `memory/archive/ai-research-os-session-changelog.md`。
 
 ## 1. 系统定位
 
