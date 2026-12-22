@@ -1,6 +1,6 @@
 # 七次简化执行计划（infra 退役 + 死链清理）
 
-> 依据：`docs/superpowers/specs/2026-11-26-infra-deadlink-cleanup-design.md`。
+> 依据：`docs/archive/superpowers/specs/2026-11-26-infra-deadlink-cleanup-design.md`。
 > 顺序：S1(1)→S1(2)→S1(3)→S2(1)→S2(2)→S2(3+4)→S3→S4→文档同步+全量回归+评审。每步独立提交，提交信息先过目。
 
 ## Task S1.1 task_manager 退役

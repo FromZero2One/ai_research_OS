@@ -8,7 +8,7 @@
 
 **Tech Stack:** FastAPI + SQLAlchemy 2.0 async + Alembic；Vue 3 + TanStack Vue Query；pytest（需 docker postgres）。
 
-**Spec:** `docs/superpowers/specs/2026-10-15-ratio-layer-valuation-percentile-design.md`
+**Spec:** `docs/archive/superpowers/specs/2026-10-15-ratio-layer-valuation-percentile-design.md`
 
 ## Global Constraints
 

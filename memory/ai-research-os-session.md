@@ -19,10 +19,66 @@ metadata:
   - 断点续传改读 `market.price_load_log`（与数据同事务提交，「日志有行 = 该票完整」）——装载期大表没索引，数不动。**`price_load_log` 和 `stock_prices_old` 都不在 ORM 元数据里，alembic autogenerate 会想 DROP 它们，属预期，别当成 bug**。
   - 踩过的坑（都能复现）：① psycopg2 执行过 SELECT 就停在 idle-in-transaction，此时切 `autocommit` 直接报错 → `build_indexes` 与换名前都必须先 `conn.commit()`；② 索引名在同一 schema 全局唯一，`_old` 仍占着 `stock_prices_pkey` 等原名，所以只能先建 `stg_` 前缀、在换名事务里改名（改名秒级，无索引窗口压进一个事务）；③ PK/UNIQUE 只能 `ALTER TABLE ... RENAME CONSTRAINT`，`ALTER INDEX RENAME` 会被拒；④ 新浪收盘后**分批发布**日线，16:00 后才开拉的批次带得上当日 bar、早先拉到的没有 → 表里出现过只有 1268/5222 只的「半天」，已切掉，并给 verify 加「最后一天覆盖完整」WARN；⑤ **57 只已退市票**新浪只留复权因子表、日线接口恒报 `No value to decode`（4 种日期参数全败，与区间无关）→ 新表不含这 57 只（它们在老表有 2010 起的完整历史，现整体留在 `stock_prices_old`）。
   - **两次「疑似数据缺陷」其实是我的检查写错了**：600381 停牌 14 个月做重组缩股，hfq 因子 8.19→1.02 而复权价 17.04→17.90 完全连续 → 后复权因子在缩股/重组时**本来就可以合法倒退**；8 天「单日复权涨跌幅>300%」全是 000620 斯太尔(2011)、000156(2012) 这类借壳上市复牌首日（当天无涨跌幅限制）。结论：复权侧该盯的不变量是「复权序列连续」，不是「因子单调」；因子倒退与剧烈跳变一律降级 WARN（人工抽查），FAIL 只留「不可能为真」的项。
-  - ⛔ **Stage 2 接线完成前不要跑回测**：`_load_day_closes`/`_load_day_market` 仍取 `close`（老口径下 close 就是前复权价），而新表 `close` 已是不复权真实价——此时跑回测会把每个除权日当成真跳水，比修之前更错。
-  - 下一步（Stage 2，逐项给方案再开工）：① `SharedData.day_closes` / `outcomes.py` 改读 `adjusted_close`（缺失回退 close 并计数）；② `fetch_all_tickers` 接 `pool.board_of`；③ `fetch_index_daily` 加 `H00300` 作基准（现 `sh000300` 低估 2.20pp/年）；④ 新增 `market_cap_on` = 不复权 close × 当日流通股本（修 D7 与「用 2025-09-25 单点总股本算历史市值」的前视），A+H 股口径待定；⑤ `prepare_shared_data` 默认只读 PG + `--pull-daily` 显式开关；⑥ 回测起始日 2010-01 → ≥2010-08（新浪只有近 16 年）；⑦ `ix_market_stock_prices_id` 与主键索引逐字重复、`ix_*_ticker` 是 unique 左前缀 → 删冗余索引的迁移待拍板；⑧ 验收稳定后人工 `DROP market.stock_prices_old` + `price_load_log`。
+  - ✅ **Stage 2 ① 接线完成（2026-12-15）**：`_load_day_market` 改取三列（不复权 close / adjusted_close / volume，`DayBar` NamedTuple），`SharedData.day_closes()` 语义不变继续给估值快照用，新增 `day_settle_prices()` 给买卖结算用（只取 adjusted_close，缺失不回落 close、按停牌记账）；`backtest_data.assert_adjusted_coverage()` 覆盖率闸门（<90% raise，零星缺口 WARN）。真实样本验证：603007 除权日结算 +4.95% vs 不复权口径会错成 -43.5%。
+  - ✅ **D-2 同批完成（2026-12-15）**：`core/market_sync.py` 日更写完后新增 `_backfill_adjusted_close()`——按该票最近已知复权比值外推补齐当日，`_EX_EVENT_TOL=0.21`（主板涨停 ±10%、科创/创业板 ±20% 内照补，超阈值判疑似除权留 NULL）；已修掉「阈值 0.10 会把涨停日误判成疑似除权」的坑（测试用例 `test_backfill_allows_main_board_limit_up` 锁住）。已知局限：现金分红除息日跌幅小、会沿用旧因子，误差 ≈ 股息率，彻底修要接除权事件表（已写进注释）。
+  - ✅ **D-3 同批完成（2026-12-15）**：`prepare_shared_data` 默认只读本地 PG 表，`--pull-daily` 显式开关才走外部 MySQL 补拉；**票池来源仍是外部库 stock_name_entity，`BACKTEST_MYSQL_URL` 没配依然会在取票池这步报错**（票池本地化是另一件事，未做）。
+  - ✅ **D-1 同批完成（2026-12-15）**：`_load_day_closes` 死代码保留但 docstring 改为「不复权、已无调用方、勿照此接线回测」。
+  - 新增测试：`tests/test_backtest_queue_settle_prices.py`（4 条，锁双口径分工）、`tests/test_screener_backtest_data.py` +6 条（三列映射/覆盖率闸门）、`tests/test_market_sync.py` +5 条（回填外推/涨停日边界/疑似除权留空/新票无历史/整轮日更含回填）。相关文件 ruff check + format + py_compile 全绿，真实库样本走查通过。**回测现在可以跑了**。
+  - ✅ **待办④ market_cap_on 完成（2026-12-15）**：市值改 = 当日不复权 close × 当日 `outstanding_share`（流通 A 股，零前视）——`DayBar` 扩四列（尾列默认 None 兼容旧用法），`_load_day_market` 查询加列，快照行 `"market_cap": close × osh`；**`_fetch_total_shares` + `_fetch_shares_sync`（外部库总股本快照链路）整块删除**（唯一调用方就是回测市值，已被替换）。A+H 低估 10~20% 用户拍板接受（方案 A）。测试 +3 条（股本列映射/送转日市值不变/缺股本→None），回测+日更侧 6 个测试文件 87 passed。
+  - ✅ **待办② 票池本地化完成（2026-12-15）**：`fetch_all_tickers` 改读本地 `market.stock_prices` 的 DISTINCT ticker（走 ticker 索引）+ `pool.board_of` 只留 A 股（主板/创业板/科创板，北交所/新三板等非 A 前缀排除），签名加可选 `db` 参数（传了用调用方 session，否则 managed_session 自开；`start/end` 仅为兼容旧调用方保留）；**外部库 `stock_name_entity` 票池链路整体退役**，`BACKTEST_MYSQL_URL` 不再是回测硬依赖（只剩 `--pull-daily` 一个可选用途）。runner 传 `db=db`。测试 +2 条（A 股过滤/进程缓存），回测+日更+票池侧 7 个测试文件 100 passed。
+  - ✅ **待办③ 基准改 H00300 完成（2026-12-15）**：`fetch_index_daily` 改拉中证官方全收益指数 `H00300`（`stock_zh_index_hist_csindex`，中文列「日期/收盘」），sh000300 价格指数不含分红、16.93 年低估基准 2.20pp/年（0.717% vs 2.914%，probe 已量化），所有预设超额被同幅高估；真实验证 2024 全收益 +19.88% vs 价格指数 +14.68%（差 5.2pp = 当年成分股分红）。回测与 outcomes 前瞻跟踪共用本函数一并受益。顺带修了一个老 bug：close 为 NULL 的行会让 `fromisoformat('None')` 崩溃（老代码就有，只是从未触发）。测试 +2 条（请求 H00300/解析中文列/窗口过滤 + sh000300 回归护栏），回测+日更+票池+前瞻侧 9 个测试文件 114 passed。
+  - 下一步（Stage 2，逐项给方案再开工）：~~① ~~`SharedData.day_closes` / `outcomes.py` 改读 `adjusted_close`~~ ✅ 已完成（见上）~~；② ~~`fetch_all_tickers` 接 `pool.board_of`~~ ✅ 已完成（票池本地化，外部库退役）；③ ~~`fetch_index_daily` 加 `H00300` 作基准~~ ✅ 已完成；④ ~~新增 `market_cap_on` = 不复权 close × 当日流通股本~~ ✅ 已完成（A+H 低估接受）；~~⑤ ~~`prepare_shared_data` 默认只读 PG + `--pull-daily` 显式开关~~ ✅ 已完成~~；⑥ ~~回测起始日 2010-01 → ≥2010-08~~ ✅ 已完成（2010-09-01 闸门）；⑦ ~~删冗余索引~~ ✅ 已完成（迁移 f6b2c8d1a4e7）；⑧ ~~人工 DROP 旧表~~ ✅ 已完成（备份 `backups/stock_prices_old_pre_drop.bin`）。；⑨ ~~退市票历史恢复~~ ❌ 已回滚（2026-12-16：恢复的 close 是旧 qfq 口径不是 raw，已删除 57 只 / 149,246 行，见 12-16 条目）
+  - ✅ **待办⑥ 起始日闸门完成（2026-12-15）**：`prepare_shared_data` 最前加起始日闸门（DB 访问之前）——`start < 2010-09-01` 直接失败，理由是新浪源首根 bar ≤ 2010-08-31 的票仅 1718/5222 只（33%，真库查询核实），更早窗口票池大面积缺失、入选名单系统性偏差；想更早窗口必须先补 2005-2010 历史源（待办⑧）。脚本头部加最早可用起点示例。测试 +2 条（闸门先于 DB 访问/恰过闸门走到 DB 段），9 个测试文件 116 passed。
   - 回退材料：`backups/airesearch_20261214_125259.sql.gz`（779.6MB，做过真实恢复演练）+ `market.stock_prices_old`（换名前的完整原表）。过程日志：`backend/rebuild_shard{0,1,2}.out`（已 gitignore）。
-- **2026-12-14（WP-C 价格数据层落地 + 20 只试点验收通过，未提交）**:
+  - ✅ **待办⑦ 冗余索引删除完成（2026-12-15）**：迁移 `f6b2c8d1a4e7` 幂等 DROP `ix_market_stock_prices_id`（与主键逐字重复）与 `ix_market_stock_prices_ticker`（unique(ticker,date) 左前缀），开发库已 upgrade（剩 pkey + uq 两个索引），downgrade 可回退；`StockPrice.ticker` 去掉 `index=True` 声明；`price_staging.py` 的重建字典从 4 项减到 2 项（防下次重灌把冗余引回来）、verify 文案同步；`rebuild_price_table.py` 文档同步。测试 +2 条（模型不声明 ticker 单列索引/staging 字典=生产 2 索引），9 个文件 121 passed。**发现并另案：`UUIDMixin.id` 带 `index=True`（core/base.py:40），给每张带 mixin 的表都建了一个与主键重复的索引——全表性写放大，不属⑦本表范围，待用户拍板是否全表清理。**
+  - ✅ **旧表清理完成（对话序号⑨，2026-12-15，agent 执行）**：DROP 前先把 `stock_prices_old`（12,149,394 行）整表 COPY 成二进制备份 `backups/stock_prices_old_pre_drop.bin`（1.6GB，PGCOPY 格式、文件尾完整、12 列逐一验证）——**注意旧表物理列序与 ORM 不同**（ticker 在前、id 第 9 位，还原时须按 `information_schema.columns` 的 ordinal_position 建 matching 列清单）；备份抽验一致后在单事务里 DROP `price_load_log` + `stock_prices_old`，同名对象清零、新表完好（13,647,707 行 / 5222 只 / 2010-01-04~2026-12-11）。`swap`/`rollback` 命令从此因前置检查拒绝执行（安全侧失败）。还原方法：重建同列序空表后 `COPY ... FROM STDIN WITH (FORMAT binary)`。**57 只退市票的唯一现成历史已随 DROP 离开线上库，只存在于该 .bin**——补退市票历史时先看它。
+  - ✅ **⑧ 退市票历史恢复完成（2026-12-15，agent 执行）**：调研推翻了「找外部源」的预设——备份 .bin 里的 310 只独有票中 237 只是新三板/北交所/老三板（`pool.board_of`=None，本就不进票池，对回测零影响），真正的 A 股退市票正好 57 只 / 149,246 行，历史就在备份里。解析 PGCOPY 二进制（列序 ticker 前置、id 第 9 位，与 ORM 不同）→ `ON CONFLICT DO NOTHING` 插入生产表 → 新表 13,796,953 行 / 5,279 只。**57 只的 adjusted_close 全为 NULL**（旧表没这列）——按用户拍板不阻塞回测：`day_settle_prices` 跳过 NULL 票、覆盖率按天统计 57/5279≈1% 不触发 90% 闸门，这 57 只不参与收益计算但占位不缺。复权回填如后续要做：新浪 hfq-factor 对退市票实测可用，但须用一次性 SQL（临时因子表 + JOIN UPDATE），逐行 Python UPDATE 在 149k 行上不可行（实测 30 分钟未完成）。**教训**：这轮跑了 3 个重统计查询（反连接无索引）把连接池堵死 20+ 分钟，`pg_terminate_backend` 清掉后恢复——13M 行表的查询必须先 EXPLAIN。非 A 股 237 只仍在备份 .bin 里（未灌，board_of 过滤本就排除）。\n- **2026-12-14（WP-C 价格数据层落地 + 20 只试点验收通过，未提交）**:
+  - **提交后排查（2026-12-15）**：全量复跑 9 个相关测试文件 113 passed。发现 1 个隐雷 + 2 个边界情况，均不影响当前回测结果，记录待修：
+  - **2026-12-16 修复与回滚**：
+  - **2026-12-16 金融分析师视角评审（待办清单，未动代码）**：
+  - ✅ **2026-12-16 评审第 2 项完成**：`screener/outcomes.py` 前瞻跟踪改用本地 `market.stock_prices.adjusted_close`（与回测同源同口径），删除腾讯 qfq 子进程（`_QFQ_DAILY_CODE` + `fetch_qfq_daily`）；新增 `fetch_adjusted_daily(db, ticker, start, end)`，NULL 行跳过不回退 close；`RunOutcome` docstring 口径同步为后复权 + H00300 全收益。测试 +2 条（本地读取过滤/空结果），outcomes 相关 28 passed；顺带修 test_outcomes.py 历史 E402。
+  - ✅ **2026-12-16 评审第 5 项（清理残留）完成**：
+  - ✅ **2026-12-16 评审第 1 项（市值口径拆分）完成**：
+  - ✅ **2026-12-16 评审第 3 项（回测卫生过滤 + 退市票重建）完成**：
+  - ⏸️ **2026-12-16 评审第 4 项（行业分类历史化）进行中（暂停点）**：
+  - ✅ **2026-12-16 评审第 4 项（行业分类历史化）完成**：
+    - 新增 `market.stock_industry_history`（ticker+start_date 复合主键、industry_code、industry_name）+ 迁移 `d9f1b3c5e7a2`；采集工具 `tools/ingest_industry_history.py`（申万 StockClassifyUse_stock.xls，requests verify=False；行业代码→一级行业名称用现有 stock_industry 对最新代码多数投票 + 2 位前缀兜底），已灌 12,944 条 / 5,946 只 / 11,476 条有名称（88.7%；未映射的是 2013 年前旧代码）。
+    - 回测接线：`prepare_shared_data` 读历史 → `SharedData.industry_history` + `industry_on(rdate)`（取 start_date≤rdate 最近一条，无历史/无名称回退当前行业）→ `run_preset_backtest` 快照行用当时行业；免责声明同步。
+    - 测试：`TestIndustryHistory` 4 条（变更生效/首次前回退/无历史回退/空名称回退），相关 7 个测试文件 138 passed。
+    - 已确认数据源：申万宏源 `StockClassifyUse_stock.xls`（requests verify=False 可下载；12,944 条，1990-01-01~2026-12-11，3,914 只有行业变更；行业代码→一级行业名称用现有 stock_industry 对最新代码多数投票反推，金融代码 480x/490x 可准确映射到银行/非银金融）。
+    - 已写未提交：`market/models.py` 新增 `StockIndustryHistory`（复合主键 ticker+start_date）；迁移 `d9f1b3c5e7a2_add_stock_industry_history.py`；采集工具 `tools/ingest_industry_history.py`（ruff 已过）。
+    - **未完成**：① `alembic upgrade head` 尚未执行成功——Postgres 连不上（WSL 发行版 Stopped、Docker 引擎 500，需先启动 Docker Desktop / `docker compose -f docker/docker-compose.yml up -d`）；② 采集工具未运行；③ 回测接线未做（计划：`prepare_shared_data` 读 history → `SharedData.industry_history` + `industry_on(rdate)` 按调仓日取「start_date≤rdate 的最近一条，无则回退当前行业」→ `run_preset_backtest` 快照行用该结果）；④ 测试未加（industry_on 变更/回退用例）。
+    - 恢复顺序：起 Docker/PG → alembic upgrade head → 跑 ingest_industry_history.py → 回测接线 → 测试 → 提交。
+    - 3a 回测卫生过滤：`pool._hygiene_reason` 公开为 `hygiene_reason`；`run_backtest_queue._apply_hygiene` 在 select_portfolio 前过滤停牌/低换手(<0.05%)/小市值(<10亿)，meta 记录 `hygiene_excluded` 计数。
+    - 3b 上市日期表：新增 `market.stock_listing`（ticker PK / list_date / delist_date / name）+ 迁移 `c8e0a2b4d6f1` + 采集工具 `tools/ingest_listing_dates.py`（沪深交易所名录，已灌 5,594 只全部有上市日期，371 只有退市日期）；回测 `_apply_hygiene` 排除上市不满 1 年的次新股（new_listing）与已退市股（delisted）。
+    - 3c 退市票重建：东财仍不可达，改用腾讯 `stock_zh_a_hist_tx`（raw + hfq + 换手率反推流通股本），57 只全部成功、写入 169,593 行（表 13,817,300 行 / 5,279 只；close<=0=0，adjusted_close NULL=0，outstanding_share NULL=2）；腾讯 hfq 基准与新浪不同但同票内收益连续，不影响回测。
+    - 3d 历史 ST 过滤暂缺：akshare 只有当前 ST 名单 + 深市变更记录（带日期），沪市无带日期曾用名，本机无 Tushare token；回测暂无法识别历史 ST（快照行 name=ticker），待数据源补齐。
+    - 测试：`_apply_hygiene` 5 条（含 new_listing/delisted/未知上市日期）+ 3b 3 条；相关 7 个测试文件 134 passed。
+    - 实盘 `screening.py` 快照同时取新浪 `mktcap`（总市值 → `market_cap`）与 `nmc`（流通市值 → 新增 `float_market_cap`）；`_SNAPSHOT_FIELDS` 加 `float_market_cap`。
+    - 回测 `run_backtest_queue._snapshot_market_fields(bar, fin_entries)` 返回 (总市值, 流通市值, 换手率)：总市值 = close × 总股本，总股本由当期已披露财务 `net_income / eps` 反推（PIT 无前视；实测茅台 2024 年报 862.28 亿/68.64 = 12.56 亿股）；eps 缺失或为 0 → market_cap=None 走 missing_data_policy；流通市值 = close × outstanding_share。PE/PB/PS/FCF yield、市值门槛、排名、池卫生统一用总市值，与实盘一致。
+    - 日更 `market_sync._fetch_snapshot` 从快照 `nmc×1e4/trade` 反推 `outstanding_share` 写入当日行（此前日更行该列为 NULL）。
+    - 测试：`TestSnapshotMarketFields` 重写 5 条（总市值/流通市值/缺 eps/eps=0/换手率）+ market_sync nmc 用例 + screening 解析用例；相关 80 passed + 回测/预设/报告 105 passed；顺带修 test_screener_screening.py 历史 E402。
+    - LLM 残留：`screener/rules_schema.py` 精简为只剩 `hash_criteria`（freeform 翻译契约/validate_rules/RULES_JSON_SCHEMA 已随 LLM 退役删除）；`models.py`/`screening.py`/`report.py`/`seeds.py`/`core/interfaces.py`/`core/exceptions.py` 的 LLM 时代注释同步为确定性口径；`screening.py` 两处历史超长行顺手拆行。
+    - UUIDMixin 冗余索引：`core/base.py` 去掉 `index=True`；迁移 `b7d9f1a3c5e8` 删除 7 个活跃表冗余 id 索引（company×2、core.event_log、document×2、market×2）+ 8 张遗留表（ai.prompt_templates、portfolio×2、research×3、core.task_records/observations）；开发库已 upgrade、验证冗余索引 0 / 遗留表 0 / 价表完好；遗留表非空数据（research_sessions 1 行、task_records 16 行）已备份到 `backups/legacy_tables_20261216.json`；downgrade 只重建活跃表 id 索引（遗留表不重建）。
+    - 测试：`test_stock_price_index_cleanup.py` 增 UUIDMixin 无 id 索引断言；screener/core 相关 8 个测试文件 82 passed。
+    - P0 市值口径分裂：实盘用新浪 mktcap（总市值），回测用 close×outstanding_share（流通市值），而 valuation.derive_valuation 的 PE/PB/PS/FCF yield 共用同一 market_cap → 回测 PE/PB 被系统性低估、与实盘门槛不可比。建议拆 total_market_cap / float_market_cap，PE/PB 用总市值；历史总股本可用日更快照 mktcap/price 反推。
+    - P0 outcomes 仍用腾讯 qfq（stock_zh_a_hist_tx，已知 601288 负价），未用本地 adjusted_close → 改读本地表。
+    - P1 回测缺实盘 pool.filter_pool 卫生过滤（ST/停牌/低换手/小市值；name 填 ticker 导致 ST 失效），退市票缺失（幸存者偏差）；需回测快照补 ST 状态/换手率，复用卫生规则，退市票用东财重做。
+    - P1 行业分类当前快照用于历史回测（stock_industry 无日期）→ 前视；需历史行业或弱化行业约束。
+    - P2 回测统计：49 期样本小、8 预设多重比较、无 walk-forward/成本敏感性/因子归因/行业中性超额。
+    - P2 估值只有比率筛选，缺 EV/EBIT、ROIC-WACC、净现金、分红可持续性（dividend_yield/payout_ratio 已入库未入规则）。
+    - P2 财务 PIT 未处理重述；TTM 缺期回退单期年化需标 estimated。
+    - 简化：LLM 残留注释/逻辑（models.py/rules_schema.py/report.py）、遗留表（ai/portfolio/research/core.task_records/observations）、UUIDMixin.id 全表冗余索引、freshness 6 端点合并、tools 探针归档、大文件拆分、docs/ARCHITECTURE.md 过期、后台任务重启卡 screening。
+    - 替代：akshare 子进程→httpx 直连（今天两次挂死根因）、outcomes→本地表、回测分析→DuckDB/Parquet、行业→申万历史、总股本→快照反推或 Tushare、财务→Tushare Pro。
+    - 建议顺序：①市值口径 ②outcomes 本地化 ③回测卫生过滤+退市票 ④行业历史化 ⑤清理残留。
+    - ✅ 修复 1（turnover）：`run_backtest_queue._snapshot_market_fields()` 抽成纯函数，换手率 = volume / outstanding_share × 100（新浪两列同为「股」）；快照行不再恒为 None。
+    - ✅ 修复 3（除息日复权）：`core/market_sync._fetch_snapshot` 抓 `settlement`（昨收/除权参考价），`_backfill_adjusted_close` 新增精确路径：settlement 与昨收差异 >0.5% 时按 `adjusted = close × prev_adj / settlement` 计算（含现金分红精确解），否则回退比值外推；舍入噪声阈值 `_SETTLEMENT_EPS=0.005`。测试 +6 条（除息日精确/舍入噪声/缺失回退/换手率三态），market_sync + settle_prices 23 passed。
+    - ⚠️ **⑧ 退市票恢复已回滚（重要发现）**：昨天从备份恢复的 57 只退市票 `close` 是旧表 **qfq 前复权**口径（用非试点票 600000 对比确认：旧表 3.53 vs 新表 raw 21.19），不是 raw——今天上午用 hfq 因子回填等于「复权两次」，数据错误。用户拍板回滚：`DELETE WHERE outstanding_share IS NULL` 删掉 57 只 / 149,246 行，表回到 **13,647,707 行 / 5,222 只 / adjusted_close NULL=0** 的干净口径。退市票继续缺席（幸存者偏差回原状）。
+    - 后续重做退市票的正确路径（已探明）：东财 `stock_zh_a_hist` 有 raw + hfq + 换手率（换手率反推流通股本），但今天接口不稳定（请求挂住/断连），需分批硬超时 + 增量落盘；57 只清单见 memory 2026-12-15 ⑧ 条目。
+    - 剩余待办（来自 12-15 排查）：57 只退市票重做（东财）、UUIDMixin.id 全表冗余索引清理。
+    1. **快照行 turnover 恒为 None**（run_backtest_queue.py:359）——市值改用逐日流通股本后，原从外部快照带的 turnover 丢了；当前 8 套预设都没用 turnover 指标所以实际影响零，但将来加「换手率」规则的预设会静默失效。修法：从 _load_day_market 的 volume 算换手率（缺昨日股本基准，近似）或另接快照表。
+    2. **57 只退市票在回测中「隐性缺位」**：复权列 NULL → 结算价取不到 → 入选后按停牌收益 0。估值口径正常（市值算得出）。2021 年后退市的票变成「永远不可买」，第 11~20 名候补顶上，长期回测影响很小（小票/退市票），但结果会轻微偏向幸存者。补齐须用一次性 SQL 接 hfq 因子。
+    3. **现金分红除息日复权有 ≈股息率的系统误差**（_EX_EVENT_TOL=0.21 判不出 1~5% 的除息跌幅），复权收益被小幅高估（单日 1~5%，全年 ≈ 2~3%）。彻底修要接除权事件表（akshare stock_yjfp_em，工作量 1~2 天），注释已写明。
   - 迁移 `d7f1a3c5e9b2` 给 `market.stock_prices` 加 `outstanding_share`（开发库已 upgrade，head 从 `c5e7a9b1d3f5` 前进）。新口径三列语义定死：`close`=不复权真实成交价（估值/市值）、`adjusted_close`=close×当日生效 hfq 因子（收益）、`outstanding_share`=流通股本。
   - **复权口径实测（不是猜的）**：`ak.stock_zh_a_daily(adjust='hfq-factor')` 返回 `['date','hfq_factor']`、**日期降序、值是字符串、首行 `1900-01-01→1.0` 是上市基准哨兵**；因子在**除权日当天生效**（与 akshare 自带 hfq 序列比对：当日生效误差 9.9e-4＝两位小数舍入，次日生效差 7%）。`build_price_rows()` 按「因子日≤当日的最后一条」前向填充，早于首个因子日一律 1.0。
   - 新增：`screener/backtest_data.py` 的 `sina_symbol/_as_date/_as_float/build_price_rows/_sina_child_code/_fetch_sina_batch_sync/fetch_daily_from_sina`（批内串行、单票失败不毁批、按 `adjusted_close IS NOT NULL` 断点续传）；灌库工具 `tools/pull_daily_sina.py`（`--tickers/--file/--source pg|akshare`、板块过滤、`--shard/--total`、`--purge-history`、`--dry-run`）。
@@ -34,7 +90,7 @@ metadata:
   - 遗留与提醒：① 新浪日线只给**近 16 年**（601288 从 2010-07-15 起）→ 回测起始日需从 2010-01 挪到 ≥2010-08；② 北交所/新三板代码新浪直接报错（`430139` 实测 `'date'` / `No value to decode`），表内既有的 253 只非 A 股脏行要趁重灌一并清掉；③ A+H 股的 `outstanding_share` 偏大（工行 3192 亿股 vs A 股 2696 亿股，+18%），中行/石油/石化/平安都对得上 → Stage 2 的 `market_cap_on` 要不要强约束 A 股口径待定；④ **试点 20 只是新口径、其余 5178 只仍是旧 qfq 口径 → 全量重灌前不要跑回测**。
   - 未提交改动：`market/models.py`（加列，注意该文件带 BOM）、`screener/backtest_data.py`、`tests/test_screener_backtest_data.py`、新增 `alembic/versions/d7f1a3c5e9b2_add_outstanding_share.py`、`tools/pull_daily_sina.py`。提交需先过目。备份 `backups/airesearch_20261214_125259.sql.gz`（779.6MB，已做过真实恢复演练）仍是最新的可用备份。
 - **2026-12-14（回测可信度修复：WP-A 探测 + WP-B 统计口径完成）**:
-  - 立项文档 `docs/superpowers/specs/2026-12-14-backtest-validity-fix-design.md`（Q1-Q16 问题清单 + WP-A~F 工作包 + 决策落定），探测记录 `docs/plan/2026-12-14-backtest-validity-probe.md`。触发点是「基于价值投资视角的项目评审」，核心结论：**v6 生死表的超额数字不可信**。
+  - 立项文档 `docs/archive/superpowers/specs/2026-12-14-backtest-validity-fix-design.md`（Q1-Q16 问题清单 + WP-A~F 工作包 + 决策落定），探测记录 `docs/plan/2026-12-14-backtest-validity-probe.md`。触发点是「基于价值投资视角的项目评审」，核心结论：**v6 生死表的超额数字不可信**。
   - 决策（用户拍板）：D1′ 复权改新浪不复权价 + `hfq-factor` 乘法因子（原路线 A 被探测否掉：外部库只有减法 qfq）；D2 先试点再全量；D3 接受 pb 归母口径断点（`yjbb` 自带每股净资产，股本可约掉）；D4 定性条款标注「未评估」；D6 `outcomes.py` 并入；D7 市值改新浪按日流通股本、门槛数值不动；D8 扣非只对初筛候选逐票拉。
   - 探测硬事实：外部库日线只有 qfq（601288 raw 2.92 vs qfq -0.12）；本地 `market.stock_prices` 1213 万行中 `close<=0` **64,526 行**、|相邻日收益|>60% 11,432 行；票池混入**非 A 股 253 只**（新三板 221 + 北交所 32），2020-04-30 快照里 87 只非 A 股全部可选；`stock_value_entity` 只有 2025-09-25 一个交易日 → 历史市值是用今天的股本算的；基准分红缺口实测 **2.20pp/年**（`sh000300` 0.717% vs `H00300` 2.914%）。
   - **WP-B 已改完（未提交）**：`backtest.py` 新增 `annualize()` 按实际天数年化（旧的 `nav**(4/n)` 假设一年 4 期，实际一年 3 期）、`build_period_result()` 成为期收益唯一出口且 `bench_return` 必填（空仓期不再把基准写成 0）、`pick_financial_period` 平票显式选年报不再赌 dict 顺序；`compute_nav_and_stats` 新增 `total_days/years/avg_period_days/rebalance_per_year/empty_periods`；runner 的 `meta` 改由实跑结果生成（旧版 16 年窗口的报告自称「约 3 年」）、往返成本从 -0.0502% 修正为 **-0.3096%**、基准指数区间覆盖不足改为**报错**而非静默 0；`summarize_backtest.py` 加「期/年」列、Sharpe 统一 2 位、胜率去加号、标题不再写死 v6。
@@ -74,7 +130,7 @@ metadata:
   - **T8 已立项未做（明日首选）**：ingest_marketwide_pledge 无生产触发路径（scheduler/_ensure/tools 均未调用），stock_pledge 空表时质押检查静默 pass——需接线（run 链路刷新 vs scheduler job 二选一，约 0.5 天）。
   - 之后：v5 绝对估值锚（1/PE vs 十年期国债，可提前）；run_outcomes 攒 2~3 轮数据后再做估值分位/质量趋势。
 - **2026-11-27（实用性评估记录）**:
-  - 新增 `docs/superpowers/specs/2026-11-27-usability-assessment-next-steps.md`：实用性评分（工具 7/10 / 选股系统 4/10）、策略数量裁定（质量优先于数量）、下次优化三项候选（推荐跟踪→排雷扩容→预设自演化）；ARCHITECTURE.md §9 挂链。均为加法，下次独立立项。
+  - 新增 `docs/archive/superpowers/specs/2026-11-27-usability-assessment-next-steps.md`：实用性评分（工具 7/10 / 选股系统 4/10）、策略数量裁定（质量优先于数量）、下次优化三项候选（推荐跟踪→排雷扩容→预设自演化）；ARCHITECTURE.md §9 挂链。均为加法，下次独立立项。
 - **2026-11-27（九次简化：死代码清理）**:
   - fb25e04 后端：删 ingest_single_company 单只补采链（连锁 fetch/parse_balance_sheet_row、fetch/parse_cash_flow_row，-73 行）、knowledge 只读 search 路由 + test_knowledge.py（前端零调用，service 保留供 screener 证据检索）、零引用脚本 cleanup_vectors / reseed_builtin_presets / backfill_announcement_dates。
   - eeb155c 前端：删 api.ts 的 useDelete / useIngestFinancials 死钩子。
@@ -113,7 +169,7 @@ metadata:
 - **2026-11-25（三次简化完成 + 四次简化立项）**:
   - 三次简化 5 提交全部完成并评审通过（1100d32..d10d2f5，已推送）：深判退役 5fc43f3 / 删日报Webhook 0b57335 / 回测去框架化 6c008f3 / 死端点清理+归档+文档 7f6494d / 终审修复 d10d2f5。全量 pytest 325 passed / 7 failed 全豁免（总数 392→334）；冒烟实测 88 秒/轮（目标 ≤2 分钟）；judgements=8 confidence=1.0 确定性生成；9 条 deferred minors 终审裁定全部可留。
   - **运维教训（重要）**：①全量 pytest 与实盘/冒烟严禁并发——pytest conftest 会清 dev 库 screener 表，互踩；②冒烟前先核对 dev 库 alembic 是否在 head（曾落后 5 个迁移致 GET /runs 500）；③npm build（vue-tsc）只验类型不验运行时——后端删响应字段必须同步 grep 前端消费点（webhook 字段运行时 TypeError 漏网教训）。
-  - **四次简化已立项（2026-11-26 执行）**：设计文档 docs/superpowers/specs/2026-11-26-infra-retire-simplify-design.md。Task A task_manager 退役（定时选股直跑协程，删 reset_stuck_runs）；Task B 事件查询/清理 API 删除（event_log 只写审计保留）。**开工前待用户拍板 3 项**：①DI 容器闲置 getter（勘察后自决）②ScreenerBacktestRun 历史回测数据是否还留 API 读取③CommandPalette 是否收缩。
+  - **四次简化已立项（2026-11-26 执行）**：设计文档 docs/archive/superpowers/specs/2026-11-26-infra-retire-simplify-design.md。Task A task_manager 退役（定时选股直跑协程，删 reset_stuck_runs）；Task B 事件查询/清理 API 删除（event_log 只写审计保留）。**开工前待用户拍板 3 项**：①DI 容器闲置 getter（勘察后自决）②ScreenerBacktestRun 历史回测数据是否还留 API 读取③CommandPalette 是否收缩。
   - 架构文档 docs/ARCHITECTURE.md 已全面重写（11-25 口径：零 LLM 链路、三段报告、三轮瘦身全记录、§9 缺口清单含回测分层标注/分位数估值/券商口径 bug 候选）。
 - **2026-11-25（三次简化完成 — 深判退役）**:
   - **删除**: LLM 深判整体退役（`screener/judge.py`、`judge_eval.py`、`eval/`、`scripts/eval_judge.py`、`core/system_routes.py` 的 `/ai/usage` 端点；叙事标准不再进入执行路径）；变化日报 + 失败告警 Webhook（`screener/diff.py`/`diff_service.py`/`notify.py`、`GET /runs/{id}/diff`、调度 diff/Webhook 钩子、`SCREENER_WEBHOOK_*` 配置）；回测去框架化（`backtest_service.py`/`backtest_report.py` + `screener_backtest` 任务 handler，脚本直调纯函数）；死端点（`GET /runs/{id}/export` CSV 导出、`POST /runs/{id}/watchlist` 自选推送 + `screener/actions.py`——前端「自选」按钮一并移除）；历史排查脚本 15 个归档 `backend/tools/archive/`（`_db.py` 留原地，archive 内复制一份）。**更正**：本条原记「删 `core/llm_usage.py`」——实际当时保留（知识库问答共用），2026-11-26 六次简化 E1（知识库问答退役）才真正删除。
@@ -180,113 +236,38 @@ metadata:
 - **2026-08-05**: 修 K 线刷新不更新（PRICE_STALE_DAYS 陈旧镜像问题，该问题已随 MySQL 层移除而消失）。
 - **2026-08-04**: 目录与模块清理，测试 125 passed。
 
-## 完成度（按模块）
+## 现行快照（2026-12-22 更新）
 
-| 模块 | 完成度 | 现状 |
-|------|:---:|------|
-| 公司中心 | ~90% | CRUD/搜索/标签/Thesis/自选全可用；搜索范围为自建公司库（PG） |
-| 市场中心 | ~90% | A股行情/财务/估值 akshare 直连全链路 + 数据覆盖矩阵（含量性维度）+ 比率层 + PE/PB 历史分位；美股 yfinance 备选 |
-| 文档中心 | ~90% | 上传→后台索引→表格结构化→关联公司全链路；OCR 明确 V1 不做 |
-| 知识中心 | ~90% | 混合 RAG + Reranker + 中文检索优化 + 文档问答 + 评估集 |
-| AI 中心 | ~75% | 模板/摘要/提取/Token 用量统计；AI 工作流已移除（单用户用不上） |
-| 研究中心 | ~92% | 全链路 + plan_type 四模板 + LLM 证据分类 + 多周期/同业比对 + 报告可视化 |
-| 投资组合 | ~40% | 自选已并入公司；持仓/日志仅后端，前端待做 |
-| 智能选股 | ~97% | 42 指标（TTM 估值 + 现金流质量 + 因子深度 + 银行/保险专属）+ 8 内置预设；股票池卫生 + 行业隔离/相对排名；深判知识库/证据守卫 + 三态结论 + 评测器；预设回测；定时筛选 + 变化日报/失败告警 Webhook + 推荐后表现 + 组合构建 + 组合保存 + 回测分段稳健性 + 表现快照 + 组合再平衡 + 送入研究 + 运行取消 + CSV 导出 + 近似命中；财务数据工作日定时更新（2026-10-24） |
-| 系统/调度 | ~85% | 调度/观察/任务/事件/新鲜度/覆盖矩阵/Token 用量卡片 |
+> 2026-10-25 及更早的完成度/下一步/复盘/环境快照已移入 `memory/archive/ai-research-os-session-2026-10-snapshot.md`（已过时，仅供回溯）。
 
-总体：V1.1 达成，V2 按分析师优先级推进中（见下）。
+### 定位与架构
+- 个人价值投资清单生成器（单用户本地、无认证）；FastAPI `:8000` + Vue 3/Vite `:5173`；PostgreSQL 多 schema + Qdrant + Redis `:6380` + Ollama embedding（仅 embedding）；**全系统零 LLM**。
+- 核心链路：presets 触发 → `pool` 卫生过滤 → 确定性初筛（49 指标，行业隔离 + 行业相对排名）→ `fact_checks`（7 检查器，三态 verdict）→ 三段 Markdown 报告。
+- 调度 5 个 job：`market_data_update` / `financial_data_update` / `screener_schedule`（默认 `financial,value`）/ `outcomes_backfill` / `pledge_snapshot`。
 
-## 核心数据分工原则（2026-10-14 定稿：接口管"数"，PDF 管"事"）
-- **定量层** = Market 中心是数字唯一事实源：所有下游（报告上下文/图表/比率层）引用财务数字只能走 Market 接口数据，禁止从文档/证据文本抽数
-- **定性层** = Document/Knowledge 管"事"：MD&A、风险、公告、附注等正文内容；财报 PDF 表格降级为验证用途
-- **structured_facts = 质检器**：与 Market 接口值交叉比对，口径差异生成观察事件，不进报告数字链路
-- 报告双轨：数字论断引用 Market 区块禁止改写；定性论断内联 `[ev:id]` 回跳证据
+### 数据与迁移现状（2026-12-16 完成）
+- `market.stock_prices`：13,817,300 行 / 5,279 只（含 57 只退市票），2010-01-04 ~ 2026-12-11；`close` 不复权 / `adjusted_close` 后复权 / `outstanding_share` 流通股本。
+- 回测口径：双口径结算、覆盖率闸门 90%、起始日闸门 2010-09-01、基准 H00300 全收益、逐日流通股本市值、总市值 = close × PIT 总股本（`net_income/eps` 反推）、卫生过滤（停牌/低换手/小市值/次新/退市）、行业历史 `stock_industry_history`（12,944 条，`industry_on(rdate)`）。
+- 迁移 head：`e5c1f7a9b3d2`（43 版本线性链；4 张 screener 遗留表 2026-12-22 以迁移删除，删前备份 `backups/legacy_screener_tables_*.json`）；历史遗留表备份 `backups/legacy_tables_20261216.json`。
+- 年报知识库：103 份 / 55,135 切片。
 
-## 下一步优先级（2026-10-24 更新）
+### 环境要点（本机 Windows）
+- 启动：`start-dev.cmd`（docker + 后端 + 前端）；后端必须带 `--reload`（Windows Proactor 事件循环 WinError 64）。
+- 测试：`cd backend && .venv\Scripts\python -m pytest -q`；conftest 自动建 `airesearch_test` 库并拒绝开发库，Qdrant 用 `documents_test`，embedding 用假向量；**测试与实盘运行不要并发**。
+- 前端类型检查闸门：`cd frontend && npm run build`（vue-tsc -b）。
+- ruff 只对改动文件跑（全仓历史债勿动）。
 
-### 当前阻塞 / 待办
-1. **知识库文档**：0 文档/0 切片；含定性标准的预设会稳定 0 推荐。需要上传年报/公告/研报并完成索引（文档中心已有上传与索引链路）。
-2. **回测实时数据**：`backend/.env` 缺 `BACKTEST_MYSQL_URL`，回测任务报“无法拉取历史日线”；代码、UI、分段稳健性均已完成。
-3. **行情覆盖**：约 781/2111 主板股票具备 ≥200 根日线（507 万行），推荐后表现/回测样本仍偏少；后台每批 10 只继续采集。
-4. **估值历史分位**：`market.valuation_history` 为 0 行，本机 `stock_a_indicator_lg` 返回 no_data，暂未接入选股。
-5. **深判评测常态化**：目前 10 个标注用例 + 脚本，无 CI 回归/评测历史面板。
-6. **调度配置 UI**：cron/预设/Webhook 仍为环境变量，前端只读展示；如需可视化编辑需新增持久化配置表。
+### 已知缺口（ARCHITECTURE §9）
+1. 历史 ST 过滤缺失（akshare 无带日期沪市曾用名）
+2. 2013 年前旧行业代码未映射（88.7% 有行业名，回退当前行业轻微前视）
+3. A+H 流通市值低估 10~20%（已拍板接受）
+4. 估值规则分位数化（硬编码绝对阈值，`industry_ranking` 数据已有）
+5. akshare 子进程无超时控制（建议改 httpx 直连）
 
-### 已完成（历史，勿重做）
-- ✅ 文档 chunk content_type 打标（classifier 纯函数 + 检索过滤）
-- ✅ 报告双轨 + 引用回溯（content_nature + [ev:id] 内联 + 前端回跳）
-- ✅ structured_facts 交叉验证（fact_validator 纯函数 → Observation 口径差异）
-- ✅ 定量唯一事实源规则（报告 prompt 数字只走已核实事实/Market 区块）
-
-1. ✅ **比率层 + 历史分位**（2026-10-15 完成，迁移 head `f3a8c2e1b7d9`）
-   - 基于标准枚举指标计算派生比率：毛利率/净利率/ROE/资产负债率/周转率
-   - PE/PB 历史分位：akshare `stock_a_indicator_lg` 历史序列入 PG 后算分位
-   - 产出：`market/ratio_service.py`（纯函数可单测）+ 报告上下文区块 + 前端展示
-2. ✅ **覆盖矩阵加定性维度**（2026-10-15 完成）
-   - coverage 矩阵扩展"定性覆盖"：该公司是否有已索引年报正文（mda/risk 章节存在）
-3. ✅ **跨会话证据继承**（2026-10-16 完成，迁移 head `a9c4d7e2f1b8`）
-   - 新 session 带入同公司历史已核实证据，标 `inherited`（gather_service + Evidence 来源标记）
-4. **差异日报**（未开始，方案不变）
-   - 晨报只报变化（新公告/财报日临近/价格异动/证据冲突），brief_generator + observation_engine
-
-### 收尾小项（2026-10-15 最终 review 挂账，非阻塞）
-- Market.vue 覆盖网格列数动态化（当前硬编码 `repeat(5, 90px)`，tracked_types 恒为 4+定性 才显示正确）
-- test_finalize_session 补 LLM mock（finalize 走真实 LLM 无 mock/超时，测试挂起，现被 deselect）
-- qualColor/qualLabel 硬编码色值 → 统一 CSS 变量
-- akshare_executor subprocess 输出统一 `encoding='utf-8'`（消 Windows GBK 解码 warning）
-- akshare_mcp venv 本机路径未配好 → A 股采集（含估值历史首次拉取）在本机不可用，分位端点降级 available:false
-
-### 环境待修（本机）
-- ~~jieba 残缺 0.34~~ 已修（2026-10-14 force-reinstall jieba 0.42.1，BM25 恢复）
-- Embedding 指向未安装的 Ollama → 文档索引稠密向量不可用，4 项测试失败（预存，装 Ollama 或配 sentence-transformers 即消）
-
-### 已完成（本轮，勿重做）
-- ✅ 数据覆盖矩阵 — `GET /market/freshness/coverage` + Market 页卡片（缺口标 missing）
-
-## 已明确放弃（勿再提议）
-- multi-agent / trading agents / LangGraph DAG 工作流（单用户工具过度设计）
-- akshare MySQL 中间层（子进程直连替代）
-- 合成行情数据（研究工具宁缺毋假）
-
-## 环境要点（本机 Windows）
-- docker compose 栈：postgres/qdrant/redis（`docker/docker-compose.yml`）；一键启动 `start-dev.cmd`（依赖栈+后端:8000+前端:5173）
-- LLM：DeepSeek 云端（.env OPENAI_* 已配，key 已 gitignore）；light tier 同走云端；本机无 ollama
-- Embedding 仍指向本机 Ollama（未安装）→ 文档上传/知识检索的稠密向量不可用，BM25 兜底；pytest 有 5 项因此失败
-- akshare 走独立 `akshare_mcp` venv 子进程（`AKSHARE_MCP_DIR` 指向旧机器路径，**本机需改 .env 并确认 venv 存在**，否则 A 股采集失败但不崩）
-- 迁移 head：`e9f0a1b2c3d4`（组合持久化 + 表现快照；此前含银行/保险指标与预设）
-- 当前数据（2026-10-24 采集暂停）：行情 5,122,204 行，790/2111 主板股票具备 ≥200 根日线；剩余 1,321 只 ≈ 133 批；财务期 2026Q2；知识库 0 文档；采集进度文件 747 条记录
-- pytest 需先起 docker postgres；测试库 airesearch_test 由 conftest 用 create_all 重建（**改模型后旧测试库不会自动加列，需 DROP DATABASE airesearch_test 重建**）；`tests/test_session` fixture 为服务级测试专用（勿用 managed_session，会写进开发库）
-
-## 智能选股复盘（2026-10-25，最新）
-
-### 知识库
-- 103 份年报全部索引完成，55,135 切片（修复前 25,481）；覆盖高成长/深度价值/金融价值三套预设的候选
-- 并行索引工具 `tools/index_pending_parallel.py`（6 并发 + 批 64 + `OLLAMA_NUM_PARALLEL=4`），实测 ~3.8 份/分钟（串行 0.8）
-- 修复：PDF 解析线程化、重索引幂等（先删旧切片+向量）、NUL 字节清洗、独立脚本需显式导入全部模型
-
-### 5 年回测结论（15 期，基准 -4.56%）
-- 金融价值 +6.89%（超额 +11.45%，3 年/5 年两段一致）→ 唯一稳健跑赢
-- 深度价值 +5.60%、周期反转 -0.87%、高成长 -6.90%、核心资产 -14.92%、GARP -23.61%
-- 阈值敏感性：`roic` 规则完全无效果；放宽 `roe` 最有效但救不活核心资产/GARP
-
-### 实时深判（修复跨公司证据污染后，2026-10-25 最终结果）
-- 高成长 46 候选：**15 推荐 / 0 拒绝 / 31 数据不足**（旧版 3/0/43）；推荐里 `000792 盐湖` 是软证据（“战略意图”），需人工剔除
-- 深度价值 50 候选：**0 推荐 / 10 拒绝 / 40 数据不足**（旧版 2 推荐）→ 不可用
-- 金融价值 10 候选：**2 推荐**（600926 杭州银行 0.95、002948 青岛银行 0.92），证据为不良率/拨备/资本充足率硬指标；上月同预设 0 推荐
-- 根因演进：先是「标准不可验证」（细分行业排名前二），改写标准后变成「事实性标准 LLM 判不了」——逐条检索已能取到内控审计报告原文，模型仍答“未提及”，且算现金覆盖率用总负债当短期负债
-- 结论：深价的审计意见/诉讼/现金覆盖应改成确定性检查（文本匹配 + 财务指标），LLM 只判叙事类（行业景气、竞争地位）
-- 已修：检索按标准逐条（`_retrieve_per_criterion`，2 条/标准、并发、交错合并、上限 8）、片段 500 字、prompt 允许方向性证据但必须引用 `[n]`、`num_ctx=8192`、
-  重跑前清旧判定（曾 46 候选落 92 条）、reranker 仅在装了 sentence-transformers 时启用（本机未装，之前每次检索白等一次加载失败）
-- 5 套预设定性标准已改写为可验证表述，备份 `backend/data/presets_qualitative_backup.json`，脚本 `backend/tools/rewrite_presets_qualitative.py`（核心资产无定性标准，未动）
-- 深判用的是 **DeepSeek（`LLM_PROVIDER=openai`）**，不是本地 Ollama；46 只约 9–10 分钟。Ollama 只负责 embedding（bge-m3）
-
-### 运行环境（更正上方旧记录）
-- 本机 Ollama 可用：`bge-m3:latest`（1024 维 embedding）+ `qwen3.5-q4`（深判 LLM）；`OLLAMA_NUM_PARALLEL=4`
-- 后端必须用 `--reload` 启动：Windows 下 uvicorn 用 Proactor 事件循环会偶发 `WinError 64` accept 崩溃；
-  `--reload` 走筛选器循环可规避（代价：改 backend/ 下任何文件都会重启，跑批期间别改代码）
-- 卡死运行清理：`tools/reset_stuck_runs.py --apply`（同时把 screener_run 任务置 failed，避免重启自动重跑）
+### 下一步候选
+- **WP-F**：用修复后的可信口径重跑 8 套预设回测，重裁 `PRESET_EVIDENCE` 与定时默认预设。
+- 历史 ST 过滤 + 退市票覆盖核对；embedding 失败静默返回零向量改显式降级。
 
 ## 相关文档
 - **启动命令** → [`USAGE.md`](../USAGE.md)「服务启动与停止」
-- **架构与配置** → [`backend/README.md`](../backend/README.md)
-- **下一步方案细节** → [`README.md`](../README.md)「Roadmap」
+- **架构与配置** → [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md)、[`backend/README.md`](../backend/README.md)

@@ -8,7 +8,7 @@
 
 **Tech Stack:** FastAPI + SQLAlchemy 2.0 async + Alembic；pytest（需 docker postgres）；Vue 3 + Element Plus + TanStack Vue Query。
 
-**Spec:** `docs/superpowers/specs/2026-10-21-llm-screener-design.md`
+**Spec:** `docs/archive/superpowers/specs/2026-10-21-llm-screener-design.md`
 
 ## Global Constraints
 

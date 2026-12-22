@@ -4,11 +4,11 @@
 
 一个个人 AI 价值投资筛选器：行情/财务数据 + 年报知识库 → 预设量化初筛 → 事实检查确定性判定 → **每日自动产出 Markdown 价值推荐清单（股票 + 理由）**。运行链路零 LLM，单轮 ≤2 分钟。
 
-> **2026-11-24 项目瘦身**：已删除研究中心（research）、投资组合（portfolio）、AI 中心（prompt 模板）、仪表盘（dashboard）四个模块的代码，聚焦价值筛选核心链路。数据库表与迁移历史保留（回捡请 `git revert`）。裁剪设计见 `docs/superpowers/specs/2026-11-24-slim-to-value-screener-design.md`。
+> **2026-11-24 项目瘦身**：已删除研究中心（research）、投资组合（portfolio）、AI 中心（prompt 模板）、仪表盘（dashboard）四个模块的代码，聚焦价值筛选核心链路。数据库表与迁移历史保留（回捡请 `git revert`）。裁剪设计见 `docs/archive/superpowers/specs/2026-11-24-slim-to-value-screener-design.md`。
 >
-> **2026-11-25 二次瘦身（价值推荐聚焦）**：删除组合构建/再平衡、推荐后表现跟踪与快照、回测交互路由（回测引擎保留为脚本 `tools/run_backtest_queue.py`）、freeform 自由文本模式（预设为唯一运行入口）、运行取消、近似命中；预设只读化；新增事实检查确定性化 `screener/fact_checks.py`（审计意见/诉讼/现金覆盖三检查器，LLM 只判叙事标准）；报告改为四段投资理由结构；新增 `GET /api/v1/screener/latest-report`；前端收缩为价值推荐清单视图。设计见 `docs/superpowers/specs/2026-11-24-slim-to-value-recommendation-design.md`。
+> **2026-11-25 二次瘦身（价值推荐聚焦）**：删除组合构建/再平衡、推荐后表现跟踪与快照、回测交互路由（回测引擎保留为脚本 `tools/run_backtest_queue.py`）、freeform 自由文本模式（预设为唯一运行入口）、运行取消、近似命中；预设只读化；新增事实检查确定性化 `screener/fact_checks.py`（审计意见/诉讼/现金覆盖三检查器，LLM 只判叙事标准）；报告改为四段投资理由结构；新增 `GET /api/v1/screener/latest-report`；前端收缩为价值推荐清单视图。设计见 `docs/archive/superpowers/specs/2026-11-24-slim-to-value-recommendation-design.md`。
 >
-> **2026-11-25 三次简化（深判退役）**：LLM 深判整体退役（叙事标准不再进入执行路径）、变化日报/失败告警 Webhook 全删、回测去框架化（脚本直调纯函数落 JSON）、死端点清理（CSV 导出/自选推送）、历史排查脚本归档 `backend/tools/archive/`。运行链路 = compose → 确定性初筛 + fact_checks → 三段报告 → `latest-report`，零 LLM 依赖（知识库问答除外）。设计见 `docs/superpowers/specs/2026-11-25-llm-retire-simplify-design.md`。
+> **2026-11-25 三次简化（深判退役）**：LLM 深判整体退役（叙事标准不再进入执行路径）、变化日报/失败告警 Webhook 全删、回测去框架化（脚本直调纯函数落 JSON）、死端点清理（CSV 导出/自选推送）、历史排查脚本归档 `backend/tools/archive/`。运行链路 = compose → 确定性初筛 + fact_checks → 三段报告 → `latest-report`，零 LLM 依赖（知识库问答除外）。设计见 `docs/archive/superpowers/specs/2026-11-25-llm-retire-simplify-design.md`。
 >
 > **2026-11-26 六次简化**：知识库问答退役（删 `/knowledge/ask`、`/knowledge/llm/models` 与 `core/adapters/llm.py`、`core/llm_usage.py`，全系统零 LLM，仅 Ollama embedding 保留）；公司中心退役（删 CRUD/thesis/watch API 与前端公司页，仅保留 `GET /companies` 供文档中心「关联公司」下拉）；删 `market/service/news_service.py` 与 `ScreenerBacktestRun` ORM 类（表保留）；券商口径修复（cash_coverage 支持 `exempt_financial_type` 豁免）；报告新增「较上一轮」轮次对比；confidence 字段退役（列保留恒空）；8 内置预设带证据分层元数据（`PRESET_EVIDENCE`），`SCREENER_SCHEDULE_PRESETS` 默认改 `financial,value`。
 >

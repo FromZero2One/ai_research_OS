@@ -8,7 +8,7 @@
 
 **Tech Stack:** FastAPI + SQLAlchemy async + pytest（asyncio auto 模式）；Vue 3 + TanStack Query。
 
-**Spec:** `docs/superpowers/specs/2026-11-24-slim-to-value-recommendation-design.md`
+**Spec:** `docs/archive/superpowers/specs/2026-11-24-slim-to-value-recommendation-design.md`
 
 ## Global Constraints
 

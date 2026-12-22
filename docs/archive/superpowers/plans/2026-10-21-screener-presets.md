@@ -8,7 +8,7 @@
 
 **Tech Stack:** FastAPI + SQLAlchemy(async) + Alembic + pytest；Vue3 + TS + Element Plus（沿用现有页面风格）。
 
-**Spec:** `docs/superpowers/specs/2026-10-21-screener-presets-design.md`（数据模型、组合语义、内置五套预设内容以此为准）
+**Spec:** `docs/archive/superpowers/specs/2026-10-21-screener-presets-design.md`（数据模型、组合语义、内置五套预设内容以此为准）
 
 ## Global Constraints
 

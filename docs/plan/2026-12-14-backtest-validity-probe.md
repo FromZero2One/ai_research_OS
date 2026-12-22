@@ -1,7 +1,7 @@
 # WP-A 探测记录 — 回测可信度修复（2026-12-14）
 
 > 脚本：`backend/tools/probe_price_adjust_base.py`、`backend/tools/probe_financial_fields.py`（只读，不写库）
-> 用途：为 `docs/superpowers/specs/2026-12-14-backtest-validity-fix-design.md` 的 D1/D2 拍板提供事实
+> 用途：为 `docs/archive/superpowers/specs/2026-12-14-backtest-validity-fix-design.md` 的 D1/D2 拍板提供事实
 > 状态：`probe_price_adjust_base.py` 已跑完（P1–P9）；`probe_financial_fields.py` **未跑**（WP-D 前置，需 PG 无关、可先跑，本轮未完成）
 
 ---

@@ -621,7 +621,7 @@ ai_research_os/
 │   ├── screener/              # 智能选股(筛选/事实检查/报告,编排型模块,零LLM)
 │   ├── alembic/versions/      # 数据库迁移脚本
 │   ├── tests/                 # pytest(专用 airesearch_test 库)
-│   └── scripts/               # 工具脚本(seed_data/ingest_financials/reembed等)
+│   └── scripts/               # 工具脚本(seed_data/行业与财务回补等)
 ├── frontend/
 │   └── src/
 │       ├── main.ts            # 应用入口

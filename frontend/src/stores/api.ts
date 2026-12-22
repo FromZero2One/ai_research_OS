@@ -78,14 +78,6 @@ export function useCreate<TResult, TBody = any>(url: string, invalidateKeys?: st
   })
 }
 
-export function useUpdate<TResult, TBody = any>(url: string, invalidateKeys?: string[][]) {
-  const qc = useQueryClient()
-  return useMutation<TResult, Error, TBody>({
-    mutationFn: (body) => fetchApi<TResult>(url, { method: 'PATCH', body: JSON.stringify(body) }),
-    onSuccess: () => { invalidateKeys?.forEach((key) => qc.invalidateQueries({ queryKey: key })) },
-  })
-}
-
 // ── Companies（仅保留只读列表：文档中心「关联公司」下拉用）──
 export interface Company {
   id: string; ticker: string; name: string

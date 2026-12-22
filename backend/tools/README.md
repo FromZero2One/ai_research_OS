@@ -17,6 +17,7 @@
 | `list_presets.py` | 列出全部预设的量化规则与定性标准（排查标准可验证性） |
 | `run_status.py` | 最近选股运行状态（直连 PG） |
 | `reset_stuck_runs.py` | 复位崩溃残留的 running 运行（`--apply`；任务队列已退役，仅复位运行行） |
+| `backup_legacy_screener_tables.py` | 备份 4 张 screener 遗留表到 `backups/legacy_screener_tables_*.json`（迁移 `e5c1f7a9b3d2` 删表前运行） |
 | `main_board_stocks.csv` | 全市场主板股票列表（2,111 只，含沪市主板 1,700 只 + 深市主板 411 只） |
 
 > 历史排查脚本已归档到 `archive/` 子目录，含：行情覆盖统计 `check_coverage.py`、报告期财务完整性 `check_period_completeness.py`、任务队列状态 `check_tasks.py`、PG 活动/锁诊断 `check_pg_activity.py`、票池检查 `check_universe.py`、未索引文档 `check_pending_docs.py`、知识库总览 `kb_status.py`，以及深判置信度分布、回测汇总、自选入库等（`confidence_dist.py`、`final_report.py`、`show_judgement.py`、`ingest_recommended.py` 等）；`_db.py` 为公共连接模块，保留在 `tools/` 根目录（archive/ 内有一份副本供归档脚本使用）。

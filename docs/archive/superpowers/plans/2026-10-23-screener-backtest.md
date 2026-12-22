@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python/FastAPI、SQLAlchemy async、PyMySQL（外部 MySQL，`asyncio.to_thread`）、akshare 子进程、PostgreSQL。
 
-**Spec:** `docs/superpowers/specs/2026-10-23-screener-backtest-design.md`
+**Spec:** `docs/archive/superpowers/specs/2026-10-23-screener-backtest-design.md`
 
 ## Global Constraints
 

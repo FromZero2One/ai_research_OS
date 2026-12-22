@@ -8,7 +8,7 @@
 
 **Tech Stack:** FastAPI + SQLAlchemy async + pytest（asyncio auto）。
 
-**Spec:** `docs/superpowers/specs/2026-11-25-llm-retire-simplify-design.md`（勘察修正已并入，本计划以其为准）
+**Spec:** `docs/archive/superpowers/specs/2026-11-25-llm-retire-simplify-design.md`（勘察修正已并入，本计划以其为准）
 
 ## Global Constraints
 

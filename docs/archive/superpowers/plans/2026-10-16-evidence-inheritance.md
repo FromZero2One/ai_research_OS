@@ -4,7 +4,7 @@
 
 **Goal:** 新研究会话执行 auto-gather 时，自动带入同公司历史已完成会话的证据并标记「历史已核实」，前端证据卡显示可跳转的继承徽标。
 
-**Architecture:** 在 `GatherService.auto_gather` 末尾新增第 6 步（纯查询+插入，不重新走 LLM 分类/抽取）；`ResearchEvidence` 新增 `inherited_from_session_id` 外键列做标记；前端 ResearchDetail.vue 加徽标。规格见 `docs/superpowers/specs/2026-10-16-evidence-inheritance-design.md`。
+**Architecture:** 在 `GatherService.auto_gather` 末尾新增第 6 步（纯查询+插入，不重新走 LLM 分类/抽取）；`ResearchEvidence` 新增 `inherited_from_session_id` 外键列做标记；前端 ResearchDetail.vue 加徽标。规格见 `docs/archive/superpowers/specs/2026-10-16-evidence-inheritance-design.md`。
 
 **Tech Stack:** FastAPI + SQLAlchemy 2.0 async + Alembic；pytest + TestClient；Vue 3 + Element Plus。
 

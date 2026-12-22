@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.13 + FastAPI + SQLAlchemy async；Vue 3.5 + vue-tsc。
 
-**Spec:** `docs/superpowers/specs/2026-11-26-deadweight-clear-analysis-quality-design.md`
+**Spec:** `docs/archive/superpowers/specs/2026-11-26-deadweight-clear-analysis-quality-design.md`
 
 ## Global Constraints
 

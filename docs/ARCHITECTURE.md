@@ -171,10 +171,10 @@ POST /api/v1/screener/runs（mode 必须为 presets）
 | `market` | stock_prices（2 索引：pkey + uq(ticker,date)）, financial_metrics（PIT 公告日）, stock_industry, stock_industry_history, stock_listing, stock_pledge, data_freshness | 活跃 |
 | `document` | documents, document_chunks（content_type 打标） | 活跃 |
 | `core` | event_log（只写审计） | 活跃 |
-| `screener` | screener_runs, screener_judgements, criteria_presets, metric_defs, run_outcomes 活跃；backtest_runs, portfolios, performance_snapshots, screener_rules **表保留代码已删** | 部分活跃 |
+| `screener` | screener_runs, screener_judgements, criteria_presets, metric_defs, run_outcomes 活跃；backtest_runs, portfolios, performance_snapshots, screener_rules 遗留表 2026-12-22 已删（备份 backups/legacy_screener_tables_*.json） | 活跃 |
 | `research` / `portfolio` / `ai` | 已删（2026-12-16 迁移 b7d9f1a3c5e8 删除 8 张遗留表；非空数据备份 backups/legacy_tables_20261216.json） | 已清理 |
 
-迁移：Alembic 线性链 42 版本（head d9f1b3c5e7a2）；向量不进 PG（Qdrant 独立 collection）。
+迁移：Alembic 线性链 43 版本（head e5c1f7a9b3d2）；向量不进 PG（Qdrant 独立 collection）。
 
 ### 5.2 数据分工原则（接口管"数"，PDF 管"事"）
 
@@ -238,7 +238,7 @@ src/
 
 ## 9. 已知架构级缺口 / 下一步
 
-> 完整评估与候选方向见 `docs/superpowers/specs/2026-11-27-usability-assessment-next-steps.md`（九次简化后记录）。摘要：实用性 7/10（工具）/ 4/10（选股系统）；下次优先级 = ①推荐结果长期跟踪（vs 沪深300）→ ②排雷面扩容（商誉/质押/减持三项确定性检查）→ ③预设自演化。均为加法，独立立项。
+> 完整评估与候选方向见 `docs/archive/superpowers/specs/2026-11-27-usability-assessment-next-steps.md`（九次简化后记录）。摘要：实用性 7/10（工具）/ 4/10（选股系统）；下次优先级 = ①推荐结果长期跟踪（vs 沪深300）→ ②排雷面扩容（商誉/质押/减持三项确定性检查）→ ③预设自演化。均为加法，独立立项。
 
 1. **历史 ST 过滤缺失**：akshare 无带日期的沪市曾用名，回测暂无法识别历史 ST（快照行 name=ticker）；需 Tushare namechange 等源
 2. **2013 年前旧行业代码未映射**：`stock_industry_history` 88.7% 有行业名，旧代码回退当前行业（轻微前视）

@@ -1,6 +1,6 @@
 # 八次简化执行计划（评审漏网残留清理）
 
-> 依据：`docs/superpowers/specs/2026-11-27-eighth-simplify-residual-design.md`。
+> 依据：`docs/archive/superpowers/specs/2026-11-27-eighth-simplify-residual-design.md`。
 > 两个提交：E1 core 死代码 → E2 工具适配+文档。提交信息先过目。
 
 ## Task E1 core 死代码残留

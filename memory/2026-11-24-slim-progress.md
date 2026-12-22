@@ -10,8 +10,8 @@
 
 **价值推荐聚焦 · 二次瘦身**（设计文档 + 11 任务实施计划均已完成并批准）
 - 目标：系统收敛为「每日自动产出 Markdown 价值推荐清单（股票+理由）」
-- 设计：`docs/superpowers/specs/2026-11-24-slim-to-value-recommendation-design.md`
-- 计划：`docs/superpowers/plans/2026-11-24-slim-to-value-recommendation.md`
+- 设计：`docs/archive/superpowers/specs/2026-11-24-slim-to-value-recommendation-design.md`
+- 计划：`docs/archive/superpowers/plans/2026-11-24-slim-to-value-recommendation.md`
 
 ## 任务进度
 
