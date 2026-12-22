@@ -798,6 +798,9 @@ class TestFetchIndexDailyTri:
         out = await bd.fetch_index_daily(dt.date(2024, 1, 1), dt.date(2024, 12, 31))
 
         assert len(captured) == 1
+        assert "start_date='20240101'" in captured[0]
+        assert "end_date='20241231'" in captured[0]
+        assert "20261231" not in captured[0]
         assert [(r["date"], r["close"]) for r in out] == [
             (dt.date(2024, 1, 2), 4709.92),
             (dt.date(2024, 6, 28), 5100.0),

@@ -19,10 +19,20 @@ from screener.ingest import (
 class TestIngestMarketwideYjbb:
     async def test_bulk_ingest(self, test_session: AsyncSession, monkeypatch):
         raw = [
-            {"股票代码": "600519", "净资产收益率": 26.09, "销售毛利率": 91.5,
-             "营业总收入-营业总收入": 1.2e11, "净利润-净利润": 6.0e10},
-            {"股票代码": "000001", "净资产收益率": 11.0, "销售毛利率": None,
-             "营业总收入-营业总收入": 1.0e11, "净利润-净利润": 1.1e10},
+            {
+                "股票代码": "600519",
+                "净资产收益率": 26.09,
+                "销售毛利率": 91.5,
+                "营业总收入-营业总收入": 1.2e11,
+                "净利润-净利润": 6.0e10,
+            },
+            {
+                "股票代码": "000001",
+                "净资产收益率": 11.0,
+                "销售毛利率": None,
+                "营业总收入-营业总收入": 1.0e11,
+                "净利润-净利润": 1.1e10,
+            },
         ]
         monkeypatch.setattr("screener.ingest.fetch_yjbb_raw", AsyncMock(return_value=raw))
         n = await ingest_marketwide_yjbb(test_session, date="20240930")
@@ -45,19 +55,27 @@ class TestIngestMarketwideYjbb:
         assert n == 1
 
     async def test_eps_and_growth_fields_mapped(self, test_session: AsyncSession, monkeypatch):
-        raw = [{
-            "股票代码": "600519",
-            "每股收益": 35.57,
-            "营业总收入-同比增长": 1.30,
-            "净利润-同比增长": -1.95,
-        }]
+        raw = [
+            {
+                "股票代码": "600519",
+                "每股收益": 35.57,
+                "营业总收入-同比增长": 1.30,
+                "净利润-同比增长": -1.95,
+            }
+        ]
         monkeypatch.setattr("screener.ingest.fetch_yjbb_raw", AsyncMock(return_value=raw))
         await ingest_marketwide_yjbb(test_session, date="20260630")
         await test_session.flush()
 
-        rows = (await test_session.execute(
-            select(FinancialMetric).where(FinancialMetric.ticker == "600519")
-        )).scalars().all()
+        rows = (
+            (
+                await test_session.execute(
+                    select(FinancialMetric).where(FinancialMetric.ticker == "600519")
+                )
+            )
+            .scalars()
+            .all()
+        )
         by_metric = {r.metric_name: r.metric_value for r in rows}
         assert by_metric["eps"] == 35.57
         assert by_metric["revenue_growth"] == 1.30
@@ -149,7 +167,12 @@ class TestParseXjllRow:
 class TestIngestMarketwideBsCf:
     async def test_bulk_ingest(self, test_session: AsyncSession, monkeypatch):
         zcfz = [
-            {"股票代码": "600519", "资产-总资产": 3.0e11, "负债-总负债": 5.0e10, "股东权益合计": 2.5e11},
+            {
+                "股票代码": "600519",
+                "资产-总资产": 3.0e11,
+                "负债-总负债": 5.0e10,
+                "股东权益合计": 2.5e11,
+            },
             {"股票代码": "000001", "资产-总资产": None, "负债-总负债": None},
         ]
         xjll = [{"股票代码": "600519", "经营性现金流-现金流量净额": 9.2e10}]
@@ -160,28 +183,78 @@ class TestIngestMarketwideBsCf:
         await test_session.flush()
 
         assert n == 2  # 600519 有 bs+cf 指标；000001 全空跳过
-        rows = (await test_session.execute(select(FinancialMetric).where(FinancialMetric.ticker == "600519"))).scalars().all()
+        rows = (
+            (
+                await test_session.execute(
+                    select(FinancialMetric).where(FinancialMetric.ticker == "600519")
+                )
+            )
+            .scalars()
+            .all()
+        )
         names = {r.metric_name for r in rows}
-        assert {"total_assets", "total_liabilities", "debt_to_equity", "operating_cash_flow"} <= names
+        assert {
+            "total_assets",
+            "total_liabilities",
+            "debt_to_equity",
+            "operating_cash_flow",
+        } <= names
 
     async def test_zcfz_failure_does_not_block_xjll(self, test_session: AsyncSession, monkeypatch):
         async def boom(db, date):
             raise RuntimeError("zcfz 接口挂了")
 
         monkeypatch.setattr("screener.ingest.ingest_marketwide_zcfz", boom)
-        monkeypatch.setattr("screener.ingest.fetch_xjll_raw", AsyncMock(
-            return_value=[{"股票代码": "600519", "经营性现金流-现金流量净额": 9.2e10}]))
+        monkeypatch.setattr(
+            "screener.ingest.fetch_xjll_raw",
+            AsyncMock(return_value=[{"股票代码": "600519", "经营性现金流-现金流量净额": 9.2e10}]),
+        )
 
         n = await ingest_marketwide_bs_cf(test_session, date="20250930")
         assert n == 1
+
+
+class TestLatestFinancials:
+    """多期并存时最新期按 _PERIOD_RANK 取，而不是按字符串字典序。"""
+
+    def test_period_rank_beats_lexicographic_order(self):
+        from market.domain import FinancialMetricEntry
+        from screener.service import _latest_financials
+
+        def _entry(year: int, period: str, metric: str, value: float) -> FinancialMetricEntry:
+            return FinancialMetricEntry(
+                fiscal_year=year,
+                fiscal_period=period,
+                metric_name=metric,
+                metric_value=value,
+            )
+
+        entries = [
+            _entry(2025, "Semi", "net_income", 5.0),
+            _entry(2025, "Q4", "net_income", 10.0),
+            _entry(2025, "Annual", "revenue", 100.0),
+            _entry(2025, "Q3", "revenue", 70.0),
+            _entry(2024, "Annual", "roe", 20.0),
+        ]
+        out = _latest_financials(entries)
+        assert out["net_income"] == 10.0
+        assert out["revenue"] == 100.0
+        assert out["roe"] == 20.0
 
 
 class TestIngestMarketwideCurrentRatio:
     """datacenter CURRENT_RATIO = 流动比率 × 100（茅台 509.00 ↔ 真实 5.09 验证）。"""
 
     async def test_current_ratio_from_zcfz(self, test_session: AsyncSession, monkeypatch):
-        zcfz = [{"股票代码": "600519", "资产-总资产": 3.0e11, "负债-总负债": 5.0e10,
-                 "股东权益合计": 2.5e11, "CURRENT_RATIO": 509.00}]
+        zcfz = [
+            {
+                "股票代码": "600519",
+                "资产-总资产": 3.0e11,
+                "负债-总负债": 5.0e10,
+                "股东权益合计": 2.5e11,
+                "CURRENT_RATIO": 509.00,
+            }
+        ]
         xjll: list[dict] = []
         monkeypatch.setattr("screener.ingest.fetch_zcfz_raw", AsyncMock(return_value=zcfz))
         monkeypatch.setattr("screener.ingest.fetch_xjll_raw", AsyncMock(return_value=xjll))
@@ -189,10 +262,17 @@ class TestIngestMarketwideCurrentRatio:
         await ingest_marketwide_bs_cf(test_session, date="20250930")
         await test_session.flush()
 
-        rows = (await test_session.execute(
-            select(FinancialMetric).where(
-                FinancialMetric.ticker == "600519",
-                FinancialMetric.metric_name == "current_ratio",
-            ))).scalars().all()
+        rows = (
+            (
+                await test_session.execute(
+                    select(FinancialMetric).where(
+                        FinancialMetric.ticker == "600519",
+                        FinancialMetric.metric_name == "current_ratio",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
         assert len(rows) == 1
         assert rows[0].metric_value == pytest.approx(5.09)

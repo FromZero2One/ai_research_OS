@@ -690,11 +690,13 @@ async def fetch_index_daily(start: dt.date, end: dt.date) -> list[dict]:
 
     from screener.ingest import _AKSHARE_PROLOGUE, _run_child
 
+    start_str = start.strftime("%Y%m%d")
+    end_str = end.strftime("%Y%m%d")
     code = (
         _AKSHARE_PROLOGUE
         + "import akshare as ak, json\n"
-        + "df = ak.stock_zh_index_hist_csindex(symbol='H00300', start_date='20100101', "
-        "end_date='20261231')\n"
+        + "df = ak.stock_zh_index_hist_csindex(symbol='H00300', "
+        f"start_date='{start_str}', end_date='{end_str}')\n"
         + 'rows = [{"date": str(r["日期"])[:10], "close": r["收盘"]} for _, r in df.iterrows()]\n'
         + 'print("__R__:" + json.dumps(rows, '
         "ensure_ascii=False, default=str))\n"

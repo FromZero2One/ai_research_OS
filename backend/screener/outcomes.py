@@ -17,9 +17,9 @@ from __future__ import annotations
 import datetime as dt
 
 HORIZONS: dict[str, int] = {
-    "1m": 21,
-    "3m": 63,
-    "6m": 126,
+    "1m": 30,
+    "3m": 91,
+    "6m": 182,
 }
 
 # 退市/停牌判定容忍期（天）

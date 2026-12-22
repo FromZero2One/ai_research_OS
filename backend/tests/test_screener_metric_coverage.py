@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-pytestmark = pytest.mark.fast
-
 from screener.service import metrics_without_any_data
+
+pytestmark = pytest.mark.fast
 
 
 class _Entry:
@@ -17,6 +17,9 @@ class _Entry:
 class TestMetricsWithoutAnyData:
     def test_snapshot_metrics_never_need_financial_rows(self):
         assert metrics_without_any_data({"price", "turnover", "market_cap"}, {}) == []
+
+    def test_float_market_cap_is_a_snapshot_metric(self):
+        assert metrics_without_any_data({"float_market_cap"}, {}) == []
 
     def test_missing_financial_metric_reported(self):
         financials = {"600519": [_Entry("roe")]}

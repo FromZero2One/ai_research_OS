@@ -5,7 +5,7 @@ import time
 import pymysql
 
 conn = pymysql.connect(
-    host="8.137.104.120", user="root", password="root1314pwd",
+    host="<host>", user="<user>", password="<password>",
     database="akshare", port=3306, connect_timeout=10,
 )
 try:

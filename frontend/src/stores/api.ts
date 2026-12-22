@@ -42,7 +42,16 @@ async function fetchApi<T>(path: string, options?: RequestInit): Promise<T> {
       })
       throw new Error(messages.join('; '))
     }
-    throw new Error(errorBody.detail || `API error: ${res.status}`)
+    const detail = errorBody.detail ?? errorBody.error
+    const message =
+      typeof detail === 'string'
+        ? detail
+        : detail && typeof detail === 'object' && typeof detail.message === 'string'
+          ? detail.message
+          : detail != null
+            ? JSON.stringify(detail)
+            : `API error: ${res.status}`
+    throw new Error(message)
   }
   if (res.status === 204) return undefined as T
   return res.json() as Promise<T>

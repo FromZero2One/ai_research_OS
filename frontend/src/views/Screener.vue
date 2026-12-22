@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useQueryClient } from '@tanstack/vue-query'
 import { ElMessage } from 'element-plus'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
@@ -20,6 +21,7 @@ import {
 } from '@/stores/api'
 
 // ── 触发 + 运行状态轮询 ──
+const qc = useQueryClient()
 const activeRunId = ref<string | null>(null)
 const { data: runsData, refetch: refetchRuns } = useScreenerRuns()
 
@@ -40,11 +42,20 @@ watch(runsData, (v) => {
   if (active) activeRunId.value = active.id
 }, { immediate: true })
 
-// 定时任务（非当前正在盯的 run）失败时弹一次提醒——之前只在日志/历史里能看见
+// 定时任务（非当前正在盯的 run）失败时弹一次提醒——之前只在日志/历史里能看见。
+// 首次加载只建立基线：历史里已有的失败记录不再刷屏，之后只提示新增失败。
 const _notifiedFailedRuns = new Set<string>()
+let _failedBaselineReady = false
 watch(runsData, (v) => {
-  for (const r of v?.runs || []) {
-    if (r.status === 'failed' && r.id !== activeRunId.value && !_notifiedFailedRuns.has(r.id)) {
+  if (!v) return
+  const failed = (v.runs || []).filter((r) => r.status === 'failed')
+  if (!_failedBaselineReady) {
+    failed.forEach((r) => _notifiedFailedRuns.add(r.id))
+    _failedBaselineReady = true
+    return
+  }
+  for (const r of failed) {
+    if (r.id !== activeRunId.value && !_notifiedFailedRuns.has(r.id)) {
       _notifiedFailedRuns.add(r.id)
       ElMessage.error(`定时筛选运行失败（${r.id.slice(0, 8)}）：${r.error || '未知原因'}`)
     }
@@ -57,7 +68,12 @@ const running = computed(() =>
 )
 
 watch(activeRun, (run) => {
-  if (run && (run.status === 'completed' || run.status === 'failed')) refetchRuns()
+  if (run && (run.status === 'completed' || run.status === 'failed')) {
+    refetchRuns()
+    qc.invalidateQueries({ queryKey: ['screener-latest-report'] })
+    qc.invalidateQueries({ queryKey: ['screener-report', run.id] })
+    qc.invalidateQueries({ queryKey: ['screener-data-quality'] })
+  }
 }, { immediate: true })
 
 async function handleTrigger() {

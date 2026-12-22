@@ -86,7 +86,7 @@ _OPS = {
 }
 
 # 快照字段（可直接求值）；其余 metric 从财务指标取
-_SNAPSHOT_FIELDS = frozenset({"price", "turnover", "market_cap", "float_market_cap"})
+SNAPSHOT_FIELDS = frozenset({"price", "turnover", "market_cap", "float_market_cap"})
 
 
 async def fetch_market_spot(force_refresh: bool = False) -> list[dict]:
@@ -192,7 +192,7 @@ def _rule_value(
     估值指标（pe/pb/ps）由快照市值 + 最新财务数据即时派生，不落库。
     """
     metric = rule["metric"]
-    if metric in _SNAPSHOT_FIELDS:
+    if metric in SNAPSHOT_FIELDS:
         value = candidate.get(metric)
     elif metric in VALUATION_METRICS:
         value = derive_valuation(candidate, fin_entries).get(metric)

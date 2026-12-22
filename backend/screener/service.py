@@ -74,7 +74,7 @@ async def _reload_financials(
 
 ACTIVE_STATUSES = ("pending", "screening", "judging")
 
-_SNAPSHOT_METRICS = frozenset({"price", "turnover", "market_cap"})
+_SNAPSHOT_METRICS = screening.SNAPSHOT_FIELDS
 _RANKING_METRICS = frozenset(
     {"roe", "roic", "revenue_growth", "net_income_growth", "cfo_to_ni", "pe", "pb"}
 )
@@ -158,7 +158,7 @@ def _latest_financials(entries: list) -> dict[str, float]:
     for e in entries:
         if e.metric_value is None:
             continue
-        key = (e.fiscal_year, e.fiscal_period)
+        key = (e.fiscal_year, _PERIOD_RANK.get(e.fiscal_period, 0))
         if e.metric_name not in best or key > best[e.metric_name][0]:
             best[e.metric_name] = (key, e.metric_value)
     return {k: v[1] for k, v in best.items()}

@@ -52,32 +52,79 @@ class TestFreshnessOnError:
 
     @pytest.mark.asyncio
     async def test_price_fetch_failure_records_freshness_error(self, monkeypatch):
+        from contextlib import asynccontextmanager
         from types import SimpleNamespace
 
         from market.service import price_service as ps
 
+        request_session = SimpleNamespace(name="request")
+        fresh_session = SimpleNamespace(name="fresh")
         recorded: list[dict] = []
 
-        async def _fake_record(session, ticker, data_type, record_count=None, status="ok"):
-            recorded.append({"ticker": ticker, "data_type": data_type, "status": status})
+        @asynccontextmanager
+        async def _fake_managed_session():
+            yield fresh_session
 
-        async def _fail_fetch(ticker):
+        async def _fake_record(session, ticker, data_type, record_count=None, status="ok"):
+            recorded.append(
+                {"session": session, "ticker": ticker, "data_type": data_type, "status": status}
+            )
+
+        async def _fail_fetch(self, ticker):
             raise RuntimeError("akshare subprocess exploded")
 
         async def _no_cache(*a, **k):
             return []
 
+        monkeypatch.setattr(ps, "managed_session", _fake_managed_session)
         monkeypatch.setattr(ps, "record_freshness", _fake_record)
         monkeypatch.setattr(ps.PriceService, "fetch_akshare", _fail_fetch)
         monkeypatch.setattr(ps.PriceService, "_get_prices_from_pg", _no_cache)
 
-        svc = ps.PriceService(SimpleNamespace())  # session 不会被真正用到
+        svc = ps.PriceService(request_session)
         # 失败路径已移入后台补采协程（GET /prices 不再同步抓取）——直接调它
         await svc._background_refill("600519")
         assert len(recorded) == 1
+        assert recorded[0]["session"] is fresh_session
         assert recorded[0]["status"] == "error"
         assert recorded[0]["ticker"] == "600519"
         assert recorded[0]["data_type"] == "prices"
+
+    @pytest.mark.asyncio
+    async def test_background_refill_persists_with_fresh_session(self, monkeypatch):
+        """后台补采落库必须用独立 session，不能复用请求级 session。"""
+        from contextlib import asynccontextmanager
+        from types import SimpleNamespace
+
+        from market.service import price_service as ps
+
+        request_session = SimpleNamespace(name="request")
+        fresh_session = SimpleNamespace(name="fresh")
+        seen: list[dict] = []
+
+        @asynccontextmanager
+        async def _fake_managed_session():
+            yield fresh_session
+
+        async def _fake_fetch(self, ticker):
+            return ([{"date": "2026-01-05", "close": 10.0}], [])
+
+        async def _fake_upsert(self, ticker, prices):
+            seen.append({"session": self.session, "ticker": ticker, "prices": prices})
+            return 1
+
+        monkeypatch.setattr(ps, "managed_session", _fake_managed_session)
+        monkeypatch.setattr(ps.PriceService, "fetch_akshare", _fake_fetch)
+        monkeypatch.setattr(ps.PriceService, "upsert_prices", _fake_upsert)
+
+        ps._NEGATIVE_CACHE.pop("600519", None)
+        svc = ps.PriceService(request_session)
+        await svc._background_refill("600519")
+
+        assert len(seen) == 1
+        assert seen[0]["session"] is fresh_session
+        assert seen[0]["ticker"] == "600519"
+        assert "600519" not in ps._NEGATIVE_CACHE
 
     @pytest.mark.asyncio
     async def test_financial_fetch_failure_records_freshness_error(self, monkeypatch):

@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core.config import settings  # noqa: E402
 from screener.backtest_data import fetch_daily_from_mysql  # noqa: E402
 
-settings.BACKTEST_MYSQL_URL = "mysql+pymysql://root:root1314pwd@8.137.104.120:3306/akshare"
+settings.BACKTEST_MYSQL_URL = "mysql+pymysql://<user>:<password>@<host>:3306/akshare"
 
 
 async def main() -> None:

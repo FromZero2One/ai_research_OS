@@ -102,6 +102,26 @@ class TestComputeOutcome:
         assert ret == 0.0
 
 
+class TestHorizons:
+    def test_horizons_are_calendar_days(self):
+        from screener.outcomes import HORIZONS
+
+        assert HORIZONS == {"1m": 30, "3m": 91, "6m": 182}
+
+    def test_one_month_window_uses_calendar_days(self):
+        from screener.outcomes import HORIZONS, compute_outcome
+
+        buy = dt.date(2026, 1, 5)
+        end = buy + dt.timedelta(days=HORIZONS["1m"])
+        prices = _prices([(buy.isoformat(), 10.0), (end.isoformat(), 12.0)])
+        ret, days, status = compute_outcome(
+            prices, buy, HORIZONS["1m"], asof=end + dt.timedelta(days=1)
+        )
+        assert status == "normal"
+        assert days == HORIZONS["1m"]
+        assert ret == pytest.approx(0.2)
+
+
 class TestFetchAdjustedDaily:
     """前瞻跟踪读本地后复权价：只取区间内、adjusted_close 非空的行，按日期升序。"""
 

@@ -14,6 +14,7 @@ from datetime import date
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core import background as _background
+from core.database import managed_session
 from core.event_service import EventLogger
 from core.logging import logger
 from market.akshare_executor import (
@@ -118,11 +119,16 @@ class PriceService:
         return []
 
     async def _background_refill(self, ticker: str) -> None:
-        """后台补采：成功后清负缓存，无数据/失败记 24h 负缓存。"""
+        """后台补采：成功后清负缓存，无数据/失败记 24h 负缓存。
+
+        后台协程在请求返回后才运行，必须用独立 session（managed_session），
+        不能复用请求级 self.session——那时它已被 get_db 提交并关闭。
+        """
         try:
             fetched, _warns = await self.fetch_akshare(ticker)
             if fetched:
-                await self.upsert_prices(ticker, fetched)
+                async with managed_session() as session:
+                    await PriceService(session).upsert_prices(ticker, fetched)
                 _NEGATIVE_CACHE.pop(ticker.upper(), None)
             else:
                 _NEGATIVE_CACHE[ticker.upper()] = time.time()
@@ -131,7 +137,8 @@ class PriceService:
             # 采集失败也要落 freshness error：质量看板才能显出陈旧，
             # 而不是只在日志里留一句 warning（失败静默问题）。
             try:
-                await record_freshness(self.session, ticker, "prices", status="error")
+                async with managed_session() as session:
+                    await record_freshness(session, ticker, "prices", status="error")
             except Exception:  # noqa: BLE001 — 记状态失败不影响后台任务
                 logger.warning("Failed to record freshness error for %s", ticker)
             _NEGATIVE_CACHE[ticker.upper()] = time.time()
