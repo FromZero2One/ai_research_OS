@@ -59,3 +59,54 @@ async def test_legacy_rows_without_announcement_date_are_kept(test_session: Asyn
         test_session, [(2026, "Q2")], {(2026, "Q2"): dt.date(2026, 1, 1)}
     )
     assert "CCC" in loaded[(2026, "Q2")]
+
+
+async def test_load_financials_by_period_batches_into_single_query(test_session, monkeypatch):
+    """多报告期一次查询加载，PIT 钳制 / asof 过滤 / 缺期空字典语义不变。"""
+    from screener.backtest_data import _load_financials_by_period
+
+    rows = [
+        # 2025 Q4 AAA：同票同期多指标（公告日均在截止日 2026-04-30 前）
+        ("AAA", 2025, "Q4", "net_income", 1.0, dt.date(2026, 4, 1)),
+        ("AAA", 2025, "Q4", "total_assets", 2.0, dt.date(2026, 4, 20)),
+        # 2026 Q1 BBB：公告日晚于 asof（04-10）→ 过滤
+        ("BBB", 2026, "Q1", "net_income", 3.0, dt.date(2026, 4, 25)),
+        # 2025 Q2 CCC：滚动公告日（10-30）钳制到披露截止日 08-31 后可见
+        ("CCC", 2025, "Q2", "net_income", 4.0, dt.date(2025, 10, 30)),
+    ]
+    for ticker, year, period, metric, value, announced in rows:
+        test_session.add(
+            FinancialMetric(
+                ticker=ticker,
+                fiscal_year=year,
+                fiscal_period=period,
+                metric_name=metric,
+                metric_value=value,
+                announcement_date=announced,
+            )
+        )
+    await test_session.flush()
+
+    calls: list[str] = []
+    orig_execute = test_session.execute
+
+    async def counting_execute(stmt, *args, **kwargs):
+        calls.append(str(stmt))
+        return await orig_execute(stmt, *args, **kwargs)
+
+    monkeypatch.setattr(test_session, "execute", counting_execute)
+    loaded = await _load_financials_by_period(
+        test_session,
+        [(2025, "Q2"), (2025, "Q4"), (2026, "Q1"), (2026, "Q2")],
+        {
+            (2025, "Q2"): dt.date(2025, 8, 31),
+            (2026, "Q1"): dt.date(2026, 4, 10),
+        },
+    )
+
+    assert len(calls) == 1
+    assert set(loaded) == {(2025, "Q2"), (2025, "Q4"), (2026, "Q1"), (2026, "Q2")}
+    assert loaded[(2026, "Q2")] == {}
+    assert {e.metric_name for e in loaded[(2025, "Q4")]["AAA"]} == {"net_income", "total_assets"}
+    assert "BBB" not in loaded[(2026, "Q1")]
+    assert "CCC" in loaded[(2025, "Q2")]

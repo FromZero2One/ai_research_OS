@@ -1,11 +1,11 @@
-﻿"""Market Center ORM models — prices, financials, freshness."""
+"""Market Center ORM models — prices, financials, freshness."""
 
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
 from enum import StrEnum
 
-from sqlalchemy import Date, DateTime, Float, String, Text, UniqueConstraint, func
+from sqlalchemy import Date, DateTime, Float, Index, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from core.base import Base, TimestampMixin, UUIDMixin
@@ -28,8 +28,10 @@ class StockPrice(Base, UUIDMixin, TimestampMixin):
     outstanding_share: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     # Composite unique: one row per ticker per date (幂等灌库前提)
-    __table_args__: tuple[dict[str, str], ...] = (
+    __table_args__ = (
         UniqueConstraint("ticker", "date", name="uq_stock_prices_ticker_date"),
+        # 日更/回测按日期范围查（market_sync 的 date <= today、回测区间取价）
+        Index("ix_market_stock_prices_date", "date"),
         {"schema": "market"},
     )
 
@@ -108,7 +110,18 @@ def normalize_metric_name(name: str) -> str:
 
 class FinancialMetric(Base, UUIDMixin, TimestampMixin):
     __tablename__ = "financial_metrics"
-    __table_args__ = {"schema": "market"}
+    __table_args__ = (
+        UniqueConstraint(
+            "ticker",
+            "fiscal_year",
+            "fiscal_period",
+            "metric_name",
+            name="uq_financial_metrics_ticker_year_period_metric",
+        ),
+        # 回测按报告期取数 / 缺期检测走 (fiscal_year, fiscal_period)
+        Index("ix_market_financial_metrics_year_period", "fiscal_year", "fiscal_period"),
+        {"schema": "market"},
+    )
 
     ticker: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
     fiscal_year: Mapped[int] = mapped_column(nullable=False)
@@ -122,9 +135,7 @@ class FinancialMetric(Base, UUIDMixin, TimestampMixin):
 
     reported_at: Mapped[datetime | None] = mapped_column(nullable=True)
 
-    announcement_date: Mapped[date | None] = mapped_column(
-        Date, nullable=True, index=True
-    )
+    announcement_date: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
     """公告日（Point-in-Time）：回测只使用公告日 <= 调仓日的数据。"""
 
 
@@ -135,7 +146,10 @@ class DataFreshness(Base, UUIDMixin, TimestampMixin):
     """
 
     __tablename__ = "data_freshness"
-    __table_args__ = ({"schema": "market"},)
+    __table_args__ = (
+        UniqueConstraint("ticker", "data_type", name="uq_data_freshness_ticker_data_type"),
+        {"schema": "market"},
+    )
 
     ticker: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
     data_type: Mapped[str] = mapped_column(String(32), nullable=False)
@@ -155,6 +169,7 @@ class DataFreshness(Base, UUIDMixin, TimestampMixin):
     """ok | stale | error | never_fetched"""
 
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
 
 class StockIndustry(Base, UUIDMixin, TimestampMixin):
     """个股行业分类（新浪行业节点），供选股报告/深判上下文使用。"""

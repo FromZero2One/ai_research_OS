@@ -214,6 +214,75 @@ class TestValuationRules:
         assert [c["ticker"] for c in passed] == ["AAA"]
 
 
+class TestMetricBudget:
+    """热路径指标预算：同一票同一指标一轮只计算一次（跨规则、跨预设共享）。"""
+
+    def test_repeated_rule_metric_computed_once_per_ticker(self, monkeypatch):
+        from screener import screening
+
+        calls: list[tuple[str, str]] = []
+        orig = screening.compute_metric
+
+        def spy(metric, candidate, financials):
+            calls.append((candidate["ticker"], metric))
+            return orig(metric, candidate, financials)
+
+        monkeypatch.setattr(screening, "compute_metric", spy)
+        fin = {"AAA": [_entry(2026, "Q2", "net_income", 5e8)]}
+        rules = [
+            {"metric": "pe", "op": ">", "value": 5.0, "missing_data_policy": "exclude"},
+            {"metric": "pe", "op": "<", "value": 15.0, "missing_data_policy": "exclude"},
+        ]
+        passed, _ = evaluate_quant_rules([_c("AAA", market_cap=1e10)], rules, fin)
+
+        assert len(passed) == 1
+        assert calls == [("AAA", "pe")]
+
+    def test_raw_metric_scanned_once_per_ticker(self, monkeypatch):
+        from screener import screening
+
+        calls: list[tuple[str, str]] = []
+        orig = screening._metric_value
+
+        def spy(entries, metric):
+            calls.append((entries[0].metric_name, metric))
+            return orig(entries, metric)
+
+        monkeypatch.setattr(screening, "_metric_value", spy)
+        rules = [
+            {"metric": "roe", "op": ">", "value": 10.0, "missing_data_policy": "exclude"},
+            {"metric": "roe", "op": "<", "value": 50.0, "missing_data_policy": "exclude"},
+        ]
+        passed, _ = evaluate_quant_rules([_c("600519")], rules, FIN)
+
+        assert len(passed) == 1
+        assert calls == [("roe", "roe")]
+
+    def test_shared_metric_cache_across_calls(self, monkeypatch):
+        from screener import screening
+
+        calls: list[tuple[str, str]] = []
+        orig = screening.compute_metric
+
+        def spy(metric, candidate, financials):
+            calls.append((candidate["ticker"], metric))
+            return orig(metric, candidate, financials)
+
+        monkeypatch.setattr(screening, "compute_metric", spy)
+        fin = {"AAA": [_entry(2026, "Q2", "net_income", 5e8)]}
+        cache: dict[str, dict[str, float | None]] = {}
+        rule1 = {"metric": "pe", "op": ">", "value": 2.0, "missing_data_policy": "exclude"}
+        rule2 = {"metric": "pe", "op": "<", "value": 20.0, "missing_data_policy": "exclude"}
+
+        evaluate_quant_rules([_c("AAA", market_cap=1e10)], [rule1], fin, metric_cache=cache)
+        passed, _ = evaluate_quant_rules(
+            [_c("AAA", market_cap=1e10)], [rule2], fin, metric_cache=cache
+        )
+
+        assert len(passed) == 1
+        assert calls == [("AAA", "pe")]
+
+
 class TestBadRuleValues:
     """坏规则值/操作符：求值时友好报错，不再裸 ValueError/KeyError 冒 500。"""
 

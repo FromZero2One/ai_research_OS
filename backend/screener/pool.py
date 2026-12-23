@@ -12,6 +12,9 @@ from core.config import settings
 
 _HYGIENE_KEYS = ("st", "suspended", "low_liquidity", "small_cap", "non_a")
 
+# 合法股票池取值（all + board_of 三个板块）；API 校验与 service 校验共用此白名单
+VALID_POOLS: tuple[str, ...] = ("all", "main", "chinext", "star")
+
 
 def _is_st_or_delisting(name: str) -> bool:
     text = str(name or "")

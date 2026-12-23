@@ -25,16 +25,24 @@ def test_stock_price_model_has_no_redundant_indexes():
 
 
 def test_staging_index_sets_match_production():
-    """重建工具只建生产表实际拥有的两个索引（主键 + ticker/date 唯一）。"""
+    """重建工具建生产表实际拥有的三个索引（主键 + ticker/date 唯一 + date 单列）。"""
     assert set(STAGING_TO_CANONICAL.values()) == {
         "stock_prices_pkey",
         "uq_stock_prices_ticker_date",
+        "ix_market_stock_prices_date",
     }
     assert set(INDEX_DDL) == {
         "stg_uq_stock_prices_ticker_date",
         "stg_pkey_stock_prices",
+        "stg_ix_stock_prices_date",
     }
-    assert len(STAGING_TO_CANONICAL) == len(INDEX_DDL) == 2
+    assert len(STAGING_TO_CANONICAL) == len(INDEX_DDL) == 3
+
+
+def test_stock_price_model_has_date_index():
+    """market_sync 按日期过滤/聚合需要 (date) 索引。"""
+    index_names = {ix.name for ix in StockPrice.__table__.indexes}
+    assert "ix_market_stock_prices_date" in index_names
 
 
 def test_uuid_mixin_no_longer_declares_id_index():

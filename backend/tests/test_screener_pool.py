@@ -43,6 +43,16 @@ class TestBoardOf:
         assert board_of("") is None
 
 
+class TestValidPools:
+    def test_whitelist_matches_boards(self):
+        from screener.pool import VALID_POOLS
+
+        assert VALID_POOLS == ("all", "main", "chinext", "star")
+        assert set(VALID_POOLS) - {"all"} == {
+            board_of(t) for t in ("600519", "000001", "300750", "688981")
+        }
+
+
 class TestFilterPool:
     def test_all(self):
         out = filter_pool(

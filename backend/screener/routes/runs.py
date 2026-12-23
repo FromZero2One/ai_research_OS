@@ -26,7 +26,7 @@ class TriggerParams(BaseModel):
     """POST /runs 必填 body — presets 是唯一运行入口（freeform 已删除）。"""
 
     mode: Literal["presets"]
-    pool: str = "all"
+    pool: Literal["all", "main", "chinext", "star"] = "all"
     preset_ids: list[str] = Field(min_length=1)
     combine: Literal["union"] = "union"
 

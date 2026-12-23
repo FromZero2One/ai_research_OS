@@ -262,3 +262,81 @@ async def test_trigger_unknown_preset_raises(test_session: AsyncSession):
                 "combine": "union",
             },
         )
+
+
+async def test_trigger_invalid_pool_raises(test_session: AsyncSession):
+    """股票池白名单外取值 → ValueError（路由层转 422），不落 run。"""
+    from screener.models import ScreenerRun
+
+    ids, _ = await _builtin_ids(test_session, ["cycle"])
+    before = len((await test_session.execute(select(ScreenerRun))).scalars().all())
+    with pytest.raises(ValueError, match="股票池"):
+        await trigger_run(
+            test_session,
+            params={
+                "mode": "presets",
+                "pool": "bogus",
+                "preset_ids": ids,
+                "combine": "union",
+            },
+            enqueue=False,
+        )
+    after = len((await test_session.execute(select(ScreenerRun))).scalars().all())
+    assert after == before
+
+
+@pytest.mark.parametrize("pool", ["all", "main", "chinext", "star"])
+async def test_trigger_accepts_valid_pools(test_session: AsyncSession, pool: str):
+    ids, _ = await _builtin_ids(test_session, ["cycle"])
+    run = await trigger_run(
+        test_session,
+        params={"mode": "presets", "pool": pool, "preset_ids": ids, "combine": "union"},
+        enqueue=False,
+    )
+    assert run is not None
+    assert run.pool_override == pool
+
+
+async def test_trigger_concurrent_integrity_error_returns_none(
+    test_session: AsyncSession, monkeypatch
+):
+    """并发触发：active 检查通过后另一事务已写入 active run，flush 撞唯一索引 → None(409)。"""
+    from screener.models import ScreenerRun
+
+    ids, _ = await _builtin_ids(test_session, ["cycle"])
+    active = ScreenerRun(
+        criteria_hash="h",
+        criteria_text="t",
+        mode="presets",
+        preset_ids=[str(i) for i in ids],
+        combine_mode="union",
+        pool_override="all",
+    )
+    test_session.add(active)
+    await test_session.commit()
+    active_id = active.id
+
+    orig_execute = test_session.execute
+
+    async def racing_execute(stmt, *args, **kwargs):
+        # 模拟竞态窗口：active 查询看不到另一事务刚提交的 active run
+        if "screener_runs.status IN" in str(stmt):
+
+            class _NoActive:
+                def scalar_one_or_none(self):
+                    return None
+
+            return _NoActive()
+        return await orig_execute(stmt, *args, **kwargs)
+
+    monkeypatch.setattr(test_session, "execute", racing_execute)
+
+    result = await trigger_run(
+        test_session,
+        params={"mode": "presets", "pool": "all", "preset_ids": ids, "combine": "union"},
+        enqueue=False,
+    )
+
+    assert result is None
+    rows = (await orig_execute(select(ScreenerRun))).scalars().all()
+    assert [r.id for r in rows] == [active_id]

@@ -35,11 +35,68 @@ class MetricDef:
     category: str
     data_source: str
     description: str
+    unit: str = ""
     kind: Kind = "raw"
     inputs: frozenset[str] = frozenset()
     compute_group: ComputeGroup | None = None
     in_seed: bool = True
     ingest_source: IngestSource | None = None
+
+
+# 指标 key → 标准单位（唯一事实源；ingest 写 metric_unit 由此派生）
+_METRIC_UNITS: dict[str, str] = {
+    "price": "元",
+    "turnover": "%",
+    "market_cap": "元",
+    "roe": "%",
+    "gross_margin": "%",
+    "net_margin": "%",
+    "revenue": "元",
+    "net_income": "元",
+    "revenue_growth": "%",
+    "net_income_growth": "%",
+    "eps": "元",
+    "debt_to_equity": "%",
+    "current_ratio": "倍",
+    "quick_ratio": "倍",
+    "monetary_funds": "元",
+    "accounts_receivable": "元",
+    "inventory": "元",
+    "goodwill_ratio": "%",
+    "dividend_yield": "%",
+    "payout_ratio": "%",
+    "operating_cash_flow": "元",
+    "asset_turnover": "次",
+    "inventory_turnover": "次",
+    "receivables_turnover": "次",
+    "pe": "倍",
+    "pb": "倍",
+    "ps": "倍",
+    "cfo_to_ni": "倍",
+    "cfo_to_revenue": "%",
+    "accrual_ratio": "%",
+    "roic": "%",
+    "interest_coverage": "倍",
+    "cash_ratio": "倍",
+    "fcff": "元",
+    "cfo_to_operating_profit": "倍",
+    "tax_rate": "%",
+    "interest_debt_ratio": "%",
+    "peg": "倍",
+    "fcf_yield": "%",
+    "net_interest_margin": "%",
+    "non_performing_loan": "元",
+    "gross_loans": "元",
+    "loan_provision_ratio": "%",
+    "first_adequacy_ratio": "%",
+    "npl_ratio": "%",
+    "net_roi": "%",
+    "earned_premium": "元",
+    "solvency_ar": "%",
+    "float_market_cap": "元",
+    "total_assets": "元",
+    "total_liabilities": "元",
+}
 
 
 def _raw(
@@ -59,6 +116,7 @@ def _raw(
         category=category,
         data_source=data_source,
         description=description,
+        unit=_METRIC_UNITS[key],
         kind=kind,
         in_seed=in_seed,
         ingest_source=ingest,
@@ -79,6 +137,7 @@ def _derived(
         category=category,
         data_source="derived",
         description=description,
+        unit=_METRIC_UNITS[key],
         kind="derived",
         inputs=frozenset(inputs),
         compute_group=group,
@@ -471,6 +530,11 @@ def metric_definitions() -> list[dict]:
         for definition in _METRIC_LIST
         if definition.in_seed
     ]
+
+
+def metric_units() -> dict[str, str]:
+    """指标 key → 标准单位（ingest 写 metric_unit 由 registry 单一来源派生）。"""
+    return {key: definition.unit for key, definition in METRICS.items()}
 
 
 def ingest_metrics(source: IngestSource) -> frozenset[str]:

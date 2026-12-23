@@ -11,6 +11,7 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import settings
@@ -19,7 +20,7 @@ from core.logging import logger
 from screener import screening
 from screener.models import RunOutcome, ScreenerJudgement, ScreenerRun
 from screener.periods import period_key
-from screener.pool import filter_pool
+from screener.pool import VALID_POOLS, filter_pool
 from screener.registry import JUDGEMENT_SNAPSHOT_METRICS, ingest_metrics, snapshot_fields
 from screener.report import build_report, report_path_for
 from screener.rules_schema import hash_criteria
@@ -393,6 +394,8 @@ async def trigger_run(db: AsyncSession, params: dict, enqueue: bool = True) -> S
         raise ValueError(f"未知触发模式: {mode!r}")
     if combine != "union":
         raise ValueError(f"未知组合方式: {combine!r}")
+    if pool not in VALID_POOLS:
+        raise ValueError(f"未知股票池: {pool!r}（合法值: {', '.join(VALID_POOLS)}）")
     if not preset_ids:
         raise ValueError("presets 模式必须选择至少一个预设")
     # 去重保持顺序；非法 UUID 字符串在此转 422 而非 DB DataError 500
@@ -440,7 +443,13 @@ async def trigger_run(db: AsyncSession, params: dict, enqueue: bool = True) -> S
         pool_override=pool,
     )
     db.add(run)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError:
+        # 并发触发竞态：active 检查通过后另一事务已写入进行中的 run，
+        # 唯一部分索引 uq_screener_runs_active 兜底。回滚后按 409 处理。
+        await db.rollback()
+        return None
 
     await EventLogger(db).record(
         source="screener",
@@ -616,7 +625,7 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
                 for gname, gval in growth_map.get(cand["ticker"], {}).items():
                     # 自算营收增速仅作 yjbb revenue_growth 缺失时的 fallback
                     fin.setdefault(gname, gval)
-                fact_results = await run_fact_checks(
+                fact_results = run_fact_checks(
                     fact_checks,
                     fin,
                     financial_type=cand.get("financial_type"),

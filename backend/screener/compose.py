@@ -90,6 +90,8 @@ def evaluate_quant_rules_by_preset(
     """
     result: dict[str, dict] = {}
     excluded_map: dict[str, dict] = {}
+    # 跨预设共享指标预算：同一票同一指标只求值一次（各预设复用）
+    metric_cache: dict[str, dict[str, float | None]] = {}
     for preset in presets:
         # 金融/银行/保险预设只看对应行业；其它预设排除金融股（口径不可比）
         scope = getattr(preset, "style_tag", None) or "industrial"
@@ -97,7 +99,7 @@ def evaluate_quant_rules_by_preset(
             scope = "industrial"
         applicable = [c for c in candidates if candidate_matches_scope(c, scope)]
         passed, excluded = evaluate_quant_rules(
-            applicable, preset.quant_rules, financials_by_ticker
+            applicable, preset.quant_rules, financials_by_ticker, metric_cache=metric_cache
         )
         for cand in passed:
             entry = result.setdefault(

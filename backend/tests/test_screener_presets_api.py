@@ -14,7 +14,9 @@ from screener.models import CriteriaPreset
 async def _builtin_id(db: AsyncSession, style_tag: str) -> str:
     row = (
         await db.execute(
-            select(CriteriaPreset).where(CriteriaPreset.is_builtin.is_(True), CriteriaPreset.style_tag == style_tag)
+            select(CriteriaPreset).where(
+                CriteriaPreset.is_builtin.is_(True), CriteriaPreset.style_tag == style_tag
+            )
         )
     ).scalar_one()
     return str(row.id)
@@ -35,8 +37,14 @@ async def test_presets_list_contains_builtins(async_client: AsyncClient):
     assert resp.status_code == 200
     tags = {p["style_tag"] for p in resp.json()["presets"] if p["is_builtin"]}
     assert tags == {
-        "core", "growth", "value", "garp", "cycle",
-        "financial", "bank", "insurance",
+        "core",
+        "growth",
+        "value",
+        "garp",
+        "cycle",
+        "financial",
+        "bank",
+        "insurance",
     }
 
 
@@ -60,7 +68,12 @@ async def test_trigger_presets_mode(async_client: AsyncClient, test_session: Asy
 async def test_trigger_unknown_preset_422(async_client: AsyncClient):
     resp = await async_client.post(
         "/api/v1/screener/runs",
-        json={"mode": "presets", "pool": "all", "preset_ids": [str(_uuid.uuid4())], "combine": "union"},
+        json={
+            "mode": "presets",
+            "pool": "all",
+            "preset_ids": [str(_uuid.uuid4())],
+            "combine": "union",
+        },
     )
     assert resp.status_code == 422
 
@@ -70,6 +83,15 @@ async def test_trigger_bad_combine_422(async_client: AsyncClient, test_session: 
     resp = await async_client.post(
         "/api/v1/screener/runs",
         json={"mode": "presets", "pool": "all", "preset_ids": [pid], "combine": "xor"},
+    )
+    assert resp.status_code == 422
+
+
+async def test_trigger_bad_pool_422(async_client: AsyncClient, test_session: AsyncSession):
+    pid = await _builtin_id(test_session, "cycle")
+    resp = await async_client.post(
+        "/api/v1/screener/runs",
+        json={"mode": "presets", "pool": "bogus", "preset_ids": [pid], "combine": "union"},
     )
     assert resp.status_code == 422
 

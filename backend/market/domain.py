@@ -24,6 +24,7 @@ class PriceEntry:
     close: float | None = None
     volume: float | None = None
     adjusted_close: float | None = None
+    outstanding_share: float | None = None
 
     @classmethod
     def from_model(cls, model: Any) -> PriceEntry:
@@ -35,6 +36,7 @@ class PriceEntry:
             close=model.close,
             volume=model.volume,
             adjusted_close=model.adjusted_close,
+            outstanding_share=getattr(model, "outstanding_share", None),
         )
 
     @classmethod
@@ -55,6 +57,7 @@ class PriceEntry:
             close=row.get("close"),
             volume=row.get("volume"),
             adjusted_close=row.get("adjusted_close"),
+            outstanding_share=row.get("outstanding_share"),
         )
 
     def to_model(self, model_cls: Any, ticker: str) -> Any:
@@ -67,6 +70,7 @@ class PriceEntry:
             close=self.close,
             volume=self.volume,
             adjusted_close=self.adjusted_close,
+            outstanding_share=self.outstanding_share,
         )
 
     def as_dict(self) -> dict:
@@ -78,6 +82,7 @@ class PriceEntry:
             "close": self.close,
             "volume": self.volume,
             "adjusted_close": self.adjusted_close,
+            "outstanding_share": self.outstanding_share,
         }
 
 
@@ -91,6 +96,7 @@ class FinancialMetricEntry:
     metric_value: float | None = None
     reported_at: datetime | None = None
     announcement_date: date | None = None
+    metric_unit: str | None = None
 
     @classmethod
     def from_model(cls, model: Any) -> FinancialMetricEntry:
@@ -101,6 +107,7 @@ class FinancialMetricEntry:
             metric_value=model.metric_value,
             reported_at=model.reported_at,
             announcement_date=getattr(model, "announcement_date", None),
+            metric_unit=getattr(model, "metric_unit", None),
         )
 
     @classmethod
@@ -109,12 +116,17 @@ class FinancialMetricEntry:
         metric_name = row.get("metric_name")
         if fiscal_year is None or metric_name is None:
             raise ValueError("Missing fiscal_year/metric_name in financial row")
+        announced = row.get("announcement_date")
+        if isinstance(announced, str):
+            announced = date.fromisoformat(announced[:10])
         return cls(
             fiscal_year=int(fiscal_year),
             fiscal_period=row.get("fiscal_period", "Annual"),
             metric_name=str(metric_name),
             metric_value=row.get("metric_value"),
             reported_at=row.get("reported_at"),
+            announcement_date=announced,
+            metric_unit=row.get("metric_unit"),
         )
 
     def to_model(self, model_cls: Any, ticker: str) -> Any:
@@ -125,6 +137,8 @@ class FinancialMetricEntry:
             metric_name=self.metric_name,
             metric_value=self.metric_value,
             reported_at=self.reported_at,
+            announcement_date=self.announcement_date,
+            metric_unit=self.metric_unit,
         )
 
     def as_dict(self) -> dict:
@@ -134,6 +148,10 @@ class FinancialMetricEntry:
             "metric_name": self.metric_name,
             "metric_value": self.metric_value,
             "reported_at": self.reported_at.isoformat() if self.reported_at else None,
+            "announcement_date": (
+                self.announcement_date.isoformat() if self.announcement_date else None
+            ),
+            "metric_unit": self.metric_unit,
         }
 
 
@@ -153,7 +171,8 @@ class FreshnessEntry:
         return cls(
             ticker=model.ticker,
             data_type=model.data_type,
-            last_fetched_at=model.last_fetched_at,
+            last_fetched_at=getattr(model, "checked_at", None)
+            or getattr(model, "last_fetched_at", None),
             record_count=model.record_count,
             status=model.status,
             error_message=model.error_message,

@@ -16,7 +16,7 @@ async def get_data_freshness(
     data_type: str | None = Query(
         None, description="Filter by type: prices|financials|profile|news"
     ),
-    status: str | None = Query(None, description="Filter by status: ok|stale|error"),
+    status: str | None = Query(None, description="Filter by health: ok|warn|stale|error"),
     limit: int = Query(100, le=500),
     container: Container = Depends(get_container),
 ):

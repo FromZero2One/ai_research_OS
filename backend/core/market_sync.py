@@ -15,7 +15,7 @@ import datetime as dt
 import re
 
 import httpx
-from sqlalchemy import func, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from core.database import managed_session
@@ -34,6 +34,9 @@ _SNAPSHOT_URL = (
     "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/"
     "Market_Center.getHQNodeData"
 )
+# 全市场 A 股快照正常约 5,400 行；低于此阈值视为接口残缺（只拿到部分页），
+# 宁可不写也不要用残缺快照覆盖市场最新交易日。
+_MIN_SNAPSHOT_ROWS = 1000
 
 # 疑似除权的单日涨跌阈值（相对上一根不复权收盘）。取 0.21 而不是 0.10：
 # 主板涨跌停正好是 ±10%，用 0.10 会把每个涨停日判成疑似除权（浮点比较也压不住），
@@ -74,9 +77,24 @@ _ADJ_BACKFILL_SQL = text(
 )
 
 
+def _a_share_ticker_filter():
+    """A 股前缀（0/3/6）的可走索引半开区间条件。
+
+    与 ``ticker ~ '^[603]'`` 等价（排除 B 股 200/900、北交所与新三板 4/8 开头），
+    但区间谓词能把条件推进 btree 索引，regex 只能全表过滤。
+    """
+    t = StockPrice.ticker
+    return or_(
+        and_(t >= "0", t < "1"),
+        and_(t >= "3", t < "4"),
+        and_(t >= "6", t < "7"),
+    )
+
+
 async def _latest_trading_date(client: httpx.AsyncClient) -> dt.date | None:
     """最近交易日：新浪指数行情文本内含 YYYY-MM-DD（收盘后即为当日）。"""
     resp = await client.get(_INDEX_URL)
+    resp.raise_for_status()
     match = re.search(r"(\d{4}-\d{2}-\d{2})", resp.text)
     return dt.date.fromisoformat(match.group(1)) if match else None
 
@@ -102,6 +120,7 @@ async def _fetch_snapshot(client: httpx.AsyncClient) -> list[dict]:
                         "node": "hs_a",
                     },
                 )
+                resp.raise_for_status()
                 data = resp.json()
                 break
             except Exception:  # noqa: BLE001 — 单页失败重试
@@ -112,22 +131,23 @@ async def _fetch_snapshot(client: httpx.AsyncClient) -> list[dict]:
             break
         for item in data:
             code = str(item.get("code") or "").strip()
-            close = item.get("trade")
-            if len(code) != 6 or close in (None, "", 0, 0.0):
+            # 字段统一 _as_float：新浪行情可能返回字符串（"10.8"）或占位符 "-"，
+            # 非法/非正收盘价直接跳过，避免把脏值写进 OHLCV。
+            trade = _as_float(item.get("trade"))
+            if len(code) != 6 or trade is None or trade <= 0:
                 continue
             # 流通股本 = 流通市值 nmc（万元）× 1e4 / 现价；日更行必须带上，
             # 否则新写入的行 outstanding_share 为 NULL，回测最近日算不出流通市值/换手率。
-            trade = _as_float(close)
             nmc = _as_float(item.get("nmc"))
-            osh = nmc * 1e4 / trade if (nmc and nmc > 0 and trade and trade > 0) else None
+            osh = nmc * 1e4 / trade if (nmc and nmc > 0) else None
             rows.append(
                 {
                     "ticker": code,
-                    "open": item.get("open") or None,
-                    "high": item.get("high") or None,
-                    "low": item.get("low") or None,
-                    "close": close,
-                    "volume": item.get("volume") or None,
+                    "open": _as_float(item.get("open")),
+                    "high": _as_float(item.get("high")),
+                    "low": _as_float(item.get("low")),
+                    "close": trade,
+                    "volume": _as_float(item.get("volume")),
                     "outstanding_share": osh,
                     # 昨收：非除权日 = 上一交易日收盘，除权除息日 = 交易所除权参考价。
                     # 用于除息日精确复权（见 _backfill_adjusted_close），落库前会剥掉。
@@ -266,8 +286,9 @@ async def _record_market_freshness(
 async def market_data_update() -> dict:
     """全市场 A 股日更：一次快照 → 批量 upsert 最近交易日的 OHLCV。
 
-    幂等：(ticker, date) 唯一约束 + ON CONFLICT DO NOTHING。
-    非交易日/数据已最新 → 直接跳过，不制造假 bar。
+    幂等：(ticker, date) 唯一约束 + ON CONFLICT DO UPDATE（同日重跑可纠正旧值）。
+    非交易日/数据已最新（target < latest）→ 直接跳过，不制造假 bar；
+    target == latest 时仍重抓快照，以便同日重跑修正错误 bar。
     完成后写市场级 ``data_freshness``（``__MARKET__`` / ``prices``）：
     成功 ``ok`` + 行数，已最新 ``ok`` + 0，跳过/异常 ``error`` + 原因。
 
@@ -281,7 +302,7 @@ async def market_data_update() -> dict:
             latest = (
                 await session.execute(
                     select(func.max(StockPrice.date)).where(
-                        StockPrice.ticker.op("~")(r"^[603]"),
+                        _a_share_ticker_filter(),
                         StockPrice.date <= today,
                     )
                 )
@@ -293,7 +314,7 @@ async def market_data_update() -> dict:
                 logger.warning("Market data update: 无法获取最近交易日，跳过")
                 await _record_market_freshness("error", error_message="no_trading_date")
                 return {"status": "skipped", "reason": "no_trading_date"}
-            if latest is not None and target <= latest:
+            if latest is not None and target < latest:
                 logger.info(
                     "Market data update: 最近交易日 %s 已覆盖（本地最新 %s），跳过",
                     target,
@@ -307,14 +328,32 @@ async def market_data_update() -> dict:
             logger.warning("Market data update: 快照为空，跳过")
             await _record_market_freshness("error", error_message="empty_snapshot")
             return {"status": "skipped", "reason": "empty_snapshot", "date": str(target)}
+        if len(rows) < _MIN_SNAPSHOT_ROWS:
+            reason = f"incomplete_snapshot: {len(rows)} rows"
+            logger.warning("Market data update: 快照行数异常（%s），跳过", reason)
+            await _record_market_freshness("error", error_message=reason)
+            return {
+                "status": "skipped",
+                "reason": "incomplete_snapshot",
+                "date": str(target),
+                "rows": len(rows),
+            }
 
         settlements = {row["ticker"]: row.pop("_settlement", None) for row in rows}
         payload = [{**row, "date": target, "adjusted_close": None} for row in rows]
         async with managed_session() as session:
-            stmt = (
-                pg_insert(StockPrice)
-                .values(payload)
-                .on_conflict_do_nothing(index_elements=["ticker", "date"])
+            stmt = pg_insert(StockPrice).values(payload)
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["ticker", "date"],
+                set_={
+                    "open": stmt.excluded.open,
+                    "high": stmt.excluded.high,
+                    "low": stmt.excluded.low,
+                    "close": stmt.excluded.close,
+                    "volume": stmt.excluded.volume,
+                    "outstanding_share": stmt.excluded.outstanding_share,
+                    "adjusted_close": None,  # 重算：交给下方回填
+                },
             )
             await session.execute(stmt)
             filled = await _backfill_adjusted_close(session, target, settlements)

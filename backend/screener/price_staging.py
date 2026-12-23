@@ -52,11 +52,13 @@ COPY_COLUMNS = (
 # 装载期用 stg_ 前缀建索引，换名后再改回与生产表逐字相同的名字。
 # 必须先建带前缀的名字：索引名在同一 schema 内全局唯一，_old 还占着 stock_prices_pkey
 # 等原名，换名前直接建原名会撞名；改名是秒级操作，能把「无索引窗口」压到一次事务里。
-# 2026-12-15 待办⑦：ix_*_id（与主键重复）与 ix_*_ticker（unique 左前缀）已删，
-# 生产表只剩主键 + 唯一约束两个索引，重建口径同步减到 2 项。
+# 2026-12-15 待办⑦：ix_*_id（与主键重复）与 ix_*_ticker（unique 左前缀）已删。
+# 2026-12-23：新增 market_sync / 回测按日期范围查询所需的 (date) 索引，
+# 生产表主键 + 唯一约束 + 普通索引共 3 项。
 STAGING_TO_CANONICAL: dict[str, str] = {
     "stg_uq_stock_prices_ticker_date": "uq_stock_prices_ticker_date",
     "stg_pkey_stock_prices": "stock_prices_pkey",
+    "stg_ix_stock_prices_date": "ix_market_stock_prices_date",
 }
 
 _OLD_SUFFIX = "_old"
@@ -70,6 +72,7 @@ INDEX_DDL: dict[str, str] = {
     "stg_pkey_stock_prices": (
         "ALTER TABLE {stg} ADD CONSTRAINT stg_pkey_stock_prices PRIMARY KEY (id)"
     ),
+    "stg_ix_stock_prices_date": "CREATE INDEX stg_ix_stock_prices_date ON {stg} (date)",
 }
 
 

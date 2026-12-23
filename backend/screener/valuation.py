@@ -101,7 +101,9 @@ def ttm_value(entries: list[FinancialMetricEntry], metric: str) -> tuple[float |
         return (current, True)
 
     prev_same = values.get((year - 1, period))
-    prev_annual = values.get((year - 1, "Q4")) or values.get((year - 1, "Annual"))
+    prev_annual = values.get((year - 1, "Q4"))
+    if prev_annual is None:
+        prev_annual = values.get((year - 1, "Annual"))
     if prev_same is not None and prev_annual is not None:
         return (prev_annual + current - prev_same, True)
 

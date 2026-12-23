@@ -157,7 +157,7 @@ BUILTIN_PRESETS: list[dict] = [
     },
     {
         "name": "金融价值",
-        "evidence": {"grade": "verified", "note": "5年超额 +11.45%，稳定跑赢基准"},
+        "evidence": {"grade": "neutral", "note": "口径修正后超额约 +0.6%，未达已验证标准"},
         "description": (
             "银行/保险/券商专属：低 PB、低 PE、盈利稳定的金融龙头"
             "（不使用流动比率/毛利率等工业口径）"
@@ -184,7 +184,7 @@ BUILTIN_PRESETS: list[dict] = [
     },
     {
         "name": "银行价值",
-        "evidence": {"grade": "verified", "note": "5年超额 +11.45%，稳定跑赢基准"},
+        "evidence": {"grade": "neutral", "note": "口径修正后超额约 +2.6%，未达已验证标准"},
         "description": "银行专属：低 PB/PE、不良率可控、资本充足的大型银行",
         "style_tag": "bank",
         "quant_rules": [
@@ -200,7 +200,7 @@ BUILTIN_PRESETS: list[dict] = [
     },
     {
         "name": "保险价值",
-        "evidence": {"grade": "verified", "note": "5年超额 +11.45%，稳定跑赢基准"},
+        "evidence": {"grade": "neutral", "note": "口径修正后超额约 +1.1%，未达已验证标准"},
         "description": "保险专属：低估值、盈利稳定、偿付能力充足的大型险企",
         "style_tag": "insurance",
         "quant_rules": [
@@ -244,13 +244,27 @@ _PRESET_TABLE = sa.Table(
 
 
 def insert_builtin_seeds(conn: sa.Connection) -> None:
-    """幂等写入内置种子（sync connection；先清内置预设再插，metric 按 key 去重）。"""
+    """幂等写入内置种子（sync connection）。
+
+    - metric_defs：按 key upsert 更新定义（保留已有行 UUID，不删除外部自定义指标）
+    - criteria_presets：内置行按定义整体刷新（删内置再插），用户自建预设不受影响
+    """
     import uuid
 
-    conn.execute(sa.delete(_METRIC_TABLE))
-    conn.execute(
-        _METRIC_TABLE.insert().values([{**m, "id": uuid.uuid4()} for m in BUILTIN_METRICS])
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    metric_rows = [{**m, "id": uuid.uuid4()} for m in BUILTIN_METRICS]
+    metric_stmt = pg_insert(_METRIC_TABLE).values(metric_rows)
+    metric_stmt = metric_stmt.on_conflict_do_update(
+        index_elements=["key"],
+        set_={
+            "name_cn": metric_stmt.excluded.name_cn,
+            "category": metric_stmt.excluded.category,
+            "data_source": metric_stmt.excluded.data_source,
+            "description": metric_stmt.excluded.description,
+        },
     )
+    conn.execute(metric_stmt)
     conn.execute(sa.delete(_PRESET_TABLE).where(_PRESET_TABLE.c.is_builtin.is_(True)))
     conn.execute(
         _PRESET_TABLE.insert().values(

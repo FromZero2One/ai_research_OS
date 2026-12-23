@@ -48,6 +48,11 @@ async def _seed_stale_normal_bars(session) -> dt.date:
 class _FakeResponse:
     def __init__(self, text: str):
         self.text = text
+        self.status_code = 200
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
 
     def json(self):
         import json
@@ -58,8 +63,11 @@ class _FakeResponse:
 class _FakeClient:
     """Stands in for httpx.AsyncClient inside market_data_update."""
 
-    def __init__(self, index_text: str):
+    def __init__(self, index_text: str, snapshot_row: str | None = None):
         self._index_text = index_text
+        self._snapshot_row = snapshot_row or (
+            '{"code":"600519","open":10.0,"high":11.0,"low":9.5,"trade":10.8,"volume":1000}'
+        )
         self.snapshot_calls = 0
 
     async def __aenter__(self):
@@ -74,22 +82,22 @@ class _FakeClient:
             page = (params or {}).get("page", 1)
             # page 1 carries one row; later pages are empty so the
             # pagination loop in _fetch_snapshot terminates.
-            body = (
-                '[{"code":"600519","open":10.0,"high":11.0,"low":9.5,"trade":10.8,"volume":1000}]'
-                if page == 1
-                else "[]"
-            )
+            body = f"[{self._snapshot_row}]" if page == 1 else "[]"
             return _FakeResponse(body)
         return _FakeResponse(self._index_text)
 
 
-async def _run_update(monkeypatch, target_date: str | None, test_session) -> dict:
+async def _run_update(
+    monkeypatch, target_date: str | None, test_session, min_rows: int = 1
+) -> tuple[dict, _FakeClient]:
     import contextlib
 
     fake = _FakeClient(f"{'x' * 10} 2026-11-30 {'y' * 10}")
     # Patch the httpx name inside core.market_sync's namespace (not the
     # global httpx module) so no real HTTP can ever be attempted.
     monkeypatch.setattr(ms, "httpx", types.SimpleNamespace(AsyncClient=lambda **kwargs: fake))
+    # 测试快照只有 1 行，默认最小行数阈值（生产 ~5000 只）放开到 1
+    monkeypatch.setattr(ms, "_MIN_SNAPSHOT_ROWS", min_rows)
 
     async def _fake_latest(client):
         return dt.date.fromisoformat(target_date) if target_date else None
@@ -128,6 +136,20 @@ async def test_future_dirty_bar_on_non_a_share_does_not_skip(test_session, monke
     assert fake.snapshot_calls >= 1
 
 
+@pytest.mark.parametrize("poison_ticker", ["200001", "900901", "430139", "830799"])
+async def test_future_dirty_bar_on_b_share_neeq_bse_does_not_skip(
+    test_session, monkeypatch, poison_ticker
+):
+    """B 股 / 北交所 / 新三板等非 A 股前缀不算 A 股最新交易日。"""
+    await _seed_stale_normal_bars(test_session)
+    await _seed(test_session, [_bar(poison_ticker, dt.date(2099, 1, 1))])
+
+    result, fake = await _run_update(monkeypatch, "2026-11-30", test_session)
+
+    assert result["status"] == "ok", f"job skipped: {result}"
+    assert fake.snapshot_calls >= 1
+
+
 async def test_future_dirty_bar_on_an_a_share_does_not_skip(test_session, monkeypatch):
     """The real historical failure path: dirty future-dated bars ingested for
     an ordinary A-share ticker (e.g. 2099 rows from an external source) must
@@ -142,8 +164,7 @@ async def test_future_dirty_bar_on_an_a_share_does_not_skip(test_session, monkey
 
 
 async def test_idempotent_same_day_rerun(test_session, monkeypatch):
-    """Running the update twice for the same trading day writes no dupes and
-    the second run reports up_to_date (no new bars)."""
+    """同日重跑不产生重复行；target==latest 时重新抓快照并 upsert 纠错。"""
     await _seed_stale_normal_bars(test_session)
 
     result1, _ = await _run_update(monkeypatch, "2026-11-30", test_session)
@@ -162,7 +183,7 @@ async def test_idempotent_same_day_rerun(test_session, monkeypatch):
     first_run_rows = len(count)
 
     result2, _ = await _run_update(monkeypatch, "2026-11-30", test_session)
-    assert result2["status"] == "up_to_date", f"second run re-wrote: {result2}"
+    assert result2["status"] == "ok", f"same-day rerun unexpected: {result2}"
 
     count2 = (
         (
@@ -436,8 +457,8 @@ async def test_ok_update_writes_market_freshness(test_session, monkeypatch):
 
 
 async def test_up_to_date_writes_freshness_ok(test_session, monkeypatch):
-    """目标日已覆盖（up_to_date）：数据仍然新鲜，记 ok + 0 行。"""
-    await _seed(test_session, [_bar("600519", dt.date(2026, 11, 30))])
+    """目标日早于本地最新交易日（target < latest）：已覆盖，记 ok + 0 行。"""
+    await _seed(test_session, [_bar("600519", dt.date(2026, 12, 1))])
 
     result, _ = await _run_update(monkeypatch, "2026-11-30", test_session)
 
@@ -494,3 +515,121 @@ async def test_fetch_failure_records_freshness_error_and_raises(test_session, mo
     assert row is not None
     assert row.status == "error"
     assert "sina down" in (row.error_message or "")
+
+
+async def test_fetch_snapshot_parses_string_numeric_fields():
+    """新浪快照 OHLCV 可能是字符串/'-'：统一 _as_float，非法收盘跳过。"""
+
+    class _Client:
+        async def get(self, url, params=None):
+            page = (params or {}).get("page", 1)
+            body = (
+                '[{"code":"600519","open":"10.0","high":"11.0","low":"9.5",'
+                '"trade":"10.8","volume":"1000","settlement":"-"},'
+                '{"code":"000001","open":"-","high":"-","low":"-",'
+                '"trade":"-","volume":"-"},'
+                '{"code":"300750","trade":"0","volume":"1"}]'
+                if page == 1
+                else "[]"
+            )
+            return _FakeResponse(body)
+
+    rows = await ms._fetch_snapshot(_Client())
+
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["ticker"] == "600519"
+    assert row["open"] == pytest.approx(10.0)
+    assert row["high"] == pytest.approx(11.0)
+    assert row["low"] == pytest.approx(9.5)
+    assert row["close"] == pytest.approx(10.8)
+    assert row["volume"] == pytest.approx(1000.0)
+    assert row["_settlement"] is None
+
+
+async def test_latest_trading_date_raises_on_http_error():
+    class _Resp:
+        status_code = 503
+        text = "2026-11-30"
+
+        def raise_for_status(self):
+            raise RuntimeError("HTTP 503")
+
+    class _Client:
+        async def get(self, url):
+            return _Resp()
+
+    with pytest.raises(RuntimeError, match="503"):
+        await ms._latest_trading_date(_Client())
+
+
+async def test_snapshot_http_error_raises_after_retries(monkeypatch):
+    class _Resp:
+        status_code = 500
+        text = "[]"
+
+        def raise_for_status(self):
+            raise RuntimeError("HTTP 500")
+
+    class _Client:
+        async def get(self, url, params=None):
+            return _Resp()
+
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr(ms.asyncio, "sleep", _no_sleep)
+    with pytest.raises(RuntimeError, match="failed after retries"):
+        await ms._fetch_snapshot(_Client())
+
+
+async def test_incomplete_snapshot_skipped(test_session, monkeypatch):
+    """快照行数低于最小阈值 → 视为不完整，跳过并记 freshness error。"""
+    await _seed_stale_normal_bars(test_session)
+
+    result, _ = await _run_update(monkeypatch, "2026-11-30", test_session, min_rows=5)
+
+    assert result["status"] == "skipped"
+    assert result["reason"] == "incomplete_snapshot"
+    row = await _market_freshness(test_session)
+    assert row is not None
+    assert row.status == "error"
+    assert "incomplete_snapshot" in (row.error_message or "")
+
+
+async def test_same_day_rerun_corrects_existing_bar(test_session, monkeypatch):
+    """同日重跑：旧行被更新纠正（DO UPDATE），adjusted_close 重新回填。"""
+    from sqlalchemy import update as sa_update
+
+    d1 = dt.date(2026, 11, 27)
+    await _seed(test_session, [{**_bar("600519", d1, close=10.0), "adjusted_close": 30.0}])
+
+    result1, _ = await _run_update(monkeypatch, "2026-11-30", test_session)
+    assert result1["status"] == "ok"
+
+    # 模拟同日入库的坏值（如旧口径写错）
+    await test_session.execute(
+        sa_update(StockPrice)
+        .where(StockPrice.ticker == "600519", StockPrice.date == dt.date(2026, 11, 30))
+        .values(close=99.0, volume=1.0, adjusted_close=123.0)
+    )
+    await test_session.commit()
+
+    result2, _ = await _run_update(monkeypatch, "2026-11-30", test_session)
+    assert result2["status"] == "ok"
+
+    test_session.expire_all()
+    row = (
+        (
+            await test_session.execute(
+                select(StockPrice).where(
+                    StockPrice.ticker == "600519", StockPrice.date == dt.date(2026, 11, 30)
+                )
+            )
+        )
+        .scalars()
+        .one()
+    )
+    assert row.close == pytest.approx(10.8)
+    assert row.volume == pytest.approx(1000.0)
+    assert row.adjusted_close == pytest.approx(10.8 * 30.0 / 10.0)

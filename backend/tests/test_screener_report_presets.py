@@ -96,6 +96,35 @@ def test_preset_report_includes_per_stock_reasons():
     assert "- 命中：核心资产【failed】 + 质量价值 GARP【failed】（2 个）" in report
 
 
+def test_insufficient_judgement_counted_in_matching_stats():
+    """标准吻合度统计纳入 verdict=insufficient 候选（此前只统计推荐+未推荐）。"""
+    j_ins = {
+        **J_UNION,
+        "ticker": "000001",
+        "name": "平安银行",
+        "recommend": False,
+        "verdict": "insufficient",
+        "snapshot": {**J["snapshot"], "hits": 1, "presets": ["深度价值"]},
+        "criteria_hits": [{"criterion": "现金充裕", "hit": True, "evidence": "缺现金数据"}],
+    }
+    report = build_report(RUN_PRESETS, [j_ins], RUN_PRESETS["criteria_text"], [])
+    assert "- **现金充裕**：命中 1 只（如 平安银行 — 缺现金数据）" in report
+    assert "本次深判未返回标准命中明细" not in report
+
+
+def test_financial_presets_evidence_not_misleading():
+    """三套金融预设不再写「+11.45% 稳定跑赢」，降级 neutral 且保持可选。"""
+    from screener.seeds import BUILTIN_PRESETS, PRESET_EVIDENCE
+
+    for name in ("金融价值", "银行价值", "保险价值"):
+        ev = PRESET_EVIDENCE[name]
+        assert ev["grade"] == "neutral", name
+        assert "11.45" not in ev["note"], name
+        assert "跑赢" not in ev["note"], name
+        preset = next(p for p in BUILTIN_PRESETS if p["name"] == name)
+        assert preset.get("is_active", True) is True, name
+
+
 def test_criterion_prefixes_normalized_and_merged():
     """`[深度价值] 现金充裕` 与 `深度价值 - 现金充裕` 应合并为同一条统计。"""
     j1 = {

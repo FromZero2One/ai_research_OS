@@ -20,7 +20,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from typing import NamedTuple, Protocol
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, insert, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.logging import logger
@@ -531,21 +531,34 @@ async def _load_financials_by_period(
     from market.models import FinancialMetric
 
     deadlines = backtest.build_disclosure_map()
-    out: dict[tuple[int, str], dict[str, list]] = defaultdict(dict)
-    for year, period in periods:
-        rows = (
-            (
-                await db.execute(
-                    select(FinancialMetric).where(
-                        FinancialMetric.fiscal_year == year,
-                        FinancialMetric.fiscal_period == period,
-                    )
+    if not periods:
+        return {}
+    period_list = list(dict.fromkeys(periods))
+    # 一次查询取回所有所需报告期（(fiscal_year, fiscal_period) 复合索引），
+    # 再按报告期分组做 PIT 过滤；逐期全表扫在 40+ 期时是 40 次往返。
+    all_rows = (
+        (
+            await db.execute(
+                select(FinancialMetric).where(
+                    tuple_(
+                        FinancialMetric.fiscal_year,
+                        FinancialMetric.fiscal_period,
+                    ).in_(period_list)
                 )
             )
-            .scalars()
-            .all()
         )
+        .scalars()
+        .all()
+    )
+    grouped: dict[tuple[int, str], list] = {p: [] for p in period_list}
+    for m in all_rows:
+        bucket = grouped.get((m.fiscal_year, m.fiscal_period))
+        if bucket is not None:
+            bucket.append(m)
 
+    out: dict[tuple[int, str], dict[str, list]] = {}
+    for year, period in period_list:
+        rows = grouped[(year, period)]
         deadline = deadlines.get((year, period))
         # 同票同期取最晚公告日（期末报告/更正），作为该票该期的可见日
         announcements: dict[str, dt.date] = {}
@@ -575,7 +588,7 @@ async def _load_financials_by_period(
                 )
             )
         out[(year, period)] = dict(by_ticker)
-    return dict(out)
+    return out
 
 
 _REQUIRED_METRICS = ("eps", "total_assets", "operating_cash_flow")
@@ -591,26 +604,29 @@ async def _missing_periods(
 
     if not periods:
         return set()
-    present: dict[tuple[int, str], set[str]] = {}
-    for year, period in periods:
-        rows = (
-            (
-                await db.execute(
-                    select(FinancialMetric.metric_name)
-                    .where(
-                        FinancialMetric.fiscal_year == year,
-                        FinancialMetric.fiscal_period == period,
-                    )
-                    .distinct()
-                )
+    period_list = list(dict.fromkeys(periods))
+    rows = (
+        await db.execute(
+            select(
+                FinancialMetric.fiscal_year,
+                FinancialMetric.fiscal_period,
+                FinancialMetric.metric_name,
             )
-            .scalars()
-            .all()
+            .where(
+                tuple_(
+                    FinancialMetric.fiscal_year,
+                    FinancialMetric.fiscal_period,
+                ).in_(period_list)
+            )
+            .distinct()
         )
-        present[(year, period)] = set(rows)
+    ).all()
+    present: dict[tuple[int, str], set[str]] = {p: set() for p in period_list}
+    for year, period, metric_name in rows:
+        present.setdefault((year, period), set()).add(metric_name)
     return {
         (y, p)
-        for (y, p) in periods
+        for (y, p) in period_list
         if not all(m in present[(y, p)] for m in _REQUIRED_METRICS)
         or not any(m in present[(y, p)] for m in _F10_MARKERS)
     }

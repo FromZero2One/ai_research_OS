@@ -119,6 +119,34 @@ class TestDeriveValuation:
         fallback, is_ttm = ttm_value([_e("net_income", 6e8, "Q2", 2026)], "net_income")
         assert fallback == 1.2e9 and is_ttm is False
 
+    def test_ttm_keeps_zero_prev_annual_q4(self):
+        """上年 Q4 为 0.0 也是有效基数，不得被 `or` 吞掉回退年化。"""
+        entries = [
+            _e("net_income", 0.0, "Q4", 2025),
+            _e("net_income", 4e8, "Q2", 2025),
+            _e("net_income", 6e8, "Q2", 2026),
+        ]
+        value, is_ttm = ttm_value(entries, "net_income")
+        assert value == 2e8 and is_ttm is True
+
+    def test_ttm_falls_back_to_annual_when_q4_missing(self):
+        entries = [
+            _e("net_income", 1.2e9, "Annual", 2025),
+            _e("net_income", 4e8, "Q2", 2025),
+            _e("net_income", 6e8, "Q2", 2026),
+        ]
+        value, is_ttm = ttm_value(entries, "net_income")
+        assert value == 1.4e9 and is_ttm is True
+
+    def test_ttm_keeps_zero_annual(self):
+        entries = [
+            _e("net_income", 0.0, "Annual", 2025),
+            _e("net_income", 4e8, "Q2", 2025),
+            _e("net_income", 6e8, "Q2", 2026),
+        ]
+        value, is_ttm = ttm_value(entries, "net_income")
+        assert value == 2e8 and is_ttm is True
+
 
 class TestDeriveBankMetrics:
     def test_npl_ratio(self):

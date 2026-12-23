@@ -128,31 +128,142 @@ class TestFreshnessOnError:
 
     @pytest.mark.asyncio
     async def test_financial_fetch_failure_records_freshness_error(self, monkeypatch):
+        from contextlib import asynccontextmanager
         from types import SimpleNamespace
 
         from market.service import financial_service as fs
 
+        request_session = SimpleNamespace(name="request")
+        fresh_session = SimpleNamespace(name="fresh")
         recorded: list[dict] = []
 
-        async def _fake_record(session, ticker, data_type, record_count=None, status="ok"):
-            recorded.append({"ticker": ticker, "data_type": data_type, "status": status})
+        @asynccontextmanager
+        async def _fake_managed_session():
+            yield fresh_session
 
-        async def _fail_fetch(ticker):
+        async def _fake_record(session, ticker, data_type, record_count=None, status="ok"):
+            recorded.append(
+                {"session": session, "ticker": ticker, "data_type": data_type, "status": status}
+            )
+
+        async def _fail_fetch(self, ticker):
             raise RuntimeError("akshare down")
 
         async def _no_cache(*a, **k):
             return []
 
+        monkeypatch.setattr(fs, "managed_session", _fake_managed_session)
         monkeypatch.setattr(fs, "record_freshness", _fake_record)
         monkeypatch.setattr(fs.FinancialService, "_fetch_akshare_financials", _fail_fetch)
 
-        svc = fs.FinancialService(SimpleNamespace())
+        class _FakeBg:
+            @staticmethod
+            def spawn_bg(coro):
+                coro.close()
+
+        monkeypatch.setattr(fs, "_background", _FakeBg)
+        fs._NEGATIVE_CACHE.pop("600519", None)
+
+        svc = fs.FinancialService(request_session)
         svc.repo = SimpleNamespace(get_for_ticker=_no_cache)
         out = await svc.get_financials("600519")
         assert out == []
+        # 失败路径已移入后台补采协程（GET /financials 不再同步抓取）——直接调它
+        await svc._background_refill("600519")
         assert len(recorded) == 1
+        assert recorded[0]["session"] is fresh_session
         assert recorded[0]["status"] == "error"
+        assert recorded[0]["ticker"] == "600519"
         assert recorded[0]["data_type"] == "financials"
+
+    @pytest.mark.asyncio
+    async def test_financial_cache_miss_spawns_background_not_inline(self, monkeypatch):
+        """财务缓存 miss 不再请求内同步起 akshare 子进程（最长 60s），改后台补采立即返回空。"""
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from market.service import financial_service as fs
+
+        spawned: list = []
+
+        class _FakeBg:
+            @staticmethod
+            def spawn_bg(coro):
+                spawned.append(coro)
+                coro.close()
+
+        monkeypatch.setattr(fs, "_background", _FakeBg)
+        monkeypatch.setattr(
+            fs.FinancialService, "_fetch_akshare_financials", AsyncMock(return_value=[])
+        )
+        fs._NEGATIVE_CACHE.clear()
+
+        svc = fs.FinancialService(SimpleNamespace())
+        svc.repo = SimpleNamespace(get_for_ticker=AsyncMock(return_value=[]))
+        out = await svc.get_financials("600519")
+
+        assert out == []
+        assert len(spawned) == 1
+        svc._fetch_akshare_financials.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_financial_negative_cache_blocks_background_spawn(self, monkeypatch):
+        import time
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        from market.service import financial_service as fs
+
+        fs._NEGATIVE_CACHE["600520"] = time.time()
+        spawned: list = []
+
+        class _FakeBg:
+            @staticmethod
+            def spawn_bg(coro):
+                spawned.append(coro)
+                coro.close()
+
+        monkeypatch.setattr(fs, "_background", _FakeBg)
+        svc = fs.FinancialService(SimpleNamespace())
+        svc.repo = SimpleNamespace(get_for_ticker=AsyncMock(return_value=[]))
+        out = await svc.get_financials("600520")
+        assert out == []
+        assert spawned == []
+
+    @pytest.mark.asyncio
+    async def test_financial_background_refill_persists_with_fresh_session(self, monkeypatch):
+        from contextlib import asynccontextmanager
+        from types import SimpleNamespace
+
+        from market.service import financial_service as fs
+
+        request_session = SimpleNamespace(name="request")
+        fresh_session = SimpleNamespace(name="fresh")
+        seen: list[dict] = []
+
+        @asynccontextmanager
+        async def _fake_managed_session():
+            yield fresh_session
+
+        async def _fake_fetch(self, ticker):
+            return [SimpleNamespace(metric_name="roe")]
+
+        async def _fake_upsert(self, ticker, metrics):
+            seen.append({"session": self.session, "ticker": ticker, "metrics": metrics})
+            return 1
+
+        monkeypatch.setattr(fs, "managed_session", _fake_managed_session)
+        monkeypatch.setattr(fs.FinancialService, "_fetch_akshare_financials", _fake_fetch)
+        monkeypatch.setattr(fs.FinancialService, "upsert_financials", _fake_upsert)
+        fs._NEGATIVE_CACHE.pop("600519", None)
+
+        svc = fs.FinancialService(request_session)
+        await svc._background_refill("600519")
+
+        assert len(seen) == 1
+        assert seen[0]["session"] is fresh_session
+        assert seen[0]["ticker"] == "600519"
+        assert "600519" not in fs._NEGATIVE_CACHE
 
     def test_akshare_executor_logs_exception(self, monkeypatch):
         """akshare_executor 的裸 except 必须留下日志——否则子进程层
@@ -258,3 +369,87 @@ class TestNegativeCache:
         assert "OLD" not in ps._NEGATIVE_CACHE  # 过期即清理
         ps._NEGATIVE_CACHE["NEW"] = time.time()
         assert ps._is_negatively_cached("NEW") is True
+
+
+class TestFreshnessService:
+    """新鲜度看板：health/status 口径统一、不截断、空集 all_fresh=False。"""
+
+    @staticmethod
+    def _row(ticker: str, checked_at, status: str = "ok", data_type: str = "prices"):
+        from market.models import DataFreshness
+
+        return DataFreshness(
+            ticker=ticker,
+            data_type=data_type,
+            checked_at=checked_at,
+            record_count=1,
+            status=status,
+            error_message="boom" if status == "error" else None,
+        )
+
+    async def test_status_filter_uses_health_not_db_status(self, test_session):
+        from datetime import UTC, datetime, timedelta
+
+        from market.service.freshness_service import FreshnessService
+
+        now = datetime.now(UTC)
+        test_session.add_all(
+            [
+                self._row("AAA", now, status="ok"),  # health=ok
+                self._row("BBB", now - timedelta(hours=48), status="ok"),  # health=stale
+                self._row("CCC", now, status="error"),  # health=error（即使刚拉过）
+                self._row("DDD", now - timedelta(hours=21), status="ok"),  # health=warn
+            ]
+        )
+        await test_session.flush()
+        svc = FreshnessService(test_session)
+
+        stale = await svc.get_freshness(status="stale")
+        assert [r["ticker"] for r in stale] == ["BBB"]
+        assert stale[0]["health"] == "stale"
+
+        error = await svc.get_freshness(status="error")
+        assert [r["ticker"] for r in error] == ["CCC"]
+        assert error[0]["health"] == "error"
+
+        warn = await svc.get_freshness(status="warn")
+        assert [r["ticker"] for r in warn] == ["DDD"]
+
+        ok = await svc.get_freshness(status="ok")
+        assert [r["ticker"] for r in ok] == ["AAA"]
+
+        # 过滤在 health 上做，limit 在过滤后生效
+        limited = await svc.get_freshness(status="stale", limit=1)
+        assert len(limited) == 1
+
+    async def test_dashboard_and_stale_not_truncated(self, test_session):
+        from datetime import UTC, datetime, timedelta
+
+        from market.service.freshness_service import FreshnessService
+
+        now = datetime.now(UTC)
+        old = now - timedelta(hours=72)
+        rows = [self._row(f"{i:06d}", old) for i in range(1050)]
+        rows += [self._row(f"9{i:05d}", now) for i in range(50)]
+        test_session.add_all(rows)
+        await test_session.flush()
+        svc = FreshnessService(test_session)
+
+        all_rows = await svc.get_freshness(limit=None)
+        assert len(all_rows) == 1100
+
+        dashboard = await svc.get_quality_dashboard()
+        assert dashboard["counts"]["total_records"] == 1100
+        assert dashboard["counts"]["total_tickers"] == 1100
+        assert dashboard["counts"]["stale"] == 1050
+        assert dashboard["source_coverage_ratio"]["prices"] == 1.0
+
+        stale = await svc.get_stale_tickers()
+        assert len(stale) == 1050
+
+    async def test_empty_ticker_summary_all_fresh_false(self, test_session):
+        from market.service.freshness_service import FreshnessService
+
+        summary = await FreshnessService(test_session).get_ticker_summary("600519")
+        assert summary["data_types"] == {}
+        assert summary["all_fresh"] is False

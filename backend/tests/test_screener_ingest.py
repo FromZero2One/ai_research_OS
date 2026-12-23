@@ -75,6 +75,21 @@ class TestParseMainFinanceRow:
         assert parse_main_finance_row({"LD": None, "SECURITY_CODE": "600519"}, 2026, "Q2") == []
 
 
+class TestUnitMap:
+    def test_unit_map_covers_all_registered_metrics(self):
+        """所有已注册指标都必须有标准单位（ingest._UNIT_MAP 由 registry 派生）。"""
+        from screener.ingest import _UNIT_MAP
+        from screener.registry import METRICS
+
+        assert set(_UNIT_MAP) == set(METRICS)
+        assert all(_UNIT_MAP[key] for key in METRICS)
+        assert _UNIT_MAP["pe"] == "倍"
+        assert _UNIT_MAP["market_cap"] == "元"
+        assert _UNIT_MAP["turnover"] == "%"
+        for key, definition in METRICS.items():
+            assert definition.unit == _UNIT_MAP[key], key
+
+
 class TestUpsertMetrics:
     async def test_insert_and_dedup(self, test_session: AsyncSession):
         from market.domain import FinancialMetricEntry

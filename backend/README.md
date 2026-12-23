@@ -34,15 +34,17 @@ Market（数字唯一事实源） → Screener（确定性筛选）
 
 预设是唯一运行入口（freeform 自由文本模式已删除，2026-11-25）。运行链路（`POST /screener/runs`，`mode` 固定 `presets`，零 LLM、单轮 ≤2 分钟）：
 ① 确定性初筛（全市场快照 + 股票池过滤 + 量化规则求值 + 行业隔离 + 排名截断）
-→ ② **事实检查确定性判定**（`screener/fact_checks.py`，四项纯财务检查）：现金覆盖、应收增速背离、存货增速背离（二者带小基数占比护栏：应收 <5% / 存货 <10% 总资产时不判，防同比失真误报）、商誉/净资产（东财商誉专题，无商誉公司按同报告期 zcfz 差集补 0）——任一 fail→reject、任一 not_found→insufficient；券商（证券 `financial_type`）等金融口径支持 `exempt_financial_type` 豁免，返回 exempt 而非 not_found，判定合成时 exempt 视同通过（2026-11-26 起）。审计意见/诉讼检查随知识库下线已移除（2026-12-22），质押检查随 S1 下线（2026-12-23）。
+→ ② **事实检查确定性判定**（`screener/fact_checks.py`，纯同步函数、零 IO，四项纯财务检查）：现金覆盖、应收增速背离、存货增速背离（二者带小基数占比护栏：应收默认 <5% / 存货默认 <10% 总资产时不判，阈值可由检查项 `ratio_floor` 覆盖，防同比失真误报）、商誉/净资产（东财商誉专题，无商誉公司按同报告期 zcfz 差集补 0）——缺指标返回 exempt（数据缺口，不判存疑）；任一 fail→reject、任一 not_found→insufficient；券商（证券 `financial_type`）等金融口径支持 `exempt_financial_type` 豁免，返回 exempt 而非 not_found，判定合成时 exempt 视同通过（2026-11-26 起）。审计意见/诉讼检查随知识库下线已移除（2026-12-22），质押检查随 S1 下线（2026-12-23）。
 → ③ 确定性判定落 `ScreenerJudgement`（量化命中 + fact_checks 结果；历史运行明细仍可查；confidence 列保留恒空，判定不再写入）
-→ ④ Markdown 三段报告落 `screener/reports/`：量化筛选（数值）→ 事实检查 → 不推荐/存疑原因（fact_checks not_found 项 + 缺数据项）；报告尾部附「较上一轮」轮次对比（新增/移出/连续推荐）与**历史前瞻命中率段**（2026-12-02 起，`run_outcomes` 按预设聚合近轮推荐 1/3/6 个月收益与超额），预设标注证据分层 grade 徽标（verified/neutral/failed）与回测证据行。
+→ ④ Markdown 三段报告落 `screener/reports/`：量化筛选（数值）→ 事实检查 → 不推荐/存疑原因（fact_checks not_found 项 + 缺数据项）；报告尾部附「较上一轮」轮次对比（新增/移出/连续推荐）与**历史前瞻命中率段**（2026-12-02 起，`run_outcomes` 按预设聚合近轮推荐 1/3/6 个月收益与超额），预设标注证据分层 grade 徽标（verified/neutral/failed）与回测证据行；「标准吻合度说明」纳入所有 `status=ok` 的判定（含 insufficient）。
 
 **前瞻跟踪闭环（2026-12-02，T1）**：每轮 run 的推荐落 `screener.run_outcomes`（run_id/criteria_hash/推荐价），`screener/outcomes.py` 的 `compute_outcome` 纯函数按 asof 计算 1/3/6 个月实际收益（本地 `market.stock_prices.adjusted_close`，与回测同源同口径；停牌 30 天容忍期内冻结、退市按真实价实记；基准 H00300 全收益）；`outcomes_backfill` 定时任务工作日 8:00（`OUTCOMES_BACKFILL_SCHEDULE`）回填到期 outcome，未到期不产行。报告与运行页据此展示历史命中率——用真实结果验证预设，替代已删除的表现快照模块。
 
-**presets**：预设标准库驱动，零 LLM 翻译。指标定义在 `screener/registry.py`（单一事实源：元数据、快照字段、派生依赖与计算组；`seeds.py::BUILTIN_METRICS` 由它生成并写入 `metric_defs` 表，`GET /screener/metrics` 读取该表；48 条标准化指标（`registry.metric_definitions()` 派生） + 8 套内置预设，5 启用 / 3 回测证伪禁用，只读；2026-12-02 红旗/分红 6 指标扩充，分红两指标仅注册口径未挂规则）。**2026-11-25 起预设全部只读化**（含自建预设；规则改动走种子脚本重灌），触发时传 `preset_ids`（组合方式固定 union），规则纯确定性组装（`compose.py`），报告标注每只候选命中的预设（`[预设名]` 前缀 + snapshot `hits`/`presets`）。**2026-11-26 起预设带证据分层**：8 个内置预设各带 `evidence {grade: verified/neutral/failed, note}`（静态元数据在 `screener/seeds.py` 的 `PRESET_EVIDENCE`，不入库），报告预设标注 grade 徽标与回测证据行。
+**presets**：预设标准库驱动，零 LLM 翻译。指标定义在 `screener/registry.py`（单一事实源：元数据、单位、快照字段、派生依赖与计算组；`seeds.py::BUILTIN_METRICS` 由它生成并写入 `metric_defs` 表，`GET /screener/metrics` 读取该表；注册表共 51 条指标，其中 48 条写入种子表，3 条为非种子输入字段 + 8 套内置预设，5 启用 / 3 回测证伪禁用，只读；2026-12-02 红旗/分红 6 指标扩充，分红两指标仅注册口径未挂规则；`ingest._UNIT_MAP` 由 `registry.metric_units()` 派生，2026-12-23 S3 起覆盖全部指标）。**2026-11-25 起预设全部只读化**（含自建预设；规则改动走种子脚本重灌），触发时传 `preset_ids`（组合方式固定 union），规则纯确定性组装（`compose.py`），同轮筛选跨预设共享每票指标计算缓存（同轮每票每指标只计算一次，2026-12-23 S3），报告标注每只候选命中的预设（`[预设名]` 前缀 + snapshot `hits`/`presets`）。**2026-11-26 起预设带证据分层**：8 个内置预设各带 `evidence {grade: verified/neutral/failed, note}`（静态元数据在 `screener/seeds.py` 的 `PRESET_EVIDENCE`，不入库），报告预设标注 grade 徽标与回测证据行；2026-12-23 S3 口径修正后三套金融预设（金融价值/银行价值/保险价值）grade 由 verified 降为 neutral（未达已验证标准，仍保持可选）。
 
-估值与质量指标由 `screener/valuation.py` 即时派生：PE/PS 优先 TTM（上年年报 + 本期累计 − 上年同期；历史期缺失回退单期年化），PB = 市值 / (总资产−总负债)；盈利质量 = TTM 经营现金流/净利润、TTM 经营现金流/营收、应计比率；PEG = PE / 净利同比，FCF 收益率 = FCFF / 总市值。F10 主要指标另提供 ROIC、利息保障倍数、现金比率、FCFF、现金流/营业利润、实际税率、有息负债率。历史期可用 `tools/backfill_financial_periods.py` 回补。行情日更（`core/market_sync.py`）与财务刷新（`core/financial_sync.py`）由统一日更管道 `core/data_pipeline.py` 在工作日 18:00（`DAILY_PIPELINE_SCHEDULE`）按序执行，各自写市场级 `data_freshness`（`ticker=__MARKET__`，`data_type=prices` / `financials`；成功 `ok` + 条数，失败 `error` + 原因）。
+估值与质量指标由 `screener/valuation.py` 即时派生：PE/PS 优先 TTM（上年年报 + 本期累计 − 上年同期；历史期缺失回退单期年化；0.0 为有效值不当缺失），PB = 市值 / (总资产−总负债)；盈利质量 = TTM 经营现金流/净利润、TTM 经营现金流/营收、应计比率；PEG = PE / 净利同比，FCF 收益率 = FCFF / 总市值。F10 主要指标另提供 ROIC、利息保障倍数、现金比率、FCFF、现金流/营业利润、实际税率、有息负债率。历史期可用 `tools/backfill_financial_periods.py` 回补。报告期口径统一到 `backtest.pick_financial_period`（含 4-30 平票取年报）：实时补采的 `_latest_report_date` 与回测同口径，`FinancialRepository.get_for_ticker` 按逻辑期间顺序（Q1→Q2/半年度→Q3→Q4→年报）而非字符串排序。回测财务加载按 `(fiscal_year, fiscal_period)` 批量查询分组，缺失期一次聚合查询；`outcomes_backfill` 基准指数按最早 finished 一次拉取、到期 outcome 批量删除 + 批量写入。
+
+行情日更（`core/market_sync.py`）与财务刷新（`core/financial_sync.py`）由统一日更管道 `core/data_pipeline.py` 在工作日 18:00（`DAILY_PIPELINE_SCHEDULE`）按序执行，各自写市场级 `data_freshness`（`ticker=__MARKET__`，`data_type=prices` / `financials`；成功 `ok` + 条数，失败 `error` + 原因）。行情日更健壮性（2026-12-23 S3）：行情/指数请求 `raise_for_status()`，快照字段统一 `_as_float` 清洗并跳过非法/非正收盘，空快照或行数低于 `_MIN_SNAPSHOT_ROWS`（1000）判 `incomplete_snapshot` 并写 freshness `error`；`target == latest` 时仍重抓（同日重跑用 `ON CONFLICT DO UPDATE` 纠正旧 bar，`adjusted_close` 置空后重算回填）；A 股 ticker 过滤改为可走 btree 索引的 `0/3/6` 前缀区间。财务接口缓存 miss 改为经 `spawn_bg` 后台补采并立即返回空（独立 `managed_session`；无数据/失败记 24h 负缓存，异常落 freshness `error`），不再在 HTTP 请求内阻塞等待 akshare 子进程。数据新鲜度 `GET /market/freshness?status=` 按响应 `health`（`ok|warn|stale|error`；库内 `status=error` 归 `error`）过滤，`limit=None` 不截断（看板/陈旧清单用），看板 counts 含 `error` 并在无记录时 `all_fresh=false`。
 
 股票池入口统一做风险卫生过滤：ST/*ST/退市、停牌/无行情、换手率低于 `SCREENER_MIN_TURNOVER`、总市值低于 `SCREENER_MIN_MARKET_CAP`；报告附「股票池卫生过滤」统计。
 
@@ -54,7 +56,7 @@ Market（数字唯一事实源） → Screener（确定性筛选）
 
 行业专属指标（F10）：银行侧净息差、不良贷款/贷款总额、不良率、拨备率、一级资本充足率；保险侧净投资收益率、已赚保费、偿付能力充足率。SW 一级行业把保险与券商同归“非银金融”，服务层用 F10 保费/贷款字段进一步区分 `financial_type`，银行/保险预设据此只筛对应子行业。
 
-筛选与判定全部确定性执行（2026-11-25 深判退役）。迁移链至 `f3c9d1e7a2b4`（2026-12-23：刷新内置种子，移除 `pledge_ratio` 与 `earnings_yield_spread`），上一节点 `e6d2a8b4c1f3`（2026-12-22：drop company/document/knowledge schema 与预设定性项清理），schema `screener`。2026-12-02 优化批次：`b1c9e5a7d3f2`（删 valuation_history 孤儿表）→ `c2d8f4a6b9e1`（run_outcomes 前瞻跟踪）→ `d3e9a7c5b1f4`（种子刷新：红旗指标 + 预设红旗检查项）→ `e4f0b8d6c2a5`（种子刷新：分红指标）→ `e5c1f7a9b3d2`（删 4 张遗留表）→ `e6d2a8b4c1f3`（下线 company/document/knowledge）→ `f3c9d1e7a2b4`（S1 种子刷新）。
+筛选与判定全部确定性执行（2026-11-25 深判退役）。迁移链至 `b8e2f4c6d1a3`（2026-12-23 S3：清理重复行后为 `market.financial_metrics` 加 `uq(ticker,fiscal_year,fiscal_period,metric_name)`、`market.data_freshness` 加 `uq(ticker,data_type)`，新增 `stock_prices(date)` 与 `financial_metrics(fiscal_year,fiscal_period)` 索引），上一节点 `f3c9d1e7a2b4`（2026-12-23 S1：刷新内置种子，移除 `pledge_ratio` 与 `earnings_yield_spread`），再上一节点 `e6d2a8b4c1f3`（2026-12-22：drop company/document/knowledge schema 与预设定性项清理），schema `screener`。2026-12-02 优化批次：`b1c9e5a7d3f2`（删 valuation_history 孤儿表）→ `c2d8f4a6b9e1`（run_outcomes 前瞻跟踪）→ `d3e9a7c5b1f4`（种子刷新：红旗指标 + 预设红旗检查项）→ `e4f0b8d6c2a5`（种子刷新：分红指标）→ `e5c1f7a9b3d2`（删 4 张遗留表）→ `e6d2a8b4c1f3`（下线 company/document/knowledge）→ `f3c9d1e7a2b4`（S1 种子刷新）→ `b8e2f4c6d1a3`（S3 市场约束与索引）。
 
 ### 预设回测（脚本直调纯函数，落 JSON）
 
@@ -82,7 +84,7 @@ Market（数字唯一事实源） → Screener（确定性筛选）
 
 **加入自选（已删除，2026-11-25）**：`POST /runs/{run_id}/watchlist`（自选推送）与 `GET /runs/{id}/export`（CSV 导出）已随三次简化删除。
 
-**数据采集（2026-10-22 东财风控后；2026-12-23 S2 统一执行器）**：全市场快照走新浪 `Market_Center` 分页接口；财务三表均为市场级一次调用——业绩报表 `stock_yjbb_em`（含 eps/营收同比/净利同比）、资产负债表 `stock_zcfz_em`（2026-12-02 起扩货币资金/应收账款/存货三个明细字段，供红旗增速检查）、现金流量表 `stock_xjll_em`，全部经统一执行器 `market/akshare_executor.py` 的 `AKSHARE_PROLOGUE` 反风控头（浏览器 UA + 直连 + IPv4 + urllib3 重试；`screener/ingest.py` 以 `_AKSHARE_PROLOGUE` 别名兼容既有工具）。流动/速动比率、资产/存货/应收周转率、eps 与成长率另走东财 F10 主要指标 `RPT_F10_FINANCE_MAINFINADATA`（`LD`/`SD`/`TOAZZL`/`CHZZL`/`YSZKZZL`），分页 500/页、只保留 A 股前缀。**2026-12-02 新增**：商誉专题 `stock_sy_em`（直给「商誉占净资产比例」**小数**，入库 ×100 归一；只含有商誉公司，无商誉公司由 `ingest_marketwide_sy` 按同报告期 zcfz 差集补 0）；分红送转 `stock_fhps_em`（**年度**报告期，股息率小数 ×100、分红率由每 10 股派现/EPS 推算，回填脚本 `tools/backfill_red_flag_data.py` 扩展）。
+**数据采集（2026-10-22 东财风控后；2026-12-23 S2 统一执行器）**：全市场快照走新浪 `Market_Center` 分页接口；财务三表均为市场级一次调用——业绩报表 `stock_yjbb_em`（含 eps/营收同比/净利同比）、资产负债表 `stock_zcfz_em`（2026-12-02 起扩货币资金/应收账款/存货三个明细字段，供红旗增速检查）、现金流量表 `stock_xjll_em`，全部经统一执行器 `market/akshare_executor.py` 的 `AKSHARE_PROLOGUE` 反风控头（浏览器 UA + 直连 + IPv4 + urllib3 重试；`screener/ingest.py` 以 `_AKSHARE_PROLOGUE` 别名兼容既有工具）。财务/行情批量入库改走 `INSERT ... ON CONFLICT DO UPDATE`（依赖 2026-12-23 S3 新增唯一约束），`screener/ingest.py` 批量写不再逐期先删后插；价格重建脚本 `price_staging.py` 索引清单与迁移同步。流动/速动比率、资产/存货/应收周转率、eps 与成长率另走东财 F10 主要指标 `RPT_F10_FINANCE_MAINFINADATA`（`LD`/`SD`/`TOAZZL`/`CHZZL`/`YSZKZZL`），分页 500/页、只保留 A 股前缀。**2026-12-02 新增**：商誉专题 `stock_sy_em`（直给「商誉占净资产比例」**小数**，入库 ×100 归一；只含有商誉公司，无商誉公司由 `ingest_marketwide_sy` 按同报告期 zcfz 差集补 0）；分红送转 `stock_fhps_em`（**年度**报告期，股息率小数 ×100、分红率由每 10 股派现/EPS 推算，回填脚本 `tools/backfill_red_flag_data.py` 扩展）。
 
 ### 选股数据底座与预设评估（2026-10-25）
 
@@ -100,6 +102,8 @@ Market（数字唯一事实源） → Screener（确定性筛选）
 | GARP | −23.61% | −19.05% | 同上 |
 
 > 阈值敏感性结论（`tools/rule_sensitivity.py`，5 年窗口）：`roic` 规则对结果无影响（非瓶颈）；放宽 `roe` 是唯一有效变量但救不活核心资产/GARP；放宽 `net_margin` 反而更差。**质量因子类预设应重构而非继续调阈值。**
+>
+> 2026-12-23 S3 口径修正后：三套金融预设（金融价值/银行价值/保险价值）的超额约 +0.6% / +2.6% / +1.1%，未达已验证标准，`PRESET_EVIDENCE` grade 由 verified 降为 neutral（仍可选，不改 `is_active`）；上表为历史回测留存记录。
 
 **实时判定（2026-11-25 深判退役前留存，仅作历史参考）**
 
@@ -132,7 +136,7 @@ PostgreSQL 用 schema 做模块隔离，初始化 SQL 见 `docker/init.sql`：
 
 | Schema | 表 |
 |--------|-----|
-| `market` | stock_prices, financial_metrics（含 announcement_date，PIT）, stock_industry, stock_industry_history, stock_listing, stock_pledge（表保留，2026-12-23 起不再刷新）, data_freshness |
+| `market` | stock_prices（pkey + uq(ticker,date) + ix_market_stock_prices_date）, financial_metrics（含 announcement_date，PIT；uq(ticker,fiscal_year,fiscal_period,metric_name) + ix(fiscal_year,fiscal_period)）, stock_industry, stock_industry_history, stock_listing, stock_pledge（表保留，2026-12-23 起不再刷新）, data_freshness（uq(ticker,data_type)） |
 | `core` | event_log（只写审计；task_records/observations 表为已删模块残留） |
 | `screener` | screener_runs, screener_judgements, screener_metric_defs, screener_presets/criteria_presets, run_outcomes 活跃；backtest_runs, portfolios, performance_snapshots, screener_rules 遗留表 2026-12-22 已删（备份 backups/legacy_screener_tables_*.json） |
 
@@ -155,7 +159,7 @@ PYTHONPATH=. alembic current / history                 # 查看
 
 ### 种子数据
 
-迁移自动写入内置预设与指标定义，无独立 seed 脚本（`scripts/seed_data.py` 已随 company 模块删除，2026-12-22）。
+迁移自动写入内置预设与指标定义，无独立 seed 脚本（`scripts/seed_data.py` 已随 company 模块删除，2026-12-22）。`insert_builtin_seeds` 幂等（2026-12-23 S3）：`metric_defs` 按 `key` upsert 更新定义（保留已有行 UUID，不删除外部自定义指标）；`criteria_presets` 删除内置行后按定义重插（用户自建预设不受影响）。
 
 ## API 约定
 
@@ -197,7 +201,7 @@ PYTHONPATH=. alembic current / history                 # 查看
 
 ## 后台任务
 
-后台执行为进程内直跑协程（`core/background.py` 的 `spawn_bg`，fire-and-forget）：选股触发经此路径；task_manager 持久任务队列已随七次简化退役（2026-11-26），幂等由 `screener_runs` 唯一索引兜底。
+后台执行为进程内直跑协程（`core/background.py` 的 `spawn_bg`，fire-and-forget）：选股触发与市场财务接口缓存 miss 的补采经此路径；task_manager 持久任务队列已随七次简化退役（2026-11-26），幂等由 `screener_runs` 唯一索引兜底。
 
 APScheduler 定时任务（`core/scheduler.py`）：仅 2 个 cron——`daily_pipeline`（工作日 18:00，`DAILY_PIPELINE_SCHEDULE`，统一日更管道：行情日更 → 财务刷新 → 写市场级 `data_freshness` → 定时选股；替代原 `MARKET_DATA_SCHEDULE` / `FINANCIAL_DATA_SCHEDULE` / `SCREENER_SCHEDULE` 三个独立 cron）、`outcomes_backfill`（工作日 8:00，`OUTCOMES_BACKFILL_SCHEDULE`，前瞻跟踪 outcome 回填）。子步骤 `market_data_update` / `financial_data_update` / `screener_schedule` 仍注册为手动任务（`POST /api/v1/scheduler/run/{job_name}`）。状态见 `GET /api/v1/scheduler/status`。
 
@@ -208,4 +212,4 @@ cd backend
 .venv\Scripts\python -m pytest -v
 ```
 
-conftest 自动创建专用 `airesearch_test` 库（拒绝连接开发库），无 Qdrant/embedding 依赖。2026-12-22 删除 document/knowledge 相关用例（`test_document.py`、`test_pdf_parser.py`、`test_content_classifier.py`、`test_freshness_coverage.py`）。
+conftest 自动创建专用 `airesearch_test` 库（拒绝连接开发库），无 Qdrant/embedding 依赖。2026-12-22 删除 document/knowledge 相关用例（`test_document.py`、`test_pdf_parser.py`、`test_content_classifier.py`、`test_freshness_coverage.py`）。**禁止并发运行多个 pytest**（共享 `airesearch_test` 会互相 TRUNCATE/种子冲突）；全量测试请分块顺序执行。

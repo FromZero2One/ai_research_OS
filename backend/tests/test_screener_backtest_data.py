@@ -817,3 +817,84 @@ class TestFetchIndexDailyTri:
 
         # 直接断言请求码里没有 sh000300（用例意图显式化，虽然上面 AssertionError 已兜底）
         assert "sh000300" not in "H00300"
+
+
+class TestLatestReportDate:
+    """实时链路报告期口径与回测 pick_financial_period 一致（法定披露截止日）。"""
+
+    @pytest.mark.parametrize(
+        "asof",
+        [
+            "2025-01-15",
+            "2025-03-15",
+            "2025-04-29",
+            "2025-04-30",
+            "2025-08-30",
+            "2025-08-31",
+            "2025-10-31",
+            "2026-01-15",
+            "2026-04-30",
+        ],
+    )
+    def test_matches_backtest_pick_financial_period(self, asof: str):
+        import datetime as dt
+
+        from screener.backtest import pick_financial_period
+        from screener.ingest import _latest_report_date
+
+        day = dt.date.fromisoformat(asof)
+        year, period = pick_financial_period(day)
+        end = {"Q1": "0331", "Q2": "0630", "Q3": "0930", "Q4": "1231"}[period]
+        assert _latest_report_date(day) == f"{year}{end}"
+
+    def test_q1_and_annual_tie_picks_annual(self):
+        import datetime as dt
+
+        from screener.ingest import _latest_report_date
+
+        assert _latest_report_date(dt.date(2025, 4, 30)) == "20241231"
+        assert _latest_report_date(dt.date(2025, 4, 29)) == "20240930"
+
+
+class TestMissingPeriodsBatching:
+    """缺期检测：所有报告期一次聚合查询，语义与逐期版本一致。"""
+
+    async def test_single_query_and_semantics(self, test_session: AsyncSession, monkeypatch):
+        from market.models import FinancialMetric
+
+        specs = {
+            (2024, "Q4"): ["eps", "total_assets", "operating_cash_flow", "roic"],  # 完整
+            (2025, "Q1"): ["eps", "total_assets", "operating_cash_flow"],  # 缺 F10 标记
+            (2025, "Q2"): ["eps", "total_assets", "roic"],  # 缺 operating_cash_flow
+        }
+        for (year, period), names in specs.items():
+            for name in names:
+                test_session.add(
+                    FinancialMetric(
+                        ticker="AAA",
+                        fiscal_year=year,
+                        fiscal_period=period,
+                        metric_name=name,
+                        metric_value=1.0,
+                    )
+                )
+        await test_session.flush()
+
+        calls: list[str] = []
+        orig_execute = test_session.execute
+
+        async def counting_execute(stmt, *args, **kwargs):
+            calls.append(str(stmt))
+            return await orig_execute(stmt, *args, **kwargs)
+
+        monkeypatch.setattr(test_session, "execute", counting_execute)
+        missing = await bd._missing_periods(
+            test_session,
+            [(2024, "Q4"), (2025, "Q1"), (2025, "Q2"), (2020, "Q4")],
+        )
+
+        assert len(calls) == 1
+        assert missing == {(2025, "Q1"), (2025, "Q2"), (2020, "Q4")}
+
+    async def test_empty_periods_no_query(self, test_session: AsyncSession):
+        assert await bd._missing_periods(test_session, []) == set()

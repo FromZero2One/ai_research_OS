@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
+import inspect
 
 import pytest
 
@@ -14,11 +14,7 @@ CASH_CHECK = {"check": "cash_coverage", "threshold": 1.0, "metric": "cash_ratio"
 
 
 def _run(checks, financials=None, financial_type=None):
-    return run_fact_checks_sync(checks, financials or {}, financial_type=financial_type)
-
-
-def run_fact_checks_sync(checks, financials, financial_type=None):
-    return asyncio.run(run_fact_checks(checks, financials, financial_type=financial_type))
+    return run_fact_checks(checks, financials or {}, financial_type=financial_type)
 
 
 class TestCashCoverageExempt:
@@ -32,21 +28,21 @@ class TestCashCoverageExempt:
     }
 
     def test_exempt_result_for_broker(self):
-        out = run_fact_checks_sync([self.BROKER_CHECK], {}, financial_type="other")
+        out = _run([self.BROKER_CHECK], {}, financial_type="other")
         assert out[0]["result"] == "exempt"
         assert out[0]["hit"] is True
         assert "不适用" in out[0]["detail"]
 
     def test_bank_missing_metric_data_gap(self):
         """银行不在豁免名单但缺指标 → 数据缺口（exempt，不判存疑）。"""
-        out = run_fact_checks_sync([self.BROKER_CHECK], {}, financial_type="bank")
+        out = _run([self.BROKER_CHECK], {}, financial_type="bank")
         assert out[0]["result"] == "exempt"
         assert out[0]["hit"] is True
         assert "数据缺口" in out[0]["detail"]
 
     def test_no_exempt_list_unchanged(self):
         """无豁免名单时缺指标 → 数据缺口（exempt，不判存疑）。"""
-        out = run_fact_checks_sync([CASH_CHECK], {}, financial_type="other")
+        out = _run([CASH_CHECK], {}, financial_type="other")
         assert out[0]["result"] == "exempt"
         assert "数据缺口" in out[0]["detail"]
 
@@ -75,6 +71,12 @@ class TestCashCoverage:
 
 
 class TestRobustness:
+    def test_run_fact_checks_is_sync(self):
+        """事实检查纯同步函数，不再需要事件循环/await。"""
+        assert inspect.iscoroutinefunction(run_fact_checks) is False
+        out = run_fact_checks([CASH_CHECK], {"cash_ratio": 2.0})
+        assert out[0]["result"] == "pass"
+
     def test_unknown_check_not_found(self):
         out = _run([{"check": "unknown"}], financials={})
         assert out[0]["result"] == "not_found"

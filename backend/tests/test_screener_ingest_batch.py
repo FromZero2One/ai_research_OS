@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import uuid
+import datetime as dt
 
-import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-
-import datetime as dt
 
 from market.domain import FinancialMetricEntry
 from market.models import FinancialMetric
@@ -48,7 +45,15 @@ class TestUpsertMetricsBatch:
         await upsert_metrics_batch(test_session, second)
         await test_session.flush()
 
-        rows = (await test_session.execute(select(FinancialMetric).where(FinancialMetric.ticker == "600519"))).scalars().all()
+        rows = (
+            (
+                await test_session.execute(
+                    select(FinancialMetric).where(FinancialMetric.ticker == "600519")
+                )
+            )
+            .scalars()
+            .all()
+        )
         assert len(rows) == 1
         assert rows[0].metric_value == 26.09
 
@@ -56,8 +61,11 @@ class TestUpsertMetricsBatch:
         data = {
             "600519": [
                 FinancialMetricEntry(
-                    fiscal_year=2026, fiscal_period="Q2", metric_name="net_income",
-                    metric_value=5e8, announcement_date=dt.date(2026, 8, 25),
+                    fiscal_year=2026,
+                    fiscal_period="Q2",
+                    metric_name="net_income",
+                    metric_value=5e8,
+                    announcement_date=dt.date(2026, 8, 25),
                 )
             ]
         }
@@ -73,16 +81,49 @@ class TestUpsertMetricsBatch:
     async def test_empty_data_noop(self, test_session: AsyncSession):
         assert await upsert_metrics_batch(test_session, {}) == 0
 
+    async def test_duplicate_metric_in_same_batch_last_wins(self, test_session: AsyncSession):
+        data = {
+            "600519": [
+                FinancialMetricEntry(
+                    fiscal_year=2024, fiscal_period="Q4", metric_name="roe", metric_value=20.0
+                ),
+                FinancialMetricEntry(
+                    fiscal_year=2024, fiscal_period="Q4", metric_name="roe", metric_value=26.0
+                ),
+            ]
+        }
+        n = await upsert_metrics_batch(test_session, data)
+        await test_session.flush()
+        assert n == 1
+        row = (
+            await test_session.execute(
+                select(FinancialMetric).where(FinancialMetric.ticker == "600519")
+            )
+        ).scalar_one()
+        assert row.metric_value == 26.0
+
     async def test_mixed_periods_per_ticker(self, test_session: AsyncSession):
         """同一 ticker 不同期 → 两个报告期都写入。"""
         data = {
             "600519": [
-                FinancialMetricEntry(fiscal_year=2024, fiscal_period="Q3", metric_name="roe", metric_value=26.0),
-                FinancialMetricEntry(fiscal_year=2024, fiscal_period="Q4", metric_name="roe", metric_value=28.0),
+                FinancialMetricEntry(
+                    fiscal_year=2024, fiscal_period="Q3", metric_name="roe", metric_value=26.0
+                ),
+                FinancialMetricEntry(
+                    fiscal_year=2024, fiscal_period="Q4", metric_name="roe", metric_value=28.0
+                ),
             ],
         }
         n = await upsert_metrics_batch(test_session, data)
         await test_session.flush()
         assert n == 2
-        rows = (await test_session.execute(select(FinancialMetric).where(FinancialMetric.ticker == "600519"))).scalars().all()
+        rows = (
+            (
+                await test_session.execute(
+                    select(FinancialMetric).where(FinancialMetric.ticker == "600519")
+                )
+            )
+            .scalars()
+            .all()
+        )
         assert len(rows) == 2

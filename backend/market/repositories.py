@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 
+from sqlalchemy import case, desc, func, select
 from sqlalchemy import delete as sa_delete
-from sqlalchemy import desc, func, select, tuple_
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from market.crud import DomainRepository
 from market.domain import FinancialMetricEntry, FreshnessEntry, PriceEntry
@@ -45,21 +46,28 @@ class PriceRepository(DomainRepository[StockPrice]):
         if not entries:
             return 0
         ticker_upper = ticker.upper()
-        dates = [e.date for e in entries]
-        # One batch query for all candidate dates instead of N row lookups.
-        existing = await self.session.execute(
-            select(StockPrice.date).where(
-                StockPrice.ticker == ticker_upper,
-                StockPrice.date.in_(dates),
-            )
+        # 同批重复日期只留最后一条，避免同一语句内命中两次唯一键
+        by_date = {e.date: e for e in entries}
+        payload = [
+            {
+                "ticker": ticker_upper,
+                "date": e.date,
+                "open": e.open,
+                "high": e.high,
+                "low": e.low,
+                "close": e.close,
+                "volume": e.volume,
+                "adjusted_close": e.adjusted_close,
+            }
+            for e in by_date.values()
+        ]
+        stmt = (
+            pg_insert(StockPrice)
+            .values(payload)
+            .on_conflict_do_nothing(index_elements=["ticker", "date"])
         )
-        existing_dates = set(existing.scalars().all())
-        to_insert = [e for e in entries if e.date not in existing_dates]
-        for entry in to_insert:
-            self.session.add(entry.to_model(StockPrice, ticker))
-        if to_insert:
-            await self.session.flush()
-        return len(to_insert)
+        result = await self.session.execute(stmt)
+        return result.rowcount or 0  # type: ignore[attr-defined]
 
     async def delete_for_ticker(self, ticker: str) -> int:
         result = await self.session.execute(
@@ -90,6 +98,15 @@ class FinancialRepository(DomainRepository[FinancialMetric]):
             stmt = stmt.where(FinancialMetric.fiscal_year == fiscal_year)
         stmt = stmt.order_by(
             FinancialMetric.fiscal_year.desc(),
+            case(
+                (FinancialMetric.fiscal_period == "Q1", 1),
+                (FinancialMetric.fiscal_period == "Q2", 2),
+                (FinancialMetric.fiscal_period == "Semi", 2),
+                (FinancialMetric.fiscal_period == "Q3", 3),
+                (FinancialMetric.fiscal_period == "Q4", 4),
+                (FinancialMetric.fiscal_period == "Annual", 5),
+                else_=0,
+            ),
             FinancialMetric.fiscal_period,
         ).limit(limit)
         result = await self.session.execute(stmt)
@@ -100,33 +117,30 @@ class FinancialRepository(DomainRepository[FinancialMetric]):
         if not entries:
             return 0
         ticker_upper = ticker.upper()
-        keys = [(e.fiscal_year, e.fiscal_period, e.metric_name) for e in entries]
-        # One batch query for all candidate keys instead of N row lookups.
-        existing = await self.session.execute(
-            select(
-                FinancialMetric.fiscal_year,
-                FinancialMetric.fiscal_period,
-                FinancialMetric.metric_name,
-            ).where(
-                FinancialMetric.ticker == ticker_upper,
-                tuple_(
-                    FinancialMetric.fiscal_year,
-                    FinancialMetric.fiscal_period,
-                    FinancialMetric.metric_name,
-                ).in_(keys),
+        # 同批重复 key 只留最后一条
+        by_key = {(e.fiscal_year, e.fiscal_period, e.metric_name): e for e in entries}
+        payload = [
+            {
+                "ticker": ticker_upper,
+                "fiscal_year": e.fiscal_year,
+                "fiscal_period": e.fiscal_period,
+                "metric_name": e.metric_name,
+                "metric_value": e.metric_value,
+                "reported_at": e.reported_at,
+                "announcement_date": e.announcement_date,
+                "metric_unit": e.metric_unit,
+            }
+            for e in by_key.values()
+        ]
+        stmt = (
+            pg_insert(FinancialMetric)
+            .values(payload)
+            .on_conflict_do_nothing(
+                index_elements=["ticker", "fiscal_year", "fiscal_period", "metric_name"]
             )
         )
-        existing_keys = set(existing.all())
-        to_insert = [
-            e
-            for e in entries
-            if (e.fiscal_year, e.fiscal_period, e.metric_name) not in existing_keys
-        ]
-        for entry in to_insert:
-            self.session.add(entry.to_model(FinancialMetric, ticker))
-        if to_insert:
-            await self.session.flush()
-        return len(to_insert)
+        result = await self.session.execute(stmt)
+        return result.rowcount or 0  # type: ignore[attr-defined]
 
 
 class FreshnessRepository(DomainRepository[DataFreshness]):
@@ -155,31 +169,35 @@ class FreshnessRepository(DomainRepository[DataFreshness]):
     ) -> DataFreshness:
         """Insert or update a freshness record; returns the ORM object."""
         now = datetime.now(UTC)
-        existing = await self.get_for_ticker_type(ticker, data_type)
-        if existing:
-            existing.checked_at = now
-            existing.status = status
-            existing.record_count = record_count
-            existing.error_message = error_message
-        else:
-            existing = DataFreshness(
-                ticker=ticker.upper(),
-                data_type=data_type,
-                checked_at=now,
-                record_count=record_count,
-                status=status,
-                error_message=error_message,
-            )
-            self.session.add(existing)
-        await self.session.flush()
-        return existing
+        ticker_upper = ticker.upper()
+        stmt = pg_insert(DataFreshness).values(
+            ticker=ticker_upper,
+            data_type=data_type,
+            checked_at=now,
+            record_count=record_count,
+            status=status,
+            error_message=error_message,
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["ticker", "data_type"],
+            set_={
+                "checked_at": stmt.excluded.checked_at,
+                "record_count": stmt.excluded.record_count,
+                "status": stmt.excluded.status,
+                "error_message": stmt.excluded.error_message,
+                "updated_at": func.now(),
+            },
+        ).returning(DataFreshness)
+        stmt = stmt.execution_options(populate_existing=True)
+        result = await self.session.execute(stmt)
+        return result.scalar_one()
 
     async def list_all(
         self,
         ticker: str | None = None,
         data_type: str | None = None,
         status: str | None = None,
-        limit: int = 100,
+        limit: int | None = 100,
     ) -> list[DataFreshness]:
         stmt = select(DataFreshness).order_by(DataFreshness.checked_at.desc())
         if ticker:
@@ -188,7 +206,8 @@ class FreshnessRepository(DomainRepository[DataFreshness]):
             stmt = stmt.where(DataFreshness.data_type == data_type)
         if status:
             stmt = stmt.where(DataFreshness.status == status)
-        stmt = stmt.limit(limit)
+        if limit is not None:
+            stmt = stmt.limit(limit)
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 

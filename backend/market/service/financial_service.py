@@ -7,13 +7,34 @@ HK stocks → akshare eastmoney HK API
 
 from __future__ import annotations
 
+import time
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core import background as _background
+from core.database import managed_session
 from core.event_service import EventLogger
 from core.logging import logger
 from market.domain import FinancialMetricEntry
 from market.repositories import FinancialRepository
 from market.service.shared import record_freshness
+
+# 无数据票负缓存：{ticker: 记录时间}。缓存 miss 且后台抓取无果的票 24h 内
+# 直接返回空，不再为同一张前端页面反复起 akshare 子进程。
+_NEGATIVE_CACHE: dict[str, float] = {}
+_NEGATIVE_TTL = 24 * 3600
+
+
+def _is_negatively_cached(ticker: str) -> bool:
+    """命中返回 True；过期条目顺带清除。"""
+    ts = _NEGATIVE_CACHE.get(ticker.upper())
+    if ts is None:
+        return False
+    if time.time() - ts > _NEGATIVE_TTL:
+        del _NEGATIVE_CACHE[ticker.upper()]
+        return False
+    return True
+
 
 # HK-stock metric key mapping (Chinese → English)
 HK_METRICS = [
@@ -89,27 +110,43 @@ class FinancialService:
         metric: str | None = None,
         fiscal_year: int | None = None,
     ) -> list[FinancialMetricEntry]:
-        """Get financial metrics — PG first, akshare subprocess for misses."""
+        """Get financial metrics — PG cache first; cache miss triggers background refill."""
         ticker_upper = ticker.upper()
 
         pg_metrics = await self.repo.get_for_ticker(ticker_upper, metric, fiscal_year)
         if pg_metrics:
             return pg_metrics
 
+        # 缓存 miss 不再请求内同步抓取——akshare 子进程最长可阻塞约 60s，
+        # 串在 HTTP 请求里会把前端页面卡死。改为起后台协程补采（upsert
+        # 自记 freshness），本次请求立即返回空。
+        if _is_negatively_cached(ticker_upper):
+            return []
+        _background.spawn_bg(self._background_refill(ticker))
+        return []
+
+    async def _background_refill(self, ticker: str) -> None:
+        """后台补采：成功后清负缓存，无数据/失败记 24h 负缓存。
+
+        后台协程在请求返回后才运行，必须用独立 session（managed_session），
+        不能复用请求级 self.session——那时它已被 get_db 提交并关闭。
+        """
         try:
             fetched = await self._fetch_akshare_financials(ticker)
             if fetched:
-                await self.upsert_financials(ticker, fetched)
-                return await self.repo.get_for_ticker(ticker_upper, metric, fiscal_year)
+                async with managed_session() as session:
+                    await FinancialService(session).upsert_financials(ticker, fetched)
+                _NEGATIVE_CACHE.pop(ticker.upper(), None)
+            else:
+                _NEGATIVE_CACHE[ticker.upper()] = time.time()
         except Exception as e:
-            logger.warning("Failed to fetch financials from akshare for %s: %s", ticker, e)
-            # 同价格：失败落 freshness error，看板可见
+            logger.warning("Background financial refill failed for %s: %s", ticker, e)
             try:
-                await record_freshness(self.session, ticker, "financials", status="error")
-            except Exception:  # noqa: BLE001
+                async with managed_session() as session:
+                    await record_freshness(session, ticker, "financials", status="error")
+            except Exception:  # noqa: BLE001 — 记状态失败不影响后台任务
                 logger.warning("Failed to record freshness error for %s", ticker)
-
-        return []
+            _NEGATIVE_CACHE[ticker.upper()] = time.time()
 
     async def upsert_financials(self, ticker: str, metrics: list[FinancialMetricEntry]) -> int:
         """Bulk upsert financial metrics into PostgreSQL."""

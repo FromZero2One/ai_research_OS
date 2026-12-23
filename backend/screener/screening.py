@@ -179,31 +179,46 @@ def _metric_value(entries: list[FinancialMetricEntry], metric: str) -> float | N
 
 
 def _rule_value(
-    rule: dict, candidate: dict, fin_entries: list[FinancialMetricEntry]
+    rule: dict,
+    candidate: dict,
+    fin_entries: list[FinancialMetricEntry],
+    metric_cache: dict[str, float | None] | None = None,
 ) -> float | None:
     """取规则对应的指标值；数据缺失 → None。
 
     估值指标（pe/pb/ps）由快照市值 + 最新财务数据即时派生，不落库。
+    metric_cache 传入时按指标名缓存该候选的求值结果（含 None），
+    避免同一票同指标在多条规则/多个预设间重复扫描或重复派生。
     """
     metric = rule["metric"]
-    if metric in SNAPSHOT_FIELDS:
-        value = candidate.get(metric)
-    elif metric in _DERIVED_METRICS:
-        value = compute_metric(metric, candidate, fin_entries)
+    if metric_cache is not None and metric in metric_cache:
+        value = metric_cache[metric]
     else:
-        value = _metric_value(fin_entries, metric)
+        if metric in SNAPSHOT_FIELDS:
+            value = candidate.get(metric)
+        elif metric in _DERIVED_METRICS:
+            value = compute_metric(metric, candidate, fin_entries)
+        else:
+            value = _metric_value(fin_entries, metric)
+        if metric_cache is not None:
+            metric_cache[metric] = value
     if value is None:
         return None
     return float(value)
 
 
-def _rule_hit(rule: dict, candidate: dict, fin_entries: list[FinancialMetricEntry]) -> bool | None:
+def _rule_hit(
+    rule: dict,
+    candidate: dict,
+    fin_entries: list[FinancialMetricEntry],
+    metric_cache: dict[str, float | None] | None = None,
+) -> bool | None:
     """单条规则求值：True=命中，False=不命中，None=数据缺失。
 
     规则字段非法（value 非数值、op 不在支持集）抛 ValidationError——
     把坏规则的失败从 run 中途 500 提前到可读的校验错误。
     """
-    value = _rule_value(rule, candidate, fin_entries)
+    value = _rule_value(rule, candidate, fin_entries, metric_cache)
     if value is None:
         return None
     op = rule.get("op")
@@ -225,6 +240,7 @@ def evaluate_quant_rules(
     candidates: list[dict],
     rules: list[dict],
     financials_by_ticker: dict[str, list[FinancialMetricEntry]],
+    metric_cache: dict[str, dict[str, float | None]] | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """量化规则求值。
 
@@ -233,16 +249,23 @@ def evaluate_quant_rules(
     - 数据缺失且 missing_data_policy=exclude → excluded（附 missing 指标列表，即使命中了其他规则）
     - 数据缺失且 missing_data_policy=include → 放行并计入命中
     通过者附 score 字段（命中数/适用规则数）。
+
+    每候选按指标缓存求值结果（票内多条规则共享）；传入外部 metric_cache
+    （{ticker: {metric: value}}）时跨调用/跨预设复用同一份预算。
     """
     passed: list[dict] = []
     excluded: list[dict] = []
     for cand in candidates:
         fin_entries = financials_by_ticker.get(cand["ticker"], [])
+        if metric_cache is not None:
+            cand_cache = metric_cache.setdefault(cand["ticker"], {})
+        else:
+            cand_cache = {}
         hits = 0
         dropped = False
         missing_metrics: list[str] = []
         for rule in rules:
-            result = _rule_hit(rule, cand, fin_entries)
+            result = _rule_hit(rule, cand, fin_entries, cand_cache)
             if result is None:
                 if rule.get("missing_data_policy", "exclude") == "include":
                     hits += 1  # 缺数据放行并计入命中

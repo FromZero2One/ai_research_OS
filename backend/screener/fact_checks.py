@@ -172,8 +172,9 @@ def _check_receivable_divergence_sync(
     """应收增速背离：应收账款同比增速 − 营收同比增速 > 阈值 → fail。
 
     阈值随 check 传入（默认 20pct）；增速由 service 层从多期 entries 预计算。
-    占比护栏：应收/总资产 < 5% 时不判（小基数同比失真）。
+    占比护栏：应收/总资产 < ratio_floor（默认 5%）时不判（小基数同比失真）。
     """
+    floor = float(check.get("ratio_floor") or 0.05)
     return _red_flag_ratio_check(
         check,
         financials,
@@ -182,6 +183,7 @@ def _check_receivable_divergence_sync(
         compare_metric="revenue_growth",
         financial_type=financial_type,
         absolute_metric="accounts_receivable",
+        ratio_floor=floor,
     )
 
 
@@ -212,12 +214,12 @@ def _check_goodwill_ratio_sync(check: dict, financials: dict, financial_type: st
     )
 
 
-async def run_fact_checks(
+def run_fact_checks(
     checks: list[dict],
     financials: dict,
     financial_type: str | None = None,
 ) -> list[dict]:
-    """执行事实检查清单，返回顺序同输入。
+    """执行事实检查清单，返回顺序同输入（纯同步，无 IO）。
 
     每项 {check, result: pass|fail|not_found|exempt, evidence, citation, detail}。
     exempt 含两种语义：口径豁免（金融股不适用工业口径）与数据缺口

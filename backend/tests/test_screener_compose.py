@@ -186,6 +186,53 @@ def test_union_eval_financial_metric_rules():
     assert result["AAA"]["hits"] == 1
 
 
+def test_union_eval_reuses_metric_budget_across_presets(monkeypatch):
+    """多预设 union：同一票同一指标只算一次（跨预设共享预算缓存），结果不变。"""
+    from market.domain import FinancialMetricEntry
+    from screener import screening
+
+    calls: list[tuple[str, str]] = []
+    orig = screening.compute_metric
+
+    def spy(metric, candidate, financials):
+        calls.append((candidate["ticker"], metric))
+        return orig(metric, candidate, financials)
+
+    monkeypatch.setattr(screening, "compute_metric", spy)
+    p1 = _preset("P1", [_rule("pe", ">", 2), _rule("pe", "<", 20)])
+    p2 = _preset("P2", [_rule("pe", "<", 60)])
+    candidates = [
+        {"ticker": "AAA", "name": "甲", "market_cap": 1e10},
+        {"ticker": "BBB", "name": "乙", "market_cap": 1e10},
+    ]
+    financials = {
+        "AAA": [
+            FinancialMetricEntry(
+                metric_name="net_income",
+                metric_value=5e8,
+                fiscal_year=2026,
+                fiscal_period="Q2",
+            )
+        ],
+        "BBB": [
+            FinancialMetricEntry(
+                metric_name="net_income",
+                metric_value=1e8,
+                fiscal_year=2026,
+                fiscal_period="Q2",
+            )
+        ],
+    }
+    result = evaluate_quant_rules_by_preset(candidates, [p1, p2], financials_by_ticker=financials)
+
+    assert calls == [("AAA", "pe"), ("BBB", "pe")]
+    assert result["AAA"]["hits"] == 2
+    assert result["AAA"]["presets"] == ["P1", "P2"]
+    assert result["AAA"]["score"] == 1.0
+    assert result["BBB"]["hits"] == 1  # PE 50 只过 <60 的 P2
+    assert result["BBB"]["presets"] == ["P2"]
+
+
 def test_union_with_qualitative_end_to_end():
     """union + 定性标准全链路：compose_rules 产出定性条目与量化规则，评估可走通。"""
     p1 = _preset("P1", [_rule("roe", ">", 15)], qualitative=["护城河"])

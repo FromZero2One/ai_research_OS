@@ -295,7 +295,7 @@ def build_report(
     # ── 标准吻合度说明：逐条对照标准原文 ──
     lines.append("## 标准吻合度说明")
     lines.append("")
-    ok_judgements = recommended + rejected
+    ok_judgements = [j for j in judgements if j.get("status") == "ok"]
     if preset_mode:
         # 预设模式的 criteria_text 是组合标签/投资逻辑，不是逐条标准；
         # 直接按深判返回的 criteria_hits 统计，避免文本匹配落空。

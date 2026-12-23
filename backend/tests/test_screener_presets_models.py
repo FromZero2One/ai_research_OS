@@ -182,6 +182,64 @@ async def test_verified_presets_no_pledge_check(test_session: AsyncSession):
         assert "pledge_ratio" not in checks, row.style_tag
 
 
+async def test_insert_builtin_seeds_idempotent_and_preserves_custom(test_session: AsyncSession):
+    """重复埋种：metric_defs 按 key upsert（UUID 稳定、不删外部指标）；非内置预设保留。"""
+    from screener.seeds import BUILTIN_METRICS, insert_builtin_seeds
+
+    custom_metric = MetricDef(
+        key="test_custom_metric_seed",
+        name_cn="自定义指标",
+        category="profitability",
+        data_source="custom",
+        description="外部指标，埋种不得删除",
+    )
+    custom_preset = CriteriaPreset(name="用户自建预设_埋种测试", is_builtin=False)
+    test_session.add_all([custom_metric, custom_preset])
+    await test_session.flush()
+    await test_session.commit()
+
+    async def _snapshot_metric_ids() -> dict[str, object]:
+        rows = (await test_session.execute(select(MetricDef))).scalars().all()
+        return {r.key: r.id for r in rows}
+
+    before = await _snapshot_metric_ids()
+
+    for _ in range(2):
+        conn = await test_session.connection()
+        await conn.run_sync(insert_builtin_seeds)
+        await test_session.commit()
+
+    after = await _snapshot_metric_ids()
+    builtin_keys = [m["key"] for m in BUILTIN_METRICS]
+    preset_rows = (
+        (
+            await test_session.execute(
+                select(CriteriaPreset).where(CriteriaPreset.name == "用户自建预设_埋种测试")
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    # 清理（这两张种子表不随每测 TRUNCATE）——先清理再断言，失败时也不留脏数据
+    await test_session.delete(
+        (
+            await test_session.execute(
+                select(MetricDef).where(MetricDef.key == "test_custom_metric_seed")
+            )
+        ).scalar_one()
+    )
+    for row in preset_rows:
+        await test_session.delete(row)
+    await test_session.commit()
+
+    assert len(after) == len(builtin_keys) + 1  # 不产生重复
+    assert "test_custom_metric_seed" in after  # 外部指标未被删除
+    for key in builtin_keys:
+        assert after[key] == before[key], f"{key} UUID 应保持稳定"
+    assert len(preset_rows) == 1
+
+
 async def test_run_v1_mode_columns_nullable(test_session: AsyncSession):
     """v1 兼容：不写 mode/preset_ids/combine_mode/pool_override 时全部为 NULL。"""
     run = ScreenerRun(criteria_hash="abc", criteria_text="自由文本标准")

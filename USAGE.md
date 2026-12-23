@@ -228,10 +228,12 @@ powershell -ExecutionPolicy Bypass -File backend\tools\backup_pg.ps1 -Action Res
 ```
 GET /api/v1/market/prices/600519       # 日K线数据（PG 缓存 → akshare 直连）
 GET /api/v1/market/search?query=茅台    # 搜索股票（market.stock_listing）
-GET /api/v1/market/financials/600519   # 财务指标(EPS/营收/ROE等, 财务摘要直连)
+GET /api/v1/market/financials/600519   # 财务指标(EPS/营收/ROE等；缓存未命中立即返回并在后台补采)
 ```
 
 > 行情/财务采集链：PG 缓存优先，未命中走 akshare 子进程（Tencent/Sina/Eastmoney），可配云端 MCP 兜底（`AKSHARE_CLOUD_MCP_URL`）。
+> 行情/财务接口缓存未命中时立即返回空，由后台协程补采（财务接口带 24h 负缓存，无数据票不会反复触发子进程），稍后重查即可看到入库数据。
+> 数据新鲜度 `GET /api/v1/market/freshness?status=` 按响应 `health`（`ok|warn|stale|error`）过滤；当日更采集失败时记为 `error`，无任何记录时 summary `all_fresh=false`。
 > 比率与估值分位端点、`/market/info`、`/market/profile/*` 已随七次简化删除（2026-11-26）；数据覆盖矩阵 `/market/freshness/coverage` 已随 2026-12-22 下线删除。
 
 ---
@@ -292,7 +294,7 @@ GET /api/v1/scheduler/status            # 调度器状态(运行中/停止)
 
 **运行方式（预设模式）**：
 1. 打开 `/screener`，多选预设（8 套内置：核心资产/高成长/深度价值/质量价值GARP/周期反转 + 金融价值/银行价值/保险价值，只读；首次进入默认勾选全部内置预设）
-2. 组合方式固定为 union（命中任一预设即进入候选，按命中数→得分→市值排序）
+2. 组合方式固定为 union（命中任一预设即进入候选，按命中数→得分→市值排序）；股票池可选 `all` / `main` / `chinext` / `star`（非法值 API 返回 422）
 3. 触发运行 → 报告中每只推荐股标注命中预设
 
 **预设管理**：内置与自建预设均只读（2026-11-25 起预设只读化，规则改动走代码/种子脚本），前端可查看规则明细。
@@ -302,13 +304,13 @@ GET /api/v1/scheduler/status            # 调度器状态(运行中/停止)
 - **定时任务卡片**：cron/预设/下次运行，可后台「立即运行定时选股」。
 - **报告视图**：最新报告指针 `GET /api/v1/screener/latest-report`；报告为三段结构——量化筛选（数值）→ 事实检查 → 不推荐/存疑原因（fact_checks not_found 项 + 缺数据项）；尾部附「较上一轮」轮次对比（新增/移出/连续推荐）与「历史前瞻命中率」段（近轮推荐 1/3/6 个月真实收益与超额，2026-12-02 起），预设标注证据分层 grade 徽标（verified/neutral/failed）与回测证据行。
 - **历史运行**：按状态筛选；每行支持 报告/明细。
-**运行明细**：逐只确定性判定结论（推荐/未通过/数据不足）、理由（量化命中 + fact_checks 结果）、行业、价格（「置信度」列已随 confidence 退役删除）。fact_checks 共四项确定性财务检查（现金覆盖/应收增速背离/存货增速背离/商誉占比；质押检查与审计意见/诉讼检查已下线删除），金融口径（银行/保险/券商）不适用项返回 exempt（视同通过）而非 not_found；背离检查带小基数占比护栏（应收 <5%/存货 <10% 总资产不判，防同比失真误报）。
+**运行明细**：逐只确定性判定结论（推荐/未通过/数据不足）、理由（量化命中 + fact_checks 结果）、行业、价格（「置信度」列已随 confidence 退役删除）。fact_checks 共四项确定性财务检查（现金覆盖/应收增速背离/存货增速背离/商誉占比；质押检查与审计意见/诉讼检查已下线删除），金融口径（银行/保险/券商）不适用项返回 exempt（视同通过）而非 not_found；背离检查带小基数占比护栏（应收默认 <5%、存货默认 <10% 总资产不判，防同比失真误报，阈值可由检查项 `ratio_floor` 覆盖）。三套金融预设的回测证据因口径修正降为 `neutral`（未达已验证标准，仍可勾选）。
 
 **API**：
 ```
 GET  /api/v1/screener/metrics              # 标准化指标（估值/质量/因子/银行保险）
 GET  /api/v1/screener/presets              # 预设列表（含内置，只读）
-POST /api/v1/screener/runs                 # Body: {"mode": "presets", "pool": "all", "preset_ids": [...], "combine": "union"}
+POST /api/v1/screener/runs                 # Body: {"mode": "presets", "pool": "all", "preset_ids": [...], "combine": "union"}（pool 限 all/main/chinext/star）
 GET  /api/v1/screener/runs/{id}            # 运行详情（含逐只确定性判定，历史运行仍可查）
 GET  /api/v1/screener/latest-report        # 最近一次 completed 运行的报告指针（404 优雅降级）
 GET  /api/v1/screener/runs/{id}/report     # Markdown 报告
@@ -325,7 +327,7 @@ GET  /api/v1/screener/data-quality          # 财务期/指标覆盖/行情覆�
 >
 > **数据来源**：业绩报表（`stock_yjbb_em`）提供 ROE/毛利率/净利率/EPS/营收与净利同比；资产负债表与现金流（`stock_zcfz_em`/`stock_xjll_em`）提供规模、负债率与经营现金流；流动/速动比率与三项周转率来自东财 F10 主要指标（`RPT_F10_FINANCE_MAINFINADATA`）。缺失指标会在初筛前按需补采。
 >
-> ⚠️ **数据时效**：筛选基于最近入库的行情与财务数据，报告概览会标注「财务数据截至 YYYYQn」。行情日更与财务刷新由统一日更管道 `daily_pipeline` 在工作日 18:00 依次执行（`DAILY_PIPELINE_SCHEDULE`），完成后自动触发定时选股；成功/失败均写市场级 `data_freshness`（`__MARKET__`）。也可随时用「数据质量」卡片或 `GET /api/v1/screener/data-quality` 检查覆盖与告警。
+> ⚠️ **数据时效**：筛选基于最近入库的行情与财务数据，报告概览会标注「财务数据截至 YYYYQn」。行情日更与财务刷新由统一日更管道 `daily_pipeline` 在工作日 18:00 依次执行（`DAILY_PIPELINE_SCHEDULE`），完成后自动触发定时选股；成功/失败均写市场级 `data_freshness`（`__MARKET__`）。行情日更对快照做清洗与最小行数校验（残缺快照跳过并记 `error`），同日重跑会重抓并覆盖纠正当日 bar。也可随时用「数据质量」卡片或 `GET /api/v1/screener/data-quality` 检查覆盖与告警。
 
 ---
 

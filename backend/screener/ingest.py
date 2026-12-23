@@ -14,12 +14,12 @@ from __future__ import annotations
 
 import math
 from datetime import date as _date
-from datetime import timedelta
 
 from market import akshare_executor as _akshare
 from market.akshare_executor import AKSHARE_PROLOGUE as _AKSHARE_PROLOGUE
 from market.akshare_executor import to_float
 from market.domain import FinancialMetricEntry
+from screener.registry import metric_units
 
 
 def _run_child(code: str, timeout: int = 180) -> dict | list | None:
@@ -463,17 +463,21 @@ async def ingest_marketwide_yjbb(db, date: str) -> int:
 
 
 def _latest_report_date(today: _date | None = None) -> str:
-    """今天 → 最近一个已披露的季度末 'YYYYMMDD'（季报披露滞后约 1 个月）。"""
+    """今天 → 最近一个已完整披露的季度末 'YYYYMMDD'。
+
+    与回测 `backtest.pick_financial_period` 共用同一法定披露截止日口径
+    （4-30 平票取年报），消除两套口径（旧实现 45 天滞后）不一致。
+    """
+    from screener.backtest import pick_financial_period
+
     today = today or _date.today()
-    quarter_ends = [(3, 31), (6, 30), (9, 30), (12, 31)]
-    # 披露滞后：季末后 45 天内用上一期
-    anchor = today - timedelta(days=45)
-    candidates = [_date(anchor.year, m, d) for m, d in quarter_ends]
-    past = [d for d in candidates if d <= anchor]
-    if not past:
-        past = [_date(anchor.year - 1, 12, 31)]
-    latest = max(past)
-    return f"{latest.year}{latest.month:02d}{latest.day:02d}"
+    try:
+        year, period = pick_financial_period(today)
+    except ValueError:
+        # 披露映射覆盖范围外（极早/极晚日期）：回退到上一年年报（12-31）
+        year, period = today.year - 1, "Q4"
+    end = {"Q1": "0331", "Q2": "0630", "Q3": "0930", "Q4": "1231"}[period]
+    return f"{year}{end}"
 
 
 async def ingest_marketwide_zcfz(db, date: str) -> int:
@@ -670,44 +674,8 @@ async def ingest_marketwide_bs_cf(db, date: str | None = None) -> int:
 
 # ── 入库层 ───────────────────────────────────────────────────────
 
-# 指标 → 单位（FinancialMetricUnit 值）
-_UNIT_MAP = {
-    "roe": "%",
-    "gross_margin": "%",
-    "net_margin": "%",
-    "revenue": "元",
-    "net_income": "元",
-    "eps": "元",
-    "operating_cash_flow": "元",
-    "total_assets": "元",
-    "total_liabilities": "元",
-    "debt_to_equity": "%",
-    "current_ratio": "倍",
-    "quick_ratio": "倍",
-    "asset_turnover": "次",
-    "inventory_turnover": "次",
-    "receivables_turnover": "次",
-    "revenue_growth": "%",
-    "net_income_growth": "%",
-    "roic": "%",
-    "interest_coverage": "倍",
-    "cash_ratio": "倍",
-    "fcff": "元",
-    "cfo_to_operating_profit": "倍",
-    "tax_rate": "%",
-    "interest_debt_ratio": "%",
-    "peg": "倍",
-    "fcf_yield": "%",
-    "net_interest_margin": "%",
-    "non_performing_loan": "元",
-    "gross_loans": "元",
-    "loan_provision_ratio": "%",
-    "first_adequacy_ratio": "%",
-    "net_roi": "%",
-    "earned_premium": "元",
-    "solvency_ar": "%",
-    "npl_ratio": "%",
-}
+# 指标 → 单位（FinancialMetricUnit 值）；由 registry 指标定义单一来源派生
+_UNIT_MAP = metric_units()
 
 
 async def upsert_metrics(db, ticker: str, entries: list) -> int:
@@ -715,58 +683,21 @@ async def upsert_metrics(db, ticker: str, entries: list) -> int:
 
     返回实际写入行数。
     """
-    from datetime import datetime
-
-    from sqlalchemy import delete
-
-    from market.models import FinancialMetric
-
-    # 去重（同 metric 只保留最后一条）
-    unique: dict[str, FinancialMetricEntry] = {}
-    for e in entries:
-        unique[e.metric_name] = e
-
-    if not unique:
-        return 0
-
-    # 幂等：先删同 ticker 同期同指标旧行
-    await db.execute(
-        delete(FinancialMetric).where(
-            FinancialMetric.ticker == ticker,
-            FinancialMetric.fiscal_year == entries[0].fiscal_year,
-            FinancialMetric.fiscal_period == entries[0].fiscal_period,
-            FinancialMetric.metric_name.in_(list(unique)),
-        )
-    )
-
-    now = datetime.utcnow()
-    for metric, e in unique.items():
-        db.add(
-            FinancialMetric(
-                ticker=ticker,
-                fiscal_year=e.fiscal_year,
-                fiscal_period=e.fiscal_period,
-                metric_name=metric,
-                metric_value=e.metric_value,
-                metric_unit=_UNIT_MAP.get(metric),
-                reported_at=now,
-                announcement_date=e.announcement_date,
-            )
-        )
-    return len(unique)
+    return await upsert_metrics_batch(db, {ticker: entries})
 
 
 async def upsert_metrics_batch(db, data: dict[str, list]) -> int:
-    """多 ticker 批量灌库：按 (ticker, year, period) 分组各一条 DELETE，
-    然后一次 bulk insert（逐 ticker delete+insert 在全市场 5000 只时是上万次往返）。
+    """多 ticker 批量灌库：单条 INSERT ... ON CONFLICT DO UPDATE。
 
     data 形如 {ticker: [FinancialMetricEntry, ...]}，entries 可含多个报告期。
+    同一 (ticker, year, period, metric) 只保留最后一条；与旧行冲突时覆盖指标值、
+    单位、报告时间与公告日（等价于原先的「先删后插」，但没有逐票逐期往返）。
     返回实际写入行数。空数据 no-op。
     """
-    from collections import defaultdict
-    from datetime import datetime
+    from datetime import UTC, datetime
 
-    from sqlalchemy import delete
+    from sqlalchemy import func
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
 
     from market.models import FinancialMetric
 
@@ -784,32 +715,30 @@ async def upsert_metrics_batch(db, data: dict[str, list]) -> int:
     if not unique:
         return 0
 
-    # 按 (ticker, year, period) 分组删除旧行
-    groups: dict[tuple, set[str]] = defaultdict(set)
-    for ticker, year, period, metric in unique:
-        groups[(ticker, year, period)].add(metric)
-    for (ticker, year, period), metrics in groups.items():
-        await db.execute(
-            delete(FinancialMetric).where(
-                FinancialMetric.ticker == ticker,
-                FinancialMetric.fiscal_year == year,
-                FinancialMetric.fiscal_period == period,
-                FinancialMetric.metric_name.in_(metrics),
-            )
-        )
-
-    now = datetime.utcnow()
-    db.add_all(
-        FinancialMetric(
-            ticker=ticker,
-            fiscal_year=e.fiscal_year,
-            fiscal_period=e.fiscal_period,
-            metric_name=e.metric_name,
-            metric_value=e.metric_value,
-            metric_unit=_UNIT_MAP.get(e.metric_name),
-            reported_at=now,
-            announcement_date=e.announcement_date,
-        )
+    now = datetime.now(UTC).replace(tzinfo=None)
+    payload = [
+        {
+            "ticker": ticker,
+            "fiscal_year": e.fiscal_year,
+            "fiscal_period": e.fiscal_period,
+            "metric_name": e.metric_name,
+            "metric_value": e.metric_value,
+            "metric_unit": _UNIT_MAP.get(e.metric_name),
+            "reported_at": now,
+            "announcement_date": e.announcement_date,
+        }
         for (ticker, _y, _p, _m), e in unique.items()
+    ]
+    stmt = pg_insert(FinancialMetric).values(payload)
+    stmt = stmt.on_conflict_do_update(
+        index_elements=["ticker", "fiscal_year", "fiscal_period", "metric_name"],
+        set_={
+            "metric_value": stmt.excluded.metric_value,
+            "metric_unit": stmt.excluded.metric_unit,
+            "reported_at": stmt.excluded.reported_at,
+            "announcement_date": stmt.excluded.announcement_date,
+            "updated_at": func.now(),
+        },
     )
-    return len(unique)
+    await db.execute(stmt)
+    return len(payload)

@@ -130,7 +130,7 @@ async def backfill_outcomes() -> dict:
     """
     from datetime import UTC, datetime
 
-    from sqlalchemy import delete, select
+    from sqlalchemy import delete, select, tuple_
 
     from core.database import managed_session
     from screener.backtest_data import fetch_index_daily
@@ -152,6 +152,8 @@ async def backfill_outcomes() -> dict:
             .scalars()
             .all()
         )
+        # 先筛出有到期 horizon 的 run，基准指数只需按最早 finished 拉一次
+        plans: list[tuple[ScreenerRun, dt.date, list[tuple[str, int]]]] = []
         for run in runs:
             finished = _parse_finished_at(run.finished_at)
             if finished is None:
@@ -161,9 +163,20 @@ async def backfill_outcomes() -> dict:
                 for h, days in HORIZONS.items()
                 if finished + dt.timedelta(days=days) <= today
             ]
-            if not due:
-                continue
+            if due:
+                plans.append((run, finished, due))
+        if not plans:
+            await db.commit()
+            return {"computed": computed, "per_run": per_run}
 
+        bench: list[dict] | None = None
+        earliest_finished = min(finished for _, finished, _ in plans)
+        # 批量删插：先收集所有待写入行与需删除的旧 key，最后一次性执行
+        pending_rows: list[RunOutcome] = []
+        delete_keys: list[tuple] = []
+        now_iso = datetime.now(UTC).isoformat()
+
+        for run, finished, due in plans:
             # 该 run 已有的 outcome 行（终态跳过；suspended 待重算）
             existing = (
                 (await db.execute(select(RunOutcome).where(RunOutcome.run_id == run.id)))
@@ -189,9 +202,11 @@ async def backfill_outcomes() -> dict:
             if not judges:
                 continue
 
-            # 基准（沪深300全收益 H00300）一次拉够区间；个股后复权价读本地表
-            bench = await fetch_index_daily(finished, today)
+            if bench is None:
+                # 基准（沪深300全收益 H00300）一次拉够所有 run 的区间
+                bench = await fetch_index_daily(earliest_finished, today)
             prices_cache: dict[str, list[dict]] = {}
+            run_count = 0
 
             for j in judges:
                 for horizon, days in due:
@@ -206,15 +221,8 @@ async def backfill_outcomes() -> dict:
                     )
                     sell_day = finished + dt.timedelta(days=covered)
                     bench_ret = _bench_return(bench, finished, sell_day)
-                    # 重算：先删旧行（suspended 可能转 normal/delisted）
-                    await db.execute(
-                        delete(RunOutcome).where(
-                            RunOutcome.run_id == run.id,
-                            RunOutcome.ticker == j.ticker,
-                            RunOutcome.horizon == horizon,
-                        )
-                    )
-                    db.add(
+                    delete_keys.append((run.id, j.ticker, horizon))
+                    pending_rows.append(
                         RunOutcome(
                             run_id=run.id,
                             ticker=j.ticker,
@@ -229,12 +237,24 @@ async def backfill_outcomes() -> dict:
                                 else None
                             ),
                             status=status,
-                            computed_at=datetime.now(UTC).isoformat(),
+                            computed_at=now_iso,
                         )
                     )
+                    run_count += 1
                     computed += 1
-                    key = str(run.id)[:8]
-                    per_run[key] = per_run.get(key, 0) + 1
+            if run_count:
+                key = str(run.id)[:8]
+                per_run[key] = per_run.get(key, 0) + run_count
+
+        if delete_keys:
+            await db.execute(
+                delete(RunOutcome).where(
+                    tuple_(RunOutcome.run_id, RunOutcome.ticker, RunOutcome.horizon).in_(
+                        delete_keys
+                    )
+                )
+            )
+            db.add_all(pending_rows)
         await db.commit()
 
     return {"computed": computed, "per_run": per_run}
