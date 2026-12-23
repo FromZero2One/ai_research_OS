@@ -20,6 +20,7 @@ from screener import screening
 from screener.models import RunOutcome, ScreenerJudgement, ScreenerRun
 from screener.periods import period_key
 from screener.pool import filter_pool
+from screener.registry import JUDGEMENT_SNAPSHOT_METRICS, ingest_metrics, snapshot_fields
 from screener.report import build_report, report_path_for
 from screener.rules_schema import hash_criteria
 from screener.valuation import required_data_metrics
@@ -74,11 +75,9 @@ async def _reload_financials(
 
 ACTIVE_STATUSES = ("pending", "screening", "judging")
 
-_SNAPSHOT_METRICS = screening.SNAPSHOT_FIELDS
+_SNAPSHOT_METRICS = snapshot_fields()
 _JUDGE_SNAPSHOT_FIELDS = (
-    "price",
-    "turnover",
-    "market_cap",
+    *JUDGEMENT_SNAPSHOT_METRICS,
     "score",
     "hits",
     "presets",
@@ -228,42 +227,9 @@ def metrics_without_any_data(needed: set[str], financials: dict[str, list]) -> l
     return sorted(m for m in needed if m not in _SNAPSHOT_METRICS and m not in present)
 
 
-_YJBB_METRICS = frozenset({"roe", "gross_margin", "net_margin", "revenue", "net_income"})
-_MAIN_FINANCE_METRICS = frozenset(
-    {
-        "eps",
-        "current_ratio",
-        "quick_ratio",
-        "asset_turnover",
-        "inventory_turnover",
-        "receivables_turnover",
-        "revenue_growth",
-        "net_income_growth",
-        "roic",
-        "interest_coverage",
-        "cash_ratio",
-        "fcff",
-        "cfo_to_operating_profit",
-        "tax_rate",
-        "interest_debt_ratio",
-        "net_interest_margin",
-        "non_performing_loan",
-        "gross_loans",
-        "loan_provision_ratio",
-        "first_adequacy_ratio",
-        "net_roi",
-        "earned_premium",
-        "solvency_ar",
-    }
-)
-_BS_CF_METRICS = frozenset(
-    {
-        "total_assets",
-        "total_liabilities",
-        "debt_to_equity",
-        "operating_cash_flow",
-    }
-)
+_YJBB_METRICS = ingest_metrics("yjbb")
+_MAIN_FINANCE_METRICS = ingest_metrics("main_finance")
+_BS_CF_METRICS = ingest_metrics("bs_cf")
 _MONTH_TO_PERIOD = {3: "Q1", 6: "Q2", 9: "Q3", 12: "Q4"}
 _PERIOD_END = {
     "Q1": "03-31",

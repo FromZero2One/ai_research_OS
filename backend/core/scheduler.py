@@ -98,25 +98,14 @@ def start_scheduler() -> AsyncIOScheduler:
     _scheduler = AsyncIOScheduler()
     _scheduler._logger = logger  # Use our logger
 
-    # Register market data update job (weekdays 18:00, after close → same-day bars)
-    if hasattr(settings, "MARKET_DATA_SCHEDULE") and settings.MARKET_DATA_SCHEDULE:
+    # 统一日更管道（工作日 18:00 收盘后）：行情日更 → 财务刷新 → freshness → 选股。
+    # 原 MARKET_DATA_SCHEDULE / FINANCIAL_DATA_SCHEDULE / SCREENER_SCHEDULE 三个
+    # 独立 cron 已合并，避免 16:30 选股早于 18:00 日更的错序；子步骤函数仍注册为
+    # 手动任务（POST /api/v1/scheduler/run/{job_name}）。
+    if hasattr(settings, "DAILY_PIPELINE_SCHEDULE") and settings.DAILY_PIPELINE_SCHEDULE:
         _add_cron_job(
-            "market_data_update",
-            settings.MARKET_DATA_SCHEDULE,
-        )
-
-    # Register market-wide financial data refresh (weekdays, after price sync)
-    if hasattr(settings, "FINANCIAL_DATA_SCHEDULE") and settings.FINANCIAL_DATA_SCHEDULE:
-        _add_cron_job(
-            "financial_data_update",
-            settings.FINANCIAL_DATA_SCHEDULE,
-        )
-
-    # Register scheduled screener + change report (weekdays after close)
-    if hasattr(settings, "SCREENER_SCHEDULE") and settings.SCREENER_SCHEDULE:
-        _add_cron_job(
-            "screener_schedule",
-            settings.SCREENER_SCHEDULE,
+            "daily_pipeline",
+            settings.DAILY_PIPELINE_SCHEDULE,
         )
 
     # Register outcomes backfill (weekdays 8:00, before data-sync window)

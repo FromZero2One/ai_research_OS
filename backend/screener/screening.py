@@ -13,14 +13,7 @@ from core.logging import logger
 from market.akshare_executor import run_akshare
 from market.domain import FinancialMetricEntry
 from screener.periods import period_key
-from screener.valuation import (
-    BANK_METRICS,
-    QUALITY_METRICS,
-    VALUATION_METRICS,
-    derive_bank_metrics,
-    derive_quality,
-    derive_valuation,
-)
+from screener.registry import compute_metric, derived_metrics, snapshot_fields
 
 # 全市场 A 股实时快照。
 # 注1：不走 akshare.stock_zh_a_spot_em（东财 push2 2026-10-22 起风控掐无 UA 请求 +
@@ -87,7 +80,8 @@ _OPS = {
 }
 
 # 快照字段（可直接求值）；其余 metric 从财务指标取
-SNAPSHOT_FIELDS = frozenset({"price", "turnover", "market_cap", "float_market_cap"})
+SNAPSHOT_FIELDS = snapshot_fields()
+_DERIVED_METRICS = derived_metrics()
 
 
 async def fetch_market_spot(force_refresh: bool = False) -> list[dict]:
@@ -194,12 +188,8 @@ def _rule_value(
     metric = rule["metric"]
     if metric in SNAPSHOT_FIELDS:
         value = candidate.get(metric)
-    elif metric in VALUATION_METRICS:
-        value = derive_valuation(candidate, fin_entries).get(metric)
-    elif metric in QUALITY_METRICS:
-        value = derive_quality(fin_entries).get(metric)
-    elif metric in BANK_METRICS:
-        value = derive_bank_metrics(fin_entries).get(metric)
+    elif metric in _DERIVED_METRICS:
+        value = compute_metric(metric, candidate, fin_entries)
     else:
         value = _metric_value(fin_entries, metric)
     if value is None:

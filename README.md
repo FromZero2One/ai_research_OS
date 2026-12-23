@@ -13,7 +13,7 @@
 - **[backend/tools/README.md](backend/tools/README.md)** — 运维 / 采集 / 回测脚本清单
 - **[docs/audit/2026-12-22-value-investing-architecture-review.md](docs/audit/2026-12-22-value-investing-architecture-review.md)** — 项目架构审视与优化建议（当前路线图：先简化 → 再优化 → 方法论；含全仓待优化项）
 - **[docs/plan/2026-12-22-simplification-batch1.md](docs/plan/2026-12-22-simplification-batch1.md)** — 简化第一批（S1：删除与清理）实施计划
-- **[docs/plan/2026-12-23-simplification-batch2.md](docs/plan/2026-12-23-simplification-batch2.md)** — 简化第二批（S2：去重与统一）待确认计划
+- **[docs/plan/2026-12-23-simplification-batch2.md](docs/plan/2026-12-23-simplification-batch2.md)** — 简化第二批（S2：去重与统一）实施计划
 - **[memory/ai-research-os-session.md](memory/ai-research-os-session.md)** — 进度与已知缺口快照；历次删减 / 优化记录见 [`memory/archive/ai-research-os-session-changelog.md`](memory/archive/ai-research-os-session-changelog.md)
 
 ## Quick Start

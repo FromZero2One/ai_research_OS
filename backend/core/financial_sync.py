@@ -10,12 +10,47 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import managed_session
 from core.logging import logger
+from market.service.shared import MARKET_FRESHNESS_TICKER, record_freshness
 
 _LOADERS: tuple[tuple[str, str], ...] = (
     ("yjbb", "ingest_marketwide_yjbb"),
     ("main_finance", "ingest_marketwide_main_finance"),
     ("bs_cf", "ingest_marketwide_bs_cf"),
 )
+
+
+def _freshness_summary(result: dict) -> tuple[str, int | None, str | None]:
+    """把同步结果折算成市场级 freshness 的 (status, record_count, error_message)。"""
+    if result.get("error"):
+        return "error", None, str(result["error"])[:300]
+    families: dict[str, dict] = result.get("families", {})
+    total = sum(
+        int(info.get("count") or 0) for info in families.values() if info.get("status") == "ok"
+    )
+    failed = [
+        f"{name}: {info.get('error', 'failed')}"
+        for name, info in families.items()
+        if info.get("status") != "ok"
+    ]
+    if failed:
+        return "error", total, "; ".join(failed)[:300]
+    return "ok", total, None
+
+
+async def _record_financial_freshness(db: AsyncSession, result: dict) -> None:
+    """写市场级 freshness（ticker=__MARKET__，data_type=financials）。"""
+    status, count, error_message = _freshness_summary(result)
+    try:
+        await record_freshness(
+            db,
+            MARKET_FRESHNESS_TICKER,
+            "financials",
+            record_count=count,
+            status=status,
+            error_message=error_message,
+        )
+    except Exception as e:  # noqa: BLE001 — freshness 写入失败不掩盖主流程
+        logger.warning("财务数据更新: 写入 freshness 失败: %s", e)
 
 
 async def _run(db: AsyncSession) -> dict:
@@ -27,7 +62,10 @@ async def _run(db: AsyncSession) -> dict:
         report_date = ingest._latest_report_date()
     except Exception as e:  # noqa: BLE001 — 与数据源故障同等隔离
         logger.warning("报告期推算失败: %s", e)
-        return {"report_date": None, "families": {}, "error": f"latest_report_date: {e}"}
+        result = {"report_date": None, "families": {}, "error": f"latest_report_date: {e}"}
+        await _record_financial_freshness(db, result)
+        await db.commit()
+        return result
     families: dict[str, dict] = {}
 
     for name, attr in _LOADERS:
@@ -43,7 +81,10 @@ async def _run(db: AsyncSession) -> dict:
             logger.warning("财务数据更新 %s 失败: %s", name, e)
             families[name] = {"status": "failed", "error": str(e)[:300]}
 
-    return {"report_date": report_date, "families": families}
+    result = {"report_date": report_date, "families": families}
+    await _record_financial_freshness(db, result)
+    await db.commit()
+    return result
 
 
 async def financial_data_update(db: AsyncSession | None = None) -> dict:

@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 import core.market_sync as ms
 from core.market_sync import market_data_update
-from market.models import StockPrice
+from market.models import DataFreshness, StockPrice
 
 # The snapshot fetch + index-date fetch hit Sina over HTTP — never in tests.
 pytestmark = pytest.mark.asyncio
@@ -83,7 +83,7 @@ class _FakeClient:
         return _FakeResponse(self._index_text)
 
 
-async def _run_update(monkeypatch, target_date: str, test_session) -> dict:
+async def _run_update(monkeypatch, target_date: str | None, test_session) -> dict:
     import contextlib
 
     fake = _FakeClient(f"{'x' * 10} 2026-11-30 {'y' * 10}")
@@ -92,7 +92,7 @@ async def _run_update(monkeypatch, target_date: str, test_session) -> dict:
     monkeypatch.setattr(ms, "httpx", types.SimpleNamespace(AsyncClient=lambda **kwargs: fake))
 
     async def _fake_latest(client):
-        return dt.date.fromisoformat(target_date)
+        return dt.date.fromisoformat(target_date) if target_date else None
 
     monkeypatch.setattr(ms, "_latest_trading_date", _fake_latest)
 
@@ -408,3 +408,89 @@ async def test_fetch_snapshot_derives_outstanding_share_from_nmc():
 
     assert rows[0]["ticker"] == "600519"
     assert rows[0]["outstanding_share"] == pytest.approx(13500 * 1e4 / 10.8)
+
+
+async def _market_freshness(session) -> DataFreshness | None:
+    return (
+        await session.execute(
+            select(DataFreshness).where(
+                DataFreshness.ticker == "__MARKET__",
+                DataFreshness.data_type == "prices",
+            )
+        )
+    ).scalar_one_or_none()
+
+
+async def test_ok_update_writes_market_freshness(test_session, monkeypatch):
+    """日更成功写市场级 freshness：ticker=__MARKET__ / prices，ok + record_count。"""
+    await _seed_stale_normal_bars(test_session)
+
+    result, _ = await _run_update(monkeypatch, "2026-11-30", test_session)
+
+    assert result["status"] == "ok"
+    row = await _market_freshness(test_session)
+    assert row is not None
+    assert row.status == "ok"
+    assert row.record_count == result["rows"]
+    assert row.error_message is None
+
+
+async def test_up_to_date_writes_freshness_ok(test_session, monkeypatch):
+    """目标日已覆盖（up_to_date）：数据仍然新鲜，记 ok + 0 行。"""
+    await _seed(test_session, [_bar("600519", dt.date(2026, 11, 30))])
+
+    result, _ = await _run_update(monkeypatch, "2026-11-30", test_session)
+
+    assert result["status"] == "up_to_date"
+    row = await _market_freshness(test_session)
+    assert row is not None
+    assert row.status == "ok"
+    assert row.record_count == 0
+
+
+async def test_empty_snapshot_records_freshness_error(test_session, monkeypatch):
+    await _seed_stale_normal_bars(test_session)
+
+    async def _empty(client):
+        return []
+
+    monkeypatch.setattr(ms, "_fetch_snapshot", _empty)
+
+    result, _ = await _run_update(monkeypatch, "2026-11-30", test_session)
+
+    assert result["status"] == "skipped"
+    assert result["reason"] == "empty_snapshot"
+    row = await _market_freshness(test_session)
+    assert row is not None
+    assert row.status == "error"
+    assert "empty_snapshot" in (row.error_message or "")
+
+
+async def test_no_trading_date_records_freshness_error(test_session, monkeypatch):
+    await _seed_stale_normal_bars(test_session)
+
+    result, _ = await _run_update(monkeypatch, None, test_session)
+
+    assert result == {"status": "skipped", "reason": "no_trading_date"}
+    row = await _market_freshness(test_session)
+    assert row is not None
+    assert row.status == "error"
+    assert "no_trading_date" in (row.error_message or "")
+
+
+async def test_fetch_failure_records_freshness_error_and_raises(test_session, monkeypatch):
+    """采集异常：先落 freshness error，再把异常抛给调度审计。"""
+    await _seed_stale_normal_bars(test_session)
+
+    async def _boom(client):
+        raise RuntimeError("sina down")
+
+    monkeypatch.setattr(ms, "_fetch_snapshot", _boom)
+
+    with pytest.raises(RuntimeError, match="sina down"):
+        await _run_update(monkeypatch, "2026-11-30", test_session)
+
+    row = await _market_freshness(test_session)
+    assert row is not None
+    assert row.status == "error"
+    assert "sina down" in (row.error_message or "")

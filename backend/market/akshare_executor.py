@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json as _json
 import os as _os
 import re as _re
 import subprocess as _sp
@@ -39,17 +40,53 @@ def build_akshare_env(ticker: str) -> dict[str, str]:
     return {"TICKER": ticker}
 
 
-def run_akshare(code: str, env_args: dict[str, str] | None = None, timeout: int = 60) -> str | None:
-    """Run akshare Python code in akshare_mcp venv and return stdout.
+# akshare 子进程公共头 — 2026-10-22 东财风控三连：
+# ① 无浏览器 UA 的请求直接断连 → 打默认 UA
+# ② clash 代理对东财域名断连 → NO_PROXY 直连
+# ③ 连续分页请求会被掐连接 → urllib3 Retry 自动重试兜底
+AKSHARE_PROLOGUE = (
+    "import os\n"
+    "os.environ['NO_PROXY'] = '*'\n"
+    "for _k in ('HTTP_PROXY','HTTPS_PROXY','http_proxy','https_proxy','ALL_PROXY','all_proxy'):\n"
+    "    os.environ.pop(_k, None)\n"
+    "import socket\n"
+    "_orig_gai = socket.getaddrinfo\n"
+    "socket.getaddrinfo = lambda *a, **k: "
+    "[r for r in _orig_gai(*a, **k) if r[0] == socket.AF_INET]\n"
+    "import requests\n"
+    "from requests.adapters import HTTPAdapter\n"
+    "from urllib3.util.retry import Retry\n"
+    "_orig_send = HTTPAdapter.send\n"
+    "def _send_with_ua(self, request, *a, **k):\n"
+    "    request.headers.setdefault('User-Agent', "
+    "'Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 Chrome/120 Safari/537.36')\n"
+    "    return _orig_send(self, request, *a, **k)\n"
+    "HTTPAdapter.send = _send_with_ua\n"
+    "_retry = Retry(total=4, backoff_factor=1.5, "
+    "status_forcelist=[502, 503, 504], allowed_methods=None)\n"
+    "_orig_init = HTTPAdapter.__init__\n"
+    "def _init_with_retry(self, *a, **k):\n"
+    "    k.setdefault('max_retries', _retry)\n"
+    "    return _orig_init(self, *a, **k)\n"
+    "HTTPAdapter.__init__ = _init_with_retry\n"
+)
 
-    ``env_args`` values are exported to the child as ``AKSHARE_<KEY>``
-    environment variables — never embedded in ``code``.
-    ``timeout`` 默认 60s；全市场批量采集等重任务可调大。
+
+def _run_subprocess(
+    code: str, env_args: dict[str, str] | None, timeout: int
+) -> tuple[str | None, str | None]:
+    """执行 akshare 子进程（全仓库唯一 `subprocess.run` 入口）。
+
+    返回 ``(stdout, error)``：成功时 error 为 None；任何失败（未配置目录、
+    非零退出、超时/启动异常）都记录 warning 并返回错误描述，由上层选择
+    返回 None 或抛 RuntimeError。
     """
     akshare_mcp_dir = _os.getenv("AKSHARE_MCP_DIR") or settings.AKSHARE_MCP_DIR
     if not akshare_mcp_dir:
-        logger.warning("  [akshare] AKSHARE_MCP_DIR not configured — subprocess layer disabled")
-        return None
+        msg = "AKSHARE_MCP_DIR not configured — subprocess layer disabled"
+        logger.warning("  [akshare] %s", msg)
+        return None, msg
     # 继承完整环境（Windows 下裁剪环境会破坏 Winsock 初始化），仅覆盖必要项
     env = _os.environ.copy()
     env["NO_PROXY"] = "localhost,127.0.0.0/8,::1"
@@ -68,17 +105,47 @@ def run_akshare(code: str, env_args: dict[str, str] | None = None, timeout: int 
             timeout=timeout,
             env=env,
         )
-        if result.returncode != 0:
-            logger.warning(
-                "  [akshare] 子进程失败 rc=%s stderr_tail=%s",
-                result.returncode,
-                (result.stderr or "")[-300:],
-            )
-            return None
-        return result.stdout
     except Exception as e:
-        logger.warning("  [akshare] run_akshare 子进程启动异常: %s", e)
+        logger.warning("  [akshare] 子进程执行异常: %s", e)
+        return None, f"akshare 子进程执行异常: {e}"
+    if result.returncode != 0:
+        stderr_tail = (result.stderr or "")[-300:]
+        logger.warning(
+            "  [akshare] 子进程失败 rc=%s stderr_tail=%s",
+            result.returncode,
+            stderr_tail,
+        )
+        return None, f"akshare 子进程失败: {stderr_tail}"
+    return result.stdout, None
+
+
+def run_akshare(code: str, env_args: dict[str, str] | None = None, timeout: int = 60) -> str | None:
+    """Run akshare Python code in akshare_mcp venv and return stdout (None on failure).
+
+    ``env_args`` values are exported to the child as ``AKSHARE_<KEY>``
+    environment variables — never embedded in ``code``.
+    ``timeout`` 默认 60s；全市场批量采集等重任务可调大。
+    """
+    stdout, _error = _run_subprocess(code, env_args, timeout)
+    return stdout
+
+
+def run_akshare_payload(
+    code: str,
+    env_args: dict[str, str] | None = None,
+    timeout: int = 180,
+) -> dict | list | None:
+    """执行子进程并解析 ``__R__:`` 后的 JSON payload。
+
+    失败（未配置/非零退出/超时）统一抛 ``RuntimeError``；无 ``__R__:`` 标记
+    返回 None（与历史 ``screener.ingest._run_child`` 行为一致）。
+    """
+    stdout, error = _run_subprocess(code, env_args, timeout)
+    if error is not None:
+        raise RuntimeError(error)
+    if stdout is None or "__R__:" not in stdout:
         return None
+    return _json.loads(stdout.split("__R__:", 1)[1])
 
 
 def tx_symbol(ticker: str) -> str:

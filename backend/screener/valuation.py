@@ -19,36 +19,26 @@ from __future__ import annotations
 
 from market.domain import FinancialMetricEntry
 from screener.periods import PERIOD_RANK, period_key
+from screener.registry import derived_inputs, derived_metrics
 
-VALUATION_METRICS: frozenset[str] = frozenset({"pe", "pb", "ps", "peg", "fcf_yield"})
-VALUATION_INPUTS: frozenset[str] = frozenset(
-    {
-        "net_income",
-        "revenue",
-        "total_assets",
-        "total_liabilities",
-        "net_income_growth",
-        "fcff",
-    }
-)
-QUALITY_METRICS: frozenset[str] = frozenset({"cfo_to_ni", "cfo_to_revenue", "accrual_ratio"})
-QUALITY_INPUTS: frozenset[str] = frozenset(
-    {"operating_cash_flow", "net_income", "revenue", "total_assets"}
-)
-BANK_METRICS: frozenset[str] = frozenset({"npl_ratio"})
-BANK_INPUTS: frozenset[str] = frozenset({"non_performing_loan", "gross_loans"})
+VALUATION_METRICS: frozenset[str] = derived_metrics("valuation")
+QUALITY_METRICS: frozenset[str] = derived_metrics("quality")
+BANK_METRICS: frozenset[str] = derived_metrics("bank")
+
+
+def _inputs_of(metrics: frozenset[str]) -> frozenset[str]:
+    return frozenset().union(*(derived_inputs(metric) for metric in metrics))
+
+
+VALUATION_INPUTS: frozenset[str] = _inputs_of(VALUATION_METRICS)
+QUALITY_INPUTS: frozenset[str] = _inputs_of(QUALITY_METRICS)
+BANK_INPUTS: frozenset[str] = _inputs_of(BANK_METRICS)
 
 _VALUATION_INPUT_MAP: dict[str, frozenset[str]] = {
-    "pe": frozenset({"net_income"}),
-    "pb": frozenset({"total_assets", "total_liabilities"}),
-    "ps": frozenset({"revenue"}),
-    "peg": frozenset({"net_income", "net_income_growth"}),
-    "fcf_yield": frozenset({"fcff"}),
+    metric: derived_inputs(metric) for metric in VALUATION_METRICS
 }
 _QUALITY_INPUT_MAP: dict[str, frozenset[str]] = {
-    "cfo_to_ni": frozenset({"operating_cash_flow", "net_income"}),
-    "cfo_to_revenue": frozenset({"operating_cash_flow", "revenue"}),
-    "accrual_ratio": frozenset({"operating_cash_flow", "net_income", "total_assets"}),
+    metric: derived_inputs(metric) for metric in QUALITY_METRICS
 }
 
 _PERIOD_ANNUALIZE = {1: 4.0, 2: 2.0, 3: 4.0 / 3.0, 4: 1.0}
@@ -186,11 +176,6 @@ def derive_bank_metrics(entries: list[FinancialMetricEntry]) -> dict[str, float 
 def required_data_metrics(rule_metrics: set[str]) -> set[str]:
     """规则里出现派生指标时，精确追加计算它们所需的底层财务指标。"""
     metrics = set(rule_metrics)
-    extra: set[str] = set()
-    for metric in metrics & VALUATION_METRICS:
-        extra |= _VALUATION_INPUT_MAP[metric]
-    for metric in metrics & QUALITY_METRICS:
-        extra |= _QUALITY_INPUT_MAP[metric]
-    if metrics & BANK_METRICS:
-        extra |= BANK_INPUTS
-    return (metrics - VALUATION_METRICS - QUALITY_METRICS - BANK_METRICS) | extra
+    derived = metrics & derived_metrics()
+    extra = set().union(*(derived_inputs(metric) for metric in derived)) if derived else set()
+    return (metrics - derived) | extra

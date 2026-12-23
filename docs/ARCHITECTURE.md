@@ -29,7 +29,7 @@ flowchart TD
     SC --> MK
 
     subgraph CORE["core 基础设施（地基，无业务语义）"]
-        SCH["scheduler（4 个 job）<br/>行情 18:00 / 财务 3:15 / 选股 16:30<br/>前瞻跟踪 8:00"]
+        SCH["scheduler（2 个 cron）<br/>daily_pipeline 18:00<br/>outcomes_backfill 8:00"]
         BG["spawn_bg 后台协程<br/>（任务队列已退役）"]
         EVT["event_log 只写审计"]
         ADP["adapters: cache（Redis）"]
@@ -87,12 +87,13 @@ core（地基，无业务语义）
 | `config.py` | pydantic-settings，读 `backend/.env`（无任何 LLM/embedding/Qdrant 变量） |
 | `database.py` | 异步引擎 + `get_db` / `managed_session` |
 | `container.py` | DI 容器（懒加载单例） |
-| `scheduler.py` | APScheduler 4 个 job：market_data_update（18:00）、financial_data_update（3:15）、screener_schedule（16:30）、outcomes_backfill（8:00） |
+| `scheduler.py` | APScheduler 2 个 cron job：`daily_pipeline`（统一日更管道，18:00）、`outcomes_backfill`（8:00）；子步骤保留手动入口 |
 | `background.py` | 进程内后台协程 `spawn_bg`（fire-and-forget，强引用防 GC）——选股触发的统一后台执行路径 |
 | `event_log.py` | `core.event_log` 只写审计（never update/delete），记录 screener.triggered/completed/failed |
 | `event_service.py` | EventLogger 写入（查询/清理 API 已随七次简化删除） |
-| `financial_sync.py` / `market_sync.py` | 定时数据采集（SAVEPOINT 隔离） |
-| `screener_schedule.py` | 定时选股（默认跑 financial,value；失败仅 logger.error，无推送） |
+| `data_pipeline.py` | 统一日更管道：行情日更 → 财务刷新 → freshness → 定时选股（行情失败/跳过则中止，异常交调度审计） |
+| `financial_sync.py` / `market_sync.py` | 定时数据采集（SAVEPOINT 隔离）；写市场级 `data_freshness`（`__MARKET__` / `prices`、`financials`） |
+| `screener_schedule.py` | 定时选股（管道阶段/可独立调用，默认跑 financial,value；失败仅 logger.error，无推送） |
 | `adapters/` | cache（Redis）；embedding / reranker / vector_store / pdf_parser 已随三模块下线删除（2026-12-22） |
 | `proxy_cleanup.py` | 启动前剥离代理环境变量（否则 httpx 打不通本地服务） |
 
@@ -103,7 +104,7 @@ core（地基，无业务语义）
 ```mermaid
 flowchart LR
     A["① 规则组装<br/>compose.py: 8 套内置预设（5 启用 / 3 禁用）<br/>quant/qualitative/fact 三通道"] --> B["② 股票池卫生<br/>ST/退市/停牌/低换手/小市值"]
-    B --> C["③ 量化初筛<br/>48 指标 × 预设评估<br/>行业隔离 + 单行业上限"]
+    B --> C["③ 量化初筛<br/>48 指标（registry.py）× 预设评估<br/>行业隔离 + 单行业上限"]
     C --> D["④ 事实检查（确定性）<br/>cash_coverage /<br/>receivable_divergence /<br/>inventory_divergence / goodwill_ratio<br/>fail→reject / not_found→insufficient"]
     D --> E["⑤ 判定落库<br/>确定性 ScreenerJudgement<br/>逐只幂等"]
     E --> F["⑥ 三段报告（Markdown）<br/>筛选→事实检查→不推荐原因<br/>+较上一轮对比 + 回测徽标"]
@@ -114,7 +115,7 @@ POST /api/v1/screener/runs（mode 必须为 presets）
   │
   ├─① 规则组装     compose.py：8 套只读内置预设 → quant_rules / qualitative / fact_checks 三通道（纯函数，零 LLM）
   ├─② 股票池卫生   ST/*ST/退市/停牌/低换手/小市值过滤（pool.py）
-  ├─③ 量化初筛     48 指标（估值 TTM/现金流质量/因子深度/银行保险专属）× 命中预设评估
+  ├─③ 量化初筛     48 指标（registry.py 注册表；估值 TTM/现金流质量/因子深度/银行保险专属）× 命中预设评估
   │               行业隔离（工业预设排金融股；金融预设只看对应子行业）
   │               单行业上限（SCREENER_MAX_PER_INDUSTRY）
   ├─④ 事实检查     fact_checks.py 四项纯财务检查（确定性）：
@@ -142,8 +143,9 @@ POST /api/v1/screener/runs（mode 必须为 presets）
 
 ### 4.3 定时任务
 
-- 工作日 16:30 自动按 `SCREENER_SCHEDULE_PRESETS`（默认 `financial,value`——回测验证过的两套）筛选 → 报告落盘 → `latest-report` 指针更新
-- 失败仅 `logger.error`（Webhook 推送已删）；`GET /screener/schedule` 可查状态、`POST /schedule/run` 手动触发
+- 统一日更管道 `daily_pipeline`（工作日 18:00，`DAILY_PIPELINE_SCHEDULE`）：行情日更 → 财务刷新 → 写市场级 `data_freshness` → 按 `SCREENER_SCHEDULE_PRESETS`（默认 `financial,value`——回测验证过的两套）筛选 → 报告落盘 → `latest-report` 指针更新；不再依赖 16:30/18:00 墙钟错序
+- 行情日更失败/跳过时中止管道并把异常交调度审计（`job_failed`）；财务单族失败已隔离（freshness 记 error）不阻断选股
+- 子步骤可手动触发：`POST /api/v1/scheduler/run/{market_data_update|financial_data_update|screener_schedule}`；`GET /screener/schedule` 可查状态、`POST /schedule/run` 手动触发选股；失败仅 `logger.error`（Webhook 推送已删）
 
 ### 4.4 关键设计约束
 
@@ -170,13 +172,16 @@ POST /api/v1/screener/runs（mode 必须为 presets）
 
 - **定量层**：Market 中心是数字唯一事实源——所有数字来自 `market` schema（akshare 采集）
 - **定性层**：已下线——原 Document/Knowledge 与审计意见/诉讼检查随 2026-12-22 三模块下线删除；事实检查仅剩财务类四项
+- **指标注册表**：指标元数据、快照字段、派生依赖与计算组统一由 `screener/registry.py` 注册（种子、`SNAPSHOT_FIELDS`、`valuation` 派生集合、数据质量覆盖指标均从它派生）
 
 ### 5.3 数据采集链
 
 - 全市场快照：新浪 `Market_Center` 分页（东财风控应对）；日更写 OHLCV + 用 `settlement` 精确回填 `adjusted_close` + 从 `nmc/trade` 反推 `outstanding_share`
 - 历史日线：新浪 `stock_zh_a_daily`（不复权 + hfq 因子 + 流通股本），整表重建走 `screener/price_staging.py` + `tools/rebuild_price_table.py`；57 只退市票用腾讯 `stock_zh_a_hist_tx` 重建
 - 财务三表：业绩/资产负债/现金流（市场级一次调用，~5000 只/期）
-- F10 主要指标：ROIC/FCFF/流动速动/周转/成长率
+- 指标元数据、依赖与分类统一由 `screener/registry.py` 注册（种子、快照字段、派生集合、数据质量覆盖均从它派生）
+- 采集执行器：全仓唯一 akshare 子进程入口 `market/akshare_executor.py`（`run_akshare` 返回 stdout/None，`run_akshare_payload` 解析 `__R__:` JSON 并失败抛 `RuntimeError`；`AKSHARE_PROLOGUE` 反风控头），`screener/ingest.py` 与 `backtest_data.py` 共用，不再有第二套 `subprocess.run`
+- 数据保鲜：全市场日更/财务刷新写 `data_freshness`（`ticker=__MARKET__`，`data_type=prices|financials`；成功 `ok` + record_count，失败 `error` + error_message）
 - 行业：申万一级为主 + `stock_industry_history`（申万分类历史，按计入日期）；新浪补缺
 - 上市/退市日期：沪深交易所名录（`stock_listing`）
 - 基准：沪深300全收益 H00300（中证官方 TRI）
@@ -221,7 +226,8 @@ src/
 | 2026-11-27 九次简化 | ingest_single_company 单只报表补采链删除（连锁 4 个 fetch/parse 死函数）、knowledge 只读查询路由删除（service 保留供内部检索）、3 个零引用脚本删除、前端 useDelete/useIngestFinancials 死钩子删除 | fb25e04..e698c57 |
 | 2026-12-14~16 价表重灌与可信度修复 | WP-C 价表整表重建换名（13.6M 行）；Stage 2 八项（双口径/覆盖率闸门/日更复权回填/逐日流通股本/票池本地化/H00300/起始日闸门/冗余索引清理）；评审 5 项（市值口径拆分/outcomes 本地化/回测卫生过滤+上市日期+退市票重建/行业历史化/清理遗留表与 UUIDMixin 冗余索引） | 58c3127..0482d24 |
 | 2026-12-22 三模块下线 | **company / document / knowledge 模块代码、schema 与表删除**；审计意见/诉讼检查、数据覆盖矩阵、Qdrant 容器与 embedding/Ollama 等依赖移除；市场搜索与数据质量改查 `market.stock_listing`；知识库工具归档 `tools/archive/` | 8b47300 + 本次 |
-| 2026-12-23 S1 简化 | 删除质押快照链路与质押事实检查；删除行业相对排名；预设组合仅保留 union；删除 earnings_yield_spread 指标与国债实时拉取；清理死代码/未用依赖/配置/仓库垃圾；`_PERIOD_RANK` 收敛到 `screener/periods.py` | 本次 |
+| 2026-12-23 S1 简化 | 删除质押快照链路与质押事实检查；删除行业相对排名；预设组合仅保留 union；删除 earnings_yield_spread 指标与国债实时拉取；清理死代码/未用依赖/配置/仓库垃圾；`_PERIOD_RANK` 收敛到 `screener/periods.py` | 41a4942 |
+| 2026-12-23 S2 去重与统一 | 指标注册表 `screener/registry.py` 单一事实源；合并两套 akshare 子进程执行器；统一日更管道（日更 → freshness → 选股）替代三个独立 cron | 本次 |
 
 > 七次简化设计：`2026-11-26-infra-deadlink-cleanup-design.md`（S1.3 DI getter 勘察结论：10/10 均有消费方，无可删）。八/九次：`2026-11-27-eighth-simplify-residual-design.md`、`2026-11-27-ninth-simplify-deadcode-design.md`。
 
@@ -235,4 +241,4 @@ src/
 2. **2013 年前旧行业代码未映射**：`stock_industry_history` 88.7% 有行业名，旧代码回退当前行业（轻微前视）
 3. **A+H 股流通市值低估 10~20%**：市值口径用流通 A 股股本，已拍板接受
 4. **估值规则分位数化**：硬编码绝对阈值（pe<25）改为行业分位数（可基于 `market.stock_industry` + 财务数据自行计算，原 `industry_ranking` 模块已在 S1 删除）
-5. **数据源单点**：财务依赖东财；akshare 子进程无超时控制（曾两次挂死，建议改 httpx 直连）
+5. **数据源单点**：财务依赖东财；akshare 子进程已统一入口（`market/akshare_executor.py`）并带超时（默认 60s，重任务 300~420s），但数据源仍为单点，失败由上层降级/记 freshness error

@@ -40,9 +40,9 @@ Market（数字唯一事实源） → Screener（确定性筛选）
 
 **前瞻跟踪闭环（2026-12-02，T1）**：每轮 run 的推荐落 `screener.run_outcomes`（run_id/criteria_hash/推荐价），`screener/outcomes.py` 的 `compute_outcome` 纯函数按 asof 计算 1/3/6 个月实际收益（本地 `market.stock_prices.adjusted_close`，与回测同源同口径；停牌 30 天容忍期内冻结、退市按真实价实记；基准 H00300 全收益）；`outcomes_backfill` 定时任务工作日 8:00（`OUTCOMES_BACKFILL_SCHEDULE`）回填到期 outcome，未到期不产行。报告与运行页据此展示历史命中率——用真实结果验证预设，替代已删除的表现快照模块。
 
-**presets**：预设标准库驱动，零 LLM 翻译。指标定义在 `screener/seeds.py`（标准化指标 + 8 套内置预设，5 启用 / 3 回测证伪禁用，只读；2026-12-02 红旗/分红 6 指标扩充，分红两指标仅注册口径未挂规则）。**2026-11-25 起预设全部只读化**（含自建预设；规则改动走种子脚本重灌），触发时传 `preset_ids`（组合方式固定 union），规则纯确定性组装（`compose.py`），报告标注每只候选命中的预设（`[预设名]` 前缀 + snapshot `hits`/`presets`）。**2026-11-26 起预设带证据分层**：8 个内置预设各带 `evidence {grade: verified/neutral/failed, note}`（静态元数据在 `screener/seeds.py` 的 `PRESET_EVIDENCE`，不入库），报告预设标注 grade 徽标与回测证据行。
+**presets**：预设标准库驱动，零 LLM 翻译。指标定义在 `screener/registry.py`（单一事实源：元数据、快照字段、派生依赖与计算组；`seeds.py::BUILTIN_METRICS` 由它生成并写入 `metric_defs` 表，`GET /screener/metrics` 读取该表；48 条标准化指标（`registry.metric_definitions()` 派生） + 8 套内置预设，5 启用 / 3 回测证伪禁用，只读；2026-12-02 红旗/分红 6 指标扩充，分红两指标仅注册口径未挂规则）。**2026-11-25 起预设全部只读化**（含自建预设；规则改动走种子脚本重灌），触发时传 `preset_ids`（组合方式固定 union），规则纯确定性组装（`compose.py`），报告标注每只候选命中的预设（`[预设名]` 前缀 + snapshot `hits`/`presets`）。**2026-11-26 起预设带证据分层**：8 个内置预设各带 `evidence {grade: verified/neutral/failed, note}`（静态元数据在 `screener/seeds.py` 的 `PRESET_EVIDENCE`，不入库），报告预设标注 grade 徽标与回测证据行。
 
-估值与质量指标由 `screener/valuation.py` 即时派生：PE/PS 优先 TTM（上年年报 + 本期累计 − 上年同期；历史期缺失回退单期年化），PB = 市值 / (总资产−总负债)；盈利质量 = TTM 经营现金流/净利润、TTM 经营现金流/营收、应计比率；PEG = PE / 净利同比，FCF 收益率 = FCFF / 总市值。F10 主要指标另提供 ROIC、利息保障倍数、现金比率、FCFF、现金流/营业利润、实际税率、有息负债率。历史期可用 `tools/backfill_financial_periods.py` 回补。财务数据由 `core/financial_sync.py` 在工作日 3:15 定时刷新（`FINANCIAL_DATA_SCHEDULE`）。
+估值与质量指标由 `screener/valuation.py` 即时派生：PE/PS 优先 TTM（上年年报 + 本期累计 − 上年同期；历史期缺失回退单期年化），PB = 市值 / (总资产−总负债)；盈利质量 = TTM 经营现金流/净利润、TTM 经营现金流/营收、应计比率；PEG = PE / 净利同比，FCF 收益率 = FCFF / 总市值。F10 主要指标另提供 ROIC、利息保障倍数、现金比率、FCFF、现金流/营业利润、实际税率、有息负债率。历史期可用 `tools/backfill_financial_periods.py` 回补。行情日更（`core/market_sync.py`）与财务刷新（`core/financial_sync.py`）由统一日更管道 `core/data_pipeline.py` 在工作日 18:00（`DAILY_PIPELINE_SCHEDULE`）按序执行，各自写市场级 `data_freshness`（`ticker=__MARKET__`，`data_type=prices` / `financials`；成功 `ok` + 条数，失败 `error` + 原因）。
 
 股票池入口统一做风险卫生过滤：ST/*ST/退市、停牌/无行情、换手率低于 `SCREENER_MIN_TURNOVER`、总市值低于 `SCREENER_MIN_MARKET_CAP`；报告附「股票池卫生过滤」统计。
 
@@ -64,9 +64,9 @@ Market（数字唯一事实源） → Screener（确定性筛选）
 
 ### 定时筛选（2026-10-24；日报/Webhook 已删除）
 
-`core/screener_schedule.py` 在工作日 16:30（收盘后）按 `SCREENER_SCHEDULE_PRESETS`（默认 `financial,value`，2026-11-26 起）依次运行预设；已有进行中的 run 时跳过。变化日报与失败告警 Webhook 已随三次简化删除；报告尾部改为「较上一轮」轮次对比。
+`core/screener_schedule.py` 作为统一日更管道（`core/data_pipeline.py::run_daily_pipeline`，工作日 18:00，`DAILY_PIPELINE_SCHEDULE`）的最终阶段，在行情日更与财务刷新完成后按 `SCREENER_SCHEDULE_PRESETS`（默认 `financial,value`，2026-11-26 起）依次运行预设；已有进行中的 run 时跳过；函数保留可独立调用。变化日报与失败告警 Webhook 已随三次简化删除；报告尾部改为「较上一轮」轮次对比。
 
-**调度状态与手动运行（2026-10-24）**：`GET /api/v1/screener/schedule` 返回 cron、定时预设、下次运行时间；`POST /api/v1/screener/schedule/run` 后台执行一轮定时选股（不阻塞 HTTP，重复提交返回 409）。前端选股页「定时任务」卡片展示这些信息并提供「立即运行定时选股」。调度配置本身仍来自环境变量（`SCREENER_SCHEDULE` / `SCREENER_SCHEDULE_PRESETS`），UI 只读。
+**调度状态与手动运行（2026-10-24）**：`GET /api/v1/screener/schedule` 返回 cron、定时预设、下次运行时间（`job` 指向管道任务 `daily_pipeline`）；`POST /api/v1/screener/schedule/run` 后台执行一轮定时选股（不阻塞 HTTP，重复提交返回 409）。前端选股页「定时任务」卡片展示这些信息并提供「立即运行定时选股」。调度配置本身仍来自环境变量（`DAILY_PIPELINE_SCHEDULE` / `SCREENER_SCHEDULE_PRESETS`），UI 只读。
 
 ### 确定性结论（2026-11-25）
 
@@ -82,7 +82,7 @@ Market（数字唯一事实源） → Screener（确定性筛选）
 
 **加入自选（已删除，2026-11-25）**：`POST /runs/{run_id}/watchlist`（自选推送）与 `GET /runs/{id}/export`（CSV 导出）已随三次简化删除。
 
-**数据采集（2026-10-22 东财风控后）**：全市场快照走新浪 `Market_Center` 分页接口；财务三表均为市场级一次调用——业绩报表 `stock_yjbb_em`（含 eps/营收同比/净利同比）、资产负债表 `stock_zcfz_em`（2026-12-02 起扩货币资金/应收账款/存货三个明细字段，供红旗增速检查）、现金流量表 `stock_xjll_em`，全部经 `_AKSHARE_PROLOGUE` 反风控头（浏览器 UA + 直连 + IPv4 + urllib3 重试）。流动/速动比率、资产/存货/应收周转率、eps 与成长率另走东财 F10 主要指标 `RPT_F10_FINANCE_MAINFINADATA`（`LD`/`SD`/`TOAZZL`/`CHZZL`/`YSZKZZL`），分页 500/页、只保留 A 股前缀。**2026-12-02 新增**：商誉专题 `stock_sy_em`（直给「商誉占净资产比例」**小数**，入库 ×100 归一；只含有商誉公司，无商誉公司由 `ingest_marketwide_sy` 按同报告期 zcfz 差集补 0）；分红送转 `stock_fhps_em`（**年度**报告期，股息率小数 ×100、分红率由每 10 股派现/EPS 推算，回填脚本 `tools/backfill_red_flag_data.py` 扩展）。
+**数据采集（2026-10-22 东财风控后；2026-12-23 S2 统一执行器）**：全市场快照走新浪 `Market_Center` 分页接口；财务三表均为市场级一次调用——业绩报表 `stock_yjbb_em`（含 eps/营收同比/净利同比）、资产负债表 `stock_zcfz_em`（2026-12-02 起扩货币资金/应收账款/存货三个明细字段，供红旗增速检查）、现金流量表 `stock_xjll_em`，全部经统一执行器 `market/akshare_executor.py` 的 `AKSHARE_PROLOGUE` 反风控头（浏览器 UA + 直连 + IPv4 + urllib3 重试；`screener/ingest.py` 以 `_AKSHARE_PROLOGUE` 别名兼容既有工具）。流动/速动比率、资产/存货/应收周转率、eps 与成长率另走东财 F10 主要指标 `RPT_F10_FINANCE_MAINFINADATA`（`LD`/`SD`/`TOAZZL`/`CHZZL`/`YSZKZZL`），分页 500/页、只保留 A 股前缀。**2026-12-02 新增**：商誉专题 `stock_sy_em`（直给「商誉占净资产比例」**小数**，入库 ×100 归一；只含有商誉公司，无商誉公司由 `ingest_marketwide_sy` 按同报告期 zcfz 差集补 0）；分红送转 `stock_fhps_em`（**年度**报告期，股息率小数 ×100、分红率由每 10 股派现/EPS 推算，回填脚本 `tools/backfill_red_flag_data.py` 扩展）。
 
 ### 选股数据底座与预设评估（2026-10-25）
 
@@ -176,9 +176,7 @@ PYTHONPATH=. alembic current / history                 # 查看
 | 外部数据源 | `AKSHARE_MCP_DIR` | /home/wsm/codes/akshare_mcp 等 | 机器相关 |
 | | `AKSHARE_CLOUD_MCP_URL` | 留空禁用 | — |
 | 调度器 | `SCHEDULER_ENABLED` | **true** | — |
-| | `MARKET_DATA_SCHEDULE` | `0 18 * * 1-5` | — |
-| | `FINANCIAL_DATA_SCHEDULE` | `15 3 * * 1-5` | — |
-| | `SCREENER_SCHEDULE` | `30 16 * * 1-5` | — |
+| | `DAILY_PIPELINE_SCHEDULE` | `0 18 * * 1-5`（统一日更管道，替代原 `MARKET_DATA_SCHEDULE` / `FINANCIAL_DATA_SCHEDULE` / `SCREENER_SCHEDULE`） | — |
 | | `OUTCOMES_BACKFILL_SCHEDULE` | `0 8 * * 1-5` | — |
 | | `SCREENER_SCHEDULE_PRESETS` | `financial,value`（逗号分隔 style_tag，2026-11-26 起） | — |
 | 回测 | `BACKTEST_COMMISSION_RATE` | 0.0003（单边万三） | — |
@@ -195,13 +193,13 @@ PYTHONPATH=. alembic current / history                 # 查看
 
 ## 外部 MCP 数据源
 
-- **akshare**：`market/akshare_executor.py` 调用外部 `akshare_mcp` venv（`AKSHARE_MCP_DIR`），子进程直连 Tencent/Sina/Eastmoney 数据源；价格/财务/估值三条采集链均无外部数据库依赖，可配云端 MCP 兜底（`AKSHARE_CLOUD_MCP_URL`，留空禁用）
+- **akshare**：`market/akshare_executor.py` 调用外部 `akshare_mcp` venv（`AKSHARE_MCP_DIR`），是**全仓库唯一** akshare 子进程执行入口：`run_akshare` 返回 stdout（失败/未配置返回 None），`run_akshare_payload` 解析 `__R__:` 后的 JSON payload（未配置/非零退出/异常抛 `RuntimeError`，无标记返回 None）；`screener/ingest.py::_run_child` 保留为委托统一入口的兼容薄封装（工具脚本仍按此名调用），`backtest_data.py` 直接调用统一入口。子进程直连 Tencent/Sina/Eastmoney 数据源；价格/财务/估值三条采集链均无外部数据库依赖，可配云端 MCP 兜底（`AKSHARE_CLOUD_MCP_URL`，留空禁用）
 
 ## 后台任务
 
 后台执行为进程内直跑协程（`core/background.py` 的 `spawn_bg`，fire-and-forget）：选股触发经此路径；task_manager 持久任务队列已随七次简化退役（2026-11-26），幂等由 `screener_runs` 唯一索引兜底。
 
-APScheduler 定时任务（`core/scheduler.py`）：`market_data_update`（工作日 18:00）、`financial_data_update`（工作日 3:15，全市场财务三表刷新，三类数据源 SAVEPOINT 隔离）、`screener_schedule`（工作日 16:30，定时选股）、`outcomes_backfill`（工作日 8:00，前瞻跟踪 outcome 回填）。状态见 `GET /api/v1/scheduler/status`。
+APScheduler 定时任务（`core/scheduler.py`）：仅 2 个 cron——`daily_pipeline`（工作日 18:00，`DAILY_PIPELINE_SCHEDULE`，统一日更管道：行情日更 → 财务刷新 → 写市场级 `data_freshness` → 定时选股；替代原 `MARKET_DATA_SCHEDULE` / `FINANCIAL_DATA_SCHEDULE` / `SCREENER_SCHEDULE` 三个独立 cron）、`outcomes_backfill`（工作日 8:00，`OUTCOMES_BACKFILL_SCHEDULE`，前瞻跟踪 outcome 回填）。子步骤 `market_data_update` / `financial_data_update` / `screener_schedule` 仍注册为手动任务（`POST /api/v1/scheduler/run/{job_name}`）。状态见 `GET /api/v1/scheduler/status`。
 
 ## 测试
 

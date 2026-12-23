@@ -75,11 +75,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
 
     # Start scheduler
     if settings.SCHEDULER_ENABLED:
+        from core.data_pipeline import run_daily_pipeline
         from core.financial_sync import financial_data_update
         from core.market_sync import market_data_update
         from core.scheduler import register_job, start_scheduler
         from core.screener_schedule import scheduled_screener_update
 
+        register_job("daily_pipeline", run_daily_pipeline)
+        # 子步骤保留手动入口：POST /api/v1/scheduler/run/{job_name}
         register_job("market_data_update", market_data_update)
         register_job("financial_data_update", financial_data_update)
         register_job("screener_schedule", scheduled_screener_update)

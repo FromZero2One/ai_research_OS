@@ -7,16 +7,14 @@ child's Python source.
 
 from __future__ import annotations
 
-import pytest
-
-pytestmark = pytest.mark.fast
-
 import os
 
 import pytest
 
 from market import akshare_executor
 from market.service import price_service
+
+pytestmark = pytest.mark.fast
 
 MALICIOUS_TICKERS = [
     '600519"; print("PWNED") #',
@@ -102,3 +100,51 @@ class TestRunAkshareEnvIsolation:
         )
         assert out is not None
         assert out.strip() == "600519"
+
+
+class TestRunAksharePayload:
+    """统一执行器 JSON payload 封装：成功解析、无标记 None、失败抛 RuntimeError。"""
+
+    def _patch_run(self, monkeypatch, result=None, run=None):
+        from types import SimpleNamespace
+
+        monkeypatch.setenv("AKSHARE_MCP_DIR", "/tmp/fake-akshare")
+        if run is None:
+            run = lambda *a, **k: SimpleNamespace(**result)  # noqa: E731
+        monkeypatch.setattr(akshare_executor._sp, "run", run)
+
+    def test_parses_json_after_marker(self, monkeypatch):
+        self._patch_run(
+            monkeypatch,
+            result={"returncode": 0, "stdout": 'log line\n__R__:[{"a": 1}]\n', "stderr": ""},
+        )
+        assert akshare_executor.run_akshare_payload("print(1)") == [{"a": 1}]
+
+    def test_no_marker_returns_none(self, monkeypatch):
+        self._patch_run(
+            monkeypatch,
+            result={"returncode": 0, "stdout": "no payload here", "stderr": ""},
+        )
+        assert akshare_executor.run_akshare_payload("print(1)") is None
+
+    def test_nonzero_exit_raises_runtime_error(self, monkeypatch):
+        self._patch_run(
+            monkeypatch,
+            result={"returncode": 2, "stdout": "", "stderr": "boom-trace"},
+        )
+        with pytest.raises(RuntimeError, match="boom-trace"):
+            akshare_executor.run_akshare_payload("print(1)")
+
+    def test_spawn_exception_raises_runtime_error(self, monkeypatch):
+        def _boom(*a, **k):
+            raise OSError("uv not found")
+
+        self._patch_run(monkeypatch, run=_boom)
+        with pytest.raises(RuntimeError, match="uv not found"):
+            akshare_executor.run_akshare_payload("print(1)")
+
+    def test_unconfigured_dir_raises_runtime_error(self, monkeypatch):
+        monkeypatch.delenv("AKSHARE_MCP_DIR", raising=False)
+        monkeypatch.setattr(akshare_executor.settings, "AKSHARE_MCP_DIR", "")
+        with pytest.raises(RuntimeError, match="AKSHARE_MCP_DIR"):
+            akshare_executor.run_akshare_payload("print(1)")

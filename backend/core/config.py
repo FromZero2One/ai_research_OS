@@ -50,9 +50,10 @@ class Settings(BaseSettings):
     SCREENER_MAX_PER_INDUSTRY: int = 8  # 单次候选每个行业上限
 
     SCHEDULER_ENABLED: bool = True
-    MARKET_DATA_SCHEDULE: str = "0 18 * * 1-5"  # Weekdays 18:00 (after close, same-day bars)
-    FINANCIAL_DATA_SCHEDULE: str = "15 3 * * 1-5"  # Weekdays 3:15am (market-wide financials)
-    SCREENER_SCHEDULE: str = "30 16 * * 1-5"  # Weekdays 4:30pm after close
+    # 统一日更管道（工作日 18:00 收盘后）：行情日更 → 财务刷新 → freshness → 选股。
+    # 替代原 MARKET_DATA_SCHEDULE / FINANCIAL_DATA_SCHEDULE / SCREENER_SCHEDULE
+    # 三个独立 cron；子步骤仍可经 /api/v1/scheduler/run/{job_name} 手动触发。
+    DAILY_PIPELINE_SCHEDULE: str = "0 18 * * 1-5"
     # 前瞻跟踪回填：推荐收益到期计算（盘前跑，避开收盘后的数据同步窗口）
     OUTCOMES_BACKFILL_SCHEDULE: str = "0 8 * * 1-5"
     # 默认跑回测验证过的金融价值+深度价值（style_tag 逗号分隔）

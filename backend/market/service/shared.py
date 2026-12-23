@@ -8,6 +8,9 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+# 市场级（全市场同步）freshness 的 ticker 口径；data_type 沿用 prices / financials
+MARKET_FRESHNESS_TICKER = "__MARKET__"
+
 
 async def record_freshness(
     session: AsyncSession,
@@ -15,10 +18,15 @@ async def record_freshness(
     data_type: str,
     record_count: int | None = None,
     status: str = "ok",
+    error_message: str | None = None,
 ) -> None:
-    """记录一次成功采集的新鲜度（只应在真实采集路径调用，读缓存不要调）。"""
+    """记录一次采集的新鲜度（只应在真实采集路径调用，读缓存不要调）。"""
     from market.service.freshness_service import FreshnessService
 
     await FreshnessService(session).record_fetch(
-        ticker, data_type, record_count=record_count, status=status
+        ticker,
+        data_type,
+        record_count=record_count,
+        status=status,
+        error_message=error_message,
     )

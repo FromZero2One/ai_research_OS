@@ -26,6 +26,9 @@ async def test_metric_def_insert_and_query(test_session: AsyncSession):
     assert loaded.name_cn == "测试指标"
     assert loaded.category == "profitability"
     assert loaded.created_at is not None
+    # metric_defs 是种子表（conftest 不逐测 TRUNCATE），用完清理避免污染其它用例
+    await test_session.delete(loaded)
+    await test_session.flush()
 
 
 async def test_criteria_preset_defaults(test_session: AsyncSession):

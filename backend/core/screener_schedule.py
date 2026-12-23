@@ -1,8 +1,11 @@
-"""Scheduled screener run.
+"""Scheduled screener run (daily pipeline stage / manual trigger).
 
-Default schedule runs the quant-only `core` preset daily after close. Configure with:
-  SCREENER_SCHEDULE=30 16 * * 1-5
-  SCREENER_SCHEDULE_PRESETS=core
+Default runs by the unified daily pipeline (core/data_pipeline.py, weekdays
+18:00 after close, DAILY_PIPELINE_SCHEDULE) once market sync + financial
+refresh finish; it can also be called standalone or via the manual trigger
+POST /api/v1/scheduler/run/screener_schedule. Configure with:
+  DAILY_PIPELINE_SCHEDULE=0 18 * * 1-5
+  SCREENER_SCHEDULE_PRESETS=financial,value
 """
 
 from __future__ import annotations
@@ -93,5 +96,3 @@ async def scheduled_screener_update() -> dict:
                 results[tag] = {"status": "failed", "error": str(e)[:300]}
 
     return {"presets": results}
-
-

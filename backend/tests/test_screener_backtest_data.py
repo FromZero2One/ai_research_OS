@@ -793,7 +793,7 @@ class TestFetchIndexDailyTri:
                 {"date": "2024-12-31", "close": 5642.6},
             ]
 
-        monkeypatch.setattr("screener.ingest._run_child", _fake_run_child)
+        monkeypatch.setattr("market.akshare_executor.run_akshare_payload", _fake_run_child)
 
         out = await bd.fetch_index_daily(dt.date(2024, 1, 1), dt.date(2024, 12, 31))
 
@@ -813,7 +813,7 @@ class TestFetchIndexDailyTri:
         def _fake_run_child(code: str, timeout: int = 180):
             raise AssertionError("不应再请求价格指数 sh000300")
 
-        monkeypatch.setattr("screener.ingest._run_child", _fake_run_child)
+        monkeypatch.setattr("market.akshare_executor.run_akshare_payload", _fake_run_child)
 
         # 直接断言请求码里没有 sh000300（用例意图显式化，虽然上面 AssertionError 已兜底）
         assert "sh000300" not in "H00300"

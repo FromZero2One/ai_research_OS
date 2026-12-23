@@ -231,7 +231,9 @@
 - [x] **Step 2:** 后端改动文件统一 ruff：`cd backend && .venv\Scripts\python -m ruff check <changed files>` 与 `ruff format --check <changed files>`。
 - [x] **Step 3:** 全量后端测试：`cd backend && .venv\Scripts\python -m pytest -q`（需 docker Postgres 运行），期望全部通过（历史 2 skipped 可保留）。
 - [x] **Step 4:** 前端构建：`cd frontend && npm run build`，期望成功。
-- [ ] **Step 5:** 汇报改动与验证结果；按项目规范拟提交信息给用户过目后提交（不推送）。
+- [x] **Step 5:** 汇报改动与验证结果；按项目规范拟提交信息给用户过目后提交（不推送）。
+
+> 执行记录：已提交 `41a4942 简化第一批 :`（54 文件，+517 / −5807），未推送。
 
 ## 验证分层
 

@@ -347,7 +347,7 @@ def _sina_child_code(symbols: list[str], start: dt.date, end: dt.date) -> str:
 
     因子表接口不按请求日期过滤、整张返回，故它的 start 固定 1990 年以保证覆盖上市首日。
     """
-    from screener.ingest import _AKSHARE_PROLOGUE
+    from market.akshare_executor import AKSHARE_PROLOGUE as _AKSHARE_PROLOGUE
 
     start_str, end_str = format(start, "%Y%m%d"), format(end, "%Y%m%d")
     return _AKSHARE_PROLOGUE + (
@@ -374,9 +374,9 @@ def _fetch_sina_batch_sync(
     symbols: list[str], start: dt.date, end: dt.date, timeout: int = 1800
 ) -> dict[str, dict]:
     """一个子进程串行拉一批票（进程启动 ~2s 摊到整批；backend venv 内无 akshare）。"""
-    from screener.ingest import _run_child
+    from market.akshare_executor import run_akshare_payload
 
-    res = _run_child(_sina_child_code(symbols, start, end), timeout)
+    res = run_akshare_payload(_sina_child_code(symbols, start, end), timeout=timeout)
     if not isinstance(res, dict):
         raise RuntimeError(f"新浪日线子进程无有效返回：{str(res)[:150]}")
     return res
@@ -688,12 +688,12 @@ async def fetch_index_daily(start: dt.date, end: dt.date) -> list[dict]:
     """
     import asyncio
 
-    from screener.ingest import _AKSHARE_PROLOGUE, _run_child
+    from market.akshare_executor import AKSHARE_PROLOGUE, run_akshare_payload
 
     start_str = start.strftime("%Y%m%d")
     end_str = end.strftime("%Y%m%d")
     code = (
-        _AKSHARE_PROLOGUE
+        AKSHARE_PROLOGUE
         + "import akshare as ak, json\n"
         + "df = ak.stock_zh_index_hist_csindex(symbol='H00300', "
         f"start_date='{start_str}', end_date='{end_str}')\n"
@@ -701,7 +701,7 @@ async def fetch_index_daily(start: dt.date, end: dt.date) -> list[dict]:
         + 'print("__R__:" + json.dumps(rows, '
         "ensure_ascii=False, default=str))\n"
     )
-    rows = await asyncio.to_thread(_run_child, code, 300)
+    rows = await asyncio.to_thread(run_akshare_payload, code, timeout=300)
     if not rows:
         raise RuntimeError(f"指数日线拉取失败: {rows!r}")
     out = []

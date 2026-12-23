@@ -274,10 +274,10 @@ GET /api/v1/market/financials/600519   # 财务指标(EPS/营收/ROE等, 财务�
 **定时任务** (需 `SCHEDULER_ENABLED=true` 才自动运行):
 | 任务名 | 默认时间 | 功能 |
 |--------|---------|------|
-| `market_data_update` | 工作日 2:00 | 更新市场数据 |
-| `financial_data_update` | 工作日 3:15 | 刷新全市场财务三表 |
-| `screener_schedule` | 工作日 16:30 | 定时选股（默认 financial,value） |
+| `daily_pipeline` | 工作日 18:00 | 统一日更管道：行情日更 → 财务刷新 → 写 freshness → 定时选股（默认 financial,value） |
 | `outcomes_backfill` | 工作日 8:00 | 前瞻跟踪 outcome 回填 |
+
+> 子步骤 `market_data_update` / `financial_data_update` / `screener_schedule` 不再各自挂 cron，仍可经 `POST /api/v1/scheduler/run/{job_name}` 手动触发；cron 由 `DAILY_PIPELINE_SCHEDULE` 配置（替代原 `MARKET_DATA_SCHEDULE` / `FINANCIAL_DATA_SCHEDULE` / `SCREENER_SCHEDULE`）。
 
 **查看调度器状态**:
 ```
@@ -312,7 +312,7 @@ POST /api/v1/screener/runs                 # Body: {"mode": "presets", "pool": "
 GET  /api/v1/screener/runs/{id}            # 运行详情（含逐只确定性判定，历史运行仍可查）
 GET  /api/v1/screener/latest-report        # 最近一次 completed 运行的报告指针（404 优雅降级）
 GET  /api/v1/screener/runs/{id}/report     # Markdown 报告
-GET  /api/v1/screener/schedule              # 定时快照（cron/预设/下次运行）
+GET  /api/v1/screener/schedule              # 定时快照（管道 cron/预设/下次运行）
 POST /api/v1/screener/schedule/run          # 后台立即运行一轮定时选股（协程直跑，已在运行时 409）
 GET  /api/v1/screener/data-quality          # 财务期/指标覆盖/行情覆盖与告警
 ```
@@ -325,7 +325,7 @@ GET  /api/v1/screener/data-quality          # 财务期/指标覆盖/行情覆�
 >
 > **数据来源**：业绩报表（`stock_yjbb_em`）提供 ROE/毛利率/净利率/EPS/营收与净利同比；资产负债表与现金流（`stock_zcfz_em`/`stock_xjll_em`）提供规模、负债率与经营现金流；流动/速动比率与三项周转率来自东财 F10 主要指标（`RPT_F10_FINANCE_MAINFINADATA`）。缺失指标会在初筛前按需补采。
 >
-> ⚠️ **数据时效**：筛选基于最近入库的财务数据，报告概览会标注「财务数据截至 YYYYQn」。财务数据由 `financial_data_update` 在工作日 3:15 自动刷新；定时选股在工作日 16:30。也可随时用「数据质量」卡片或 `GET /api/v1/screener/data-quality` 检查覆盖与告警。
+> ⚠️ **数据时效**：筛选基于最近入库的行情与财务数据，报告概览会标注「财务数据截至 YYYYQn」。行情日更与财务刷新由统一日更管道 `daily_pipeline` 在工作日 18:00 依次执行（`DAILY_PIPELINE_SCHEDULE`），完成后自动触发定时选股；成功/失败均写市场级 `data_freshness`（`__MARKET__`）。也可随时用「数据质量」卡片或 `GET /api/v1/screener/data-quality` 检查覆盖与告警。
 
 ---
 
@@ -401,7 +401,7 @@ docker pull pgvector/pgvector:pg16
 │     POST /api/v1/screener/runs                              │
 │     Body: {"mode": "presets", "preset_ids": [...],          │
 │            "combine": "union"}                              │
-│     （工作日 16:30 也会定时自动运行）                       │
+│     （工作日 18:00 日更管道完成后也会定时自动运行）        │
 └─────────────────────────┬───────────────────────────────────┘
                           ↓
 ┌─────────────────────────────────────────────────────────────┐

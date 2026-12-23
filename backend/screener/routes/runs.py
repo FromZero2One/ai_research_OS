@@ -16,6 +16,7 @@ from core.database import get_container, get_db
 from core.exceptions import NotFoundError
 from screener.models import ScreenerJudgement, ScreenerRun
 from screener.periods import period_key
+from screener.registry import DATA_QUALITY_METRICS as _DQ_METRICS
 from screener.service import ACTIVE_STATUSES
 
 router = APIRouter(tags=["Screener"])
@@ -28,17 +29,6 @@ class TriggerParams(BaseModel):
     pool: str = "all"
     preset_ids: list[str] = Field(min_length=1)
     combine: Literal["union"] = "union"
-
-
-_DQ_METRICS = (
-    "roe",
-    "revenue",
-    "net_income",
-    "operating_cash_flow",
-    "total_assets",
-    "roic",
-    "fcff",
-)
 
 
 @router.get("/data-quality")
@@ -244,19 +234,23 @@ async def get_run(run_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
 
 @router.get("/schedule")
 async def get_schedule():
-    """定时选股配置与调度状态（配置项只读，来自环境变量）。"""
+    """定时选股配置与调度状态（配置项只读，来自环境变量）。
+
+    选股由统一日更管道（daily_pipeline，工作日 18:00）在行情/财务更新后触发；
+    ``job`` 指向该管道任务的下次运行时间，``schedule`` 为其 cron。
+    """
     from core.config import settings
     from core.scheduler import get_scheduler_status
 
     status = get_scheduler_status()
     job = next(
-        (j for j in status.get("jobs", []) if j.get("id") == "screener_schedule"),
+        (j for j in status.get("jobs", []) if j.get("id") == "daily_pipeline"),
         None,
     )
     return {
         "scheduler_running": status.get("running", False),
         "job": job,
-        "schedule": settings.SCREENER_SCHEDULE,
+        "schedule": settings.DAILY_PIPELINE_SCHEDULE,
         "presets": [
             t.strip() for t in (settings.SCREENER_SCHEDULE_PRESETS or "").split(",") if t.strip()
         ],
