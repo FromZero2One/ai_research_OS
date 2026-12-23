@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import math
 import statistics
 
 import pytest
-
-pytestmark = pytest.mark.fast
-
-import datetime as dt
 
 from screener.backtest import (
     annualize,
@@ -19,7 +16,10 @@ from screener.backtest import (
     compute_nav_and_stats,
     generate_rebalance_dates,
     pick_financial_period,
+    select_portfolio,
 )
+
+pytestmark = pytest.mark.fast
 
 
 class TestDisclosureMap:
@@ -316,6 +316,51 @@ class TestPeriodResultBuilder:
                 period_return=0.0,
                 bench_return=0.0,
             )
+
+    def test_candidate_count_optional_and_carried_into_yearly(self):
+        """验收门槛 5：期结果默认 candidate_count=None，传入后进 yearly 供按月统计。"""
+        without = build_period_result(
+            dt.date(2021, 5, 6), dt.date(2021, 8, 31), period_return=0.0, bench_return=0.0
+        )
+        assert without["candidate_count"] is None
+        with_count = build_period_result(
+            dt.date(2021, 5, 6),
+            dt.date(2021, 8, 31),
+            period_return=0.1,
+            bench_return=0.0,
+            candidate_count=7,
+        )
+        assert with_count["candidate_count"] == 7
+        stats = compute_nav_and_stats([with_count])
+        assert stats["yearly"][0]["candidate_count"] == 7
+
+
+class TestSelectPortfolioCandidateStats:
+    """候选数统计：规则命中数（截断前），写入可选 stats 字典。"""
+
+    RULES = [{"metric": "price", "op": ">", "value": 1.0, "missing_data_policy": "exclude"}]
+
+    def test_stats_records_passed_before_rank_limit(self):
+        rows = [{"ticker": f"60000{i}", "name": f"T{i}", "price": 10.0 + i} for i in range(5)]
+        stats: dict = {}
+        ranked, _ = select_portfolio(
+            dt.date(2021, 5, 6), self.RULES, rows, {}, limit=2, stats=stats
+        )
+        assert len(ranked) == 2
+        assert stats["candidate_count"] == 5
+
+    def test_candidate_count_zero_when_no_rows_pass(self):
+        rows = [{"ticker": "600000", "name": "T", "price": 10.0}]
+        rules = [{"metric": "price", "op": ">", "value": 100.0, "missing_data_policy": "exclude"}]
+        stats: dict = {}
+        ranked, _ = select_portfolio(dt.date(2021, 5, 6), rules, rows, {}, stats=stats)
+        assert ranked == []
+        assert stats["candidate_count"] == 0
+
+    def test_stats_optional_keeps_call_signature(self):
+        rows = [{"ticker": "600000", "name": "T", "price": 10.0}]
+        ranked, _ = select_portfolio(dt.date(2021, 5, 6), [], rows, {}, limit=20)
+        assert len(ranked) == 1
 
 
 class TestBenchmarkInvariantAcrossPresets:

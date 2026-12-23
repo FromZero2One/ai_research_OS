@@ -685,7 +685,7 @@ async def ensure_financial_periods(db: AsyncSession, periods: list[tuple[int, st
                 ingested = True
                 logger.info("回测历史财务补拉完成 %s（%s）", date_str, label)
             except Exception as e:  # noqa: BLE001 — 单类失败降级
-                logger.warning("回测历史财务补拉失败 %s（%s）: %s", date_str, label, e)
+                logger.warning("回测历史财务补拉失败 %s（%s）: %s", date_str, label, str(e)[:300])
         if ingested:
             ok += 1
     return ok

@@ -91,11 +91,14 @@ def select_portfolio(
     financials_by_ticker: dict[str, list],
     limit: int = 20,
     scope: str = "all",
+    stats: dict | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """单期选股：行业隔离 → 量化规则求值 → 排名截断（复用 screening 纯函数）。
 
     scope 与实盘一致：industrial 排除金融股（口径不可比），financial/bank/
     insurance 只保留对应金融子行业；all 不过滤。
+    stats 可选输出字典：写入 `candidate_count` = 规则命中数（排名截断前），
+    供验收门槛 5（按月候选数落差）复核。
     """
     from screener.industry import candidate_matches_scope
     from screener.screening import evaluate_quant_rules, rank_candidates
@@ -104,6 +107,8 @@ def select_portfolio(
     if scope and scope != "all":
         rows = [r for r in snapshot_rows if candidate_matches_scope(r, scope)]
     passed, excluded = evaluate_quant_rules(rows, preset_rules, financials_by_ticker)
+    if stats is not None:
+        stats["candidate_count"] = len(passed)
     ranked = rank_candidates(passed, limit=limit)
     return ranked, excluded
 
@@ -222,6 +227,7 @@ def build_period_result(
     holdings: list[dict] | None = None,
     empty: bool = False,
     invested_weight: float | None = None,
+    candidate_count: int | None = None,
 ) -> dict:
     """单期结果的唯一出口（回测每一期都必须经此构造）。
 
@@ -229,6 +235,7 @@ def build_period_result(
     该区间指数收益照常计入。旧实现在空仓期把 bench 写成 0，等于把基准净值冻结在空仓
     段上，导致同一窗口下八套预设的「基准 CAGR」互不相同，跨预设的超额不可比。
     invested_weight = 该期实际投入权重（≤1，差额为现金），供暴露度统计使用。
+    candidate_count = 规则命中数（截断前，空仓期可为 0），供验收门槛 5 按月复核。
     """
     if sell_date <= rebalance_date:
         raise ValueError(f"卖出日 {sell_date} 必须晚于调仓日 {rebalance_date}")
@@ -242,6 +249,7 @@ def build_period_result(
         "holdings": holdings or [],
         "empty": empty,
         "invested_weight": invested_weight,
+        "candidate_count": candidate_count,
     }
 
 
@@ -333,6 +341,7 @@ def compute_nav_and_stats(periods: list[dict], risk_free_rate: float = 0.0) -> d
                 "excess": p["return"] - p["bench"],
                 "nav": nav,
                 "holdings": p.get("holdings", []),
+                "candidate_count": p.get("candidate_count"),
             }
         )
 

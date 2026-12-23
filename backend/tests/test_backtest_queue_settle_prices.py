@@ -376,6 +376,75 @@ class TestApplyHygieneListing:
         assert excluded == {}
 
 
+class TestCandidateCountWiring:
+    """run_preset_backtest 把 select_portfolio 的候选数写进期结果与 yearly（门槛 5）。"""
+
+    BUY = dt.date(2024, 5, 6)
+    SELL = dt.date(2024, 8, 30)
+
+    @staticmethod
+    def _fin() -> list:
+        from market.domain import FinancialMetricEntry
+
+        return [
+            FinancialMetricEntry(
+                fiscal_year=2023, fiscal_period="Q4", metric_name="net_income", metric_value=2e9
+            ),
+            FinancialMetricEntry(
+                fiscal_year=2023, fiscal_period="Q4", metric_name="eps", metric_value=1.0
+            ),
+        ]
+
+    def _shared(self) -> rbq.SharedData:
+        buy, sell = self.BUY, self.SELL
+        bar = DayBar(close=20.0, adjusted_close=20.0, volume=1e6, outstanding_share=1e9)
+        bar_hi = DayBar(close=30.0, adjusted_close=30.0, volume=1e6, outstanding_share=1e9)
+        return rbq.SharedData(
+            start=dt.date(2024, 1, 1),
+            end=sell,
+            tickers=["600000", "600001"],
+            rebalance_dates=[buy],
+            last_trade_date=sell,
+            financials_by_period={(2023, "Q4"): {"600000": self._fin(), "600001": self._fin()}},
+            industry_map={},
+            industry_history={},
+            listings={},
+            bond_yields=[],
+            bench=[{"date": buy, "close": 100.0}, {"date": sell, "close": 110.0}],
+            market_by_date={
+                buy: {"600000": bar, "600001": bar_hi},
+                sell: {"600000": bar, "600001": bar_hi},
+            },
+        )
+
+    @staticmethod
+    def _preset(rule: dict):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(name="测试预设", style_tag="industrial", quant_rules=[rule])
+
+    @pytest.mark.asyncio
+    async def test_candidate_count_written_to_yearly_and_meta_has_benchmark(self):
+        preset = self._preset(
+            {"metric": "price", "op": ">", "value": 15.0, "missing_data_policy": "exclude"}
+        )
+        result = await rbq.run_preset_backtest(None, preset, self._shared())
+        row = result["yearly"][0]
+        assert row["candidate_count"] == 2
+        assert len(row["holdings"]) == 2
+        assert "H00300" in result["meta"]["benchmark"]
+
+    @pytest.mark.asyncio
+    async def test_empty_period_records_zero_candidates(self):
+        preset = self._preset(
+            {"metric": "price", "op": ">", "value": 100.0, "missing_data_policy": "exclude"}
+        )
+        result = await rbq.run_preset_backtest(None, preset, self._shared())
+        row = result["yearly"][0]
+        assert row["empty"] is True
+        assert row["candidate_count"] == 0
+
+
 class TestIndustryHistory:
     """4：行业按调仓日取历史分类（申万计入日期），无历史/无名称回退当前行业。"""
 

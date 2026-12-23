@@ -686,12 +686,17 @@ async def upsert_metrics(db, ticker: str, entries: list) -> int:
     return await upsert_metrics_batch(db, {ticker: entries})
 
 
+_UPSERT_CHUNK_ROWS = 2000  # 9 列/行 → 18000 参数，低于 asyncpg 32767 上限
+
+
 async def upsert_metrics_batch(db, data: dict[str, list]) -> int:
-    """多 ticker 批量灌库：单条 INSERT ... ON CONFLICT DO UPDATE。
+    """多 ticker 批量灌库：分批 INSERT ... ON CONFLICT DO UPDATE。
 
     data 形如 {ticker: [FinancialMetricEntry, ...]}，entries 可含多个报告期。
     同一 (ticker, year, period, metric) 只保留最后一条；与旧行冲突时覆盖指标值、
     单位、报告时间与公告日（等价于原先的「先删后插」，但没有逐票逐期往返）。
+    PG 单条语句参数上限 32767：全市场单期可达数万行，必须按 `_UPSERT_CHUNK_ROWS`
+    分批执行，否则 asyncpg 直接报 InterfaceError 整期入库失败。
     返回实际写入行数。空数据 no-op。
     """
     from datetime import UTC, datetime
@@ -729,16 +734,18 @@ async def upsert_metrics_batch(db, data: dict[str, list]) -> int:
         }
         for (ticker, _y, _p, _m), e in unique.items()
     ]
-    stmt = pg_insert(FinancialMetric).values(payload)
-    stmt = stmt.on_conflict_do_update(
-        index_elements=["ticker", "fiscal_year", "fiscal_period", "metric_name"],
-        set_={
-            "metric_value": stmt.excluded.metric_value,
-            "metric_unit": stmt.excluded.metric_unit,
-            "reported_at": stmt.excluded.reported_at,
-            "announcement_date": stmt.excluded.announcement_date,
-            "updated_at": func.now(),
-        },
-    )
-    await db.execute(stmt)
+    for start in range(0, len(payload), _UPSERT_CHUNK_ROWS):
+        chunk = payload[start : start + _UPSERT_CHUNK_ROWS]
+        stmt = pg_insert(FinancialMetric).values(chunk)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["ticker", "fiscal_year", "fiscal_period", "metric_name"],
+            set_={
+                "metric_value": stmt.excluded.metric_value,
+                "metric_unit": stmt.excluded.metric_unit,
+                "reported_at": stmt.excluded.reported_at,
+                "announcement_date": stmt.excluded.announcement_date,
+                "updated_at": func.now(),
+            },
+        )
+        await db.execute(stmt)
     return len(payload)

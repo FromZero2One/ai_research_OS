@@ -7,6 +7,14 @@
 > **2026-12-22 修订（用户决策）**：优先级调整为 **先简化 → 再优化 → 最后方法论**。用户已确认删除 4 项低价值功能：`pledge_snapshot` 质押快照、`industry_ranking` 行业相对排名、`compose` 的 intersection/flatten 模式、`earnings_yield_spread`。
 > 注：核查代码发现 `earnings_yield_spread` 实际已接入 10 年国债收益率（`fetch_bond_rate` → `candidate["bond_yield_10y"]`），并非「无数据源」；删除前需再次确认是否照删（会同时移除两个预设的该条规则与 run 内一次国债拉取）。
 > 简化第一批实施计划见 `docs/plan/2026-12-22-simplification-batch1.md`。
+>
+> **优化进度（2026-12-23 更新）**
+> - **已完成并推送**：
+>   - 第一批 S1 简化（删除与清理）：`41a4942`，计划 `docs/plan/2026-12-22-simplification-batch1.md`；
+>   - 第二批 S2 简化（去重与统一）：`ae4424a`，计划 `docs/plan/2026-12-23-simplification-batch2.md`；
+>   - 第三批 S3 优化（性能债与正确性 A+B）：`1fa42b6`，计划 `docs/plan/2026-12-23-simplification-batch3.md`。
+> - **下一步执行**：第四批 S4（按建议优先级：**WP-F 回测重跑与证据重裁** → 回测方法学 C → 前端修复 → 运维与 P2 清理），计划 `docs/plan/2026-12-23-s4-backtest-and-remaining.md`。**进度（2026-12-23 15:15 暂停记录）**：Task 1 Step 1–2 完成（数据基线、`candidate_count` 审计字段与验收脚本 `tools/verify_backtest_acceptance.py`，定向 73 passed）；Step 3 首跑因财务补拉批量 INSERT 超 asyncpg 32767 参数失败（已修 `screener/ingest.py::upsert_metrics_batch` 按 2000 行分批 + 回归测试 31 passed）且 `_load_financials_by_period` 慢（约 30 分钟/11GB），已停进程、无 v8 报告；2025Q3/2026Q2 补拉中途停止已回滚（仍 6/5 指标），恢复步骤见计划 Step 3；Task 2–4 未开始。
+> - **未开始**：第五批 S5 方法论改造（估值深化、质量与资本配置、预设收敛为 4 类、报告升级为投资备忘录）。
 
 ---
 
@@ -147,7 +155,7 @@ screener
 
 ## 四、建议推进顺序（2026-12-22 修订：先简化，再优化）
 
-### 第一批 S1：简化——删除与清理（当前执行）
+### 第一批 S1：简化——删除与清理（已完成 `41a4942`）
 
 | 项 | 内容 |
 |---|---|
@@ -158,29 +166,32 @@ screener
 | 前端依赖清理 | 移除未使用的 `vue-echarts`、`pinia`（`main.ts` 的 `createPinia()` 一并移除）；同步 `frontend/README.md` |
 | 文档同步 | README / USAGE / backend README / ARCHITECTURE 删除已下线功能描述 |
 
-### 第二批 S2：简化——去重与统一
+### 第二批 S2：简化——去重与统一（已完成 `ae4424a`）
 
 - `_PERIOD_RANK` 四处重复定义（`screening.py` / `service.py` / `valuation.py` / `routes/runs.py`）→ 抽成单一 `screener/periods.py`；
 - 指标定义 / 计算 / 覆盖率的「指标注册表」单一来源；
 - 两套 akshare 子进程执行器（`market/akshare_executor.py` 与 `ingest.py::_run_child`）合并；
 - 数据管道顺序：日更完成 → 写 `freshness` → 再触发选股，不再依赖 16:30/18:00 墙钟时间；采集失败统一写 freshness error。
 
-### 第三批：优化——可信度与性能
+### 第三批 S3：优化——性能债与正确性（已完成 `1fa42b6`）
 
-- 统一 PIT 报告期口径（实时与回测共用「报告期可得性」函数）；
-- 回测宇宙去幸存者偏差/前视偏差；
-- 复权/价格口径显式化（`source`/`adj_type`）+ 唯一约束 + `(date)` 索引；
-- 基准（中证 500/全 A）+ 成本模型 + 口径声明 + 回测/实时期一致性测试；
-- 并发触发 409、pool 校验、`upsert_metrics_batch` 批量写、回测财务加载优化、`backfill_outcomes` 批量化；
-- 前端交互与打包问题（图表红绿、类型偏差、echarts/Element 按需引入）。
+- **已完成（A 性能债 + B 正确性）**：`market.stock_prices(date)` / `financial_metrics(fiscal_year, fiscal_period)` 索引与 `(date)` 谓词、`financial_metrics`/`data_freshness` 唯一约束 + `ON CONFLICT` 批量写、回测财务按报告期批量查询、`backfill_outcomes` 基准一次拉取 + 批量删写；触发并发 409、`pool` 白名单 422、实时/回测报告期口径统一、TTM 0.0 边界、DTO 字段往返与 `from_model` 修复；新鲜度看板不截断、`status` 按 health 过滤、无记录 `all_fresh=False`；三套金融预设证据降为 `neutral`、报告吻合度纳入 `insufficient`；日更快照清洗/最小行数/同日纠错、财务接口缓存 miss 后台补采 + 24h 负缓存；同轮筛选跨预设共享指标计算缓存；`run_fact_checks` 同步化、`ratio_floor` 可配、种子按 key 幂等 upsert、`_UNIT_MAP` 由 registry 派生。
+- **未完成（转入 S4 回测方法学 C）**：回测宇宙去幸存者偏差（历史 ST/退市/停牌状态）、2013 年前旧行业代码映射、复权/价格口径显式化（`price_service` 腾讯源与新浪主口径统一、`source`/`adj_type`）、基准扩展（中证 500/全 A）+ 成本模型参数化 + 回测/实时期一致性测试。
 
-### 第四批：方法论——价值投资改造
+### 第四批 S4：回测可信度与剩余优化（计划已落盘，待确认后执行；`docs/plan/2026-12-23-s4-backtest-and-remaining.md`）
+
+1. **WP-F 回测重跑与证据重裁**：用当前修复后的口径（H00300 全收益基准、乘法后复权、逐日流通股本、行业历史、卫生过滤、报告期口径统一）重跑 8 套预设 × 主窗口 2010-09-01~最新 + 子窗口 2015/2018，产出 `summary-v8*.md`（v6/v7 留存为历史基线）；按新结果重裁 `PRESET_EVIDENCE`（grade/note）与定时默认预设（`SCREENER_SCHEDULE_PRESETS`）。
+2. **回测方法学（C 类）**：历史 ST/停牌/退市状态可得性、旧行业代码映射、价格口径统一与显式化、基准与成本模型、回测/实时期一致性测试；数据源不可得项明确降级并写入声明。
+3. **前端修复（§6.3）**：图表红绿/标签/负值/单位、自动拉取重试、`encodeURIComponent`、`System.vue` 重复请求与失败态、`api.ts` 类型与 `headers`/`signal`、轮询终态、路由兜底、无障碍与清理定时器、按需打包。
+4. **运维/P2 清理（§6.4/§6.5）**：备份恢复脚本与文档、`start-dev.cmd`、调度手动触发与 `misfire_grace_time`、健康检查与 500 handler、关闭流程、日志/配置/安全边界、遗留小项与测试缺口。
+
+### 第五批 S5：方法论——价值投资改造（未开始）
 
 - 归母 PB、扣非/TTM PE、历史估值分位、轻量安全边际；
 - ROIC 趋势/稳定性、owner earnings、股数与资本配置质量、治理信号；
 - 预设收敛为 4 类风格 + 自动 evidence；报告升级为投资备忘录。
 
-**建议起点**：先完成 S1（删除与清理），让后续改动的地基更干净；S2 去重紧随其后，再进入第三批可信度优化。
+**当前状态**：S1–S3 已落地并推送；S4 Task 1 进行中（Step 1–2 完成，Step 3 回测重跑因财务补拉 bug 修复与性能问题暂停，无 v8 报告；恢复步骤见计划文件），Task 2–4 未开始；后续结果再决定预设证据 grade、禁用/启用与定时默认预设。
 
 ---
 
@@ -197,75 +208,51 @@ screener
 
 ## 六、全仓可优化项（合并自原 2026-12-22 排查报告 P1/P2 未完成项）
 
-> 来源：`docs/audit/2026-12-22-codebase-optimization-audit.md`（已合并删除）。P0 九项已在 `a984963` 修复（另需用户轮换外部 MySQL 密码）；以下为尚未处理的 P1 / P2 项。标注「S1」的条目已纳入 `docs/plan/2026-12-22-simplification-batch1.md`。
+> 来源：`docs/audit/2026-12-22-codebase-optimization-audit.md`（已合并删除）。P0 九项已在 `a984963` 修复（另需用户轮换外部 MySQL 密码）。
+>
+> **2026-12-23 进度**：S1 `41a4942`、S2 `ae4424a`、S3 `1fa42b6` 已修复本节大部分条目——6.1 除价格口径双轨/`source`/`adj_type` 外全部；6.2 除入口细节、巨型函数拆分、架构债外全部（并发 409、pool 白名单、报告期口径、TTM 0.0、指标预算缓存、吻合度含 insufficient、金融预设证据暂降 neutral、事实检查同步化/`ratio_floor`/单位补全、种子幂等 upsert、`backfill_outcomes` 批量化、死代码删除）；6.4 中 S1 负责的依赖/配置/仓库卫生/文档清理项；6.5 中 `backfill_outcomes`、非法 pool/并发 409、`FinancialService` 解析与失败路径、`market_sync` 快照清洗/失败/少行、`ttm_value` 0.0 等测试缺口。以下**仅保留尚未处理项**（S4 计划见 `docs/plan/2026-12-23-s4-backtest-and-remaining.md`）。
 
-### 6.1 数据库 / 数据质量
+### 6.1 数据库 / 数据质量（剩余项）
 
-- `market.stock_prices` 缺少 `(date)` 单列索引；按 `date` 过滤/聚合同样扫全表。建议加索引，并把 `ticker ~ '^[603]'` 改为可走索引的前缀条件。
-- 两套价格口径混写同一张表：`market/service/price_service.py` 用腾讯 `stock_zh_a_hist_tx`（不复权、无 `adjusted_close`/`outstanding_share`，`amount` 当 `volume`），与新浪 + hfq 主口径不一致。建议统一或补齐复权字段/显式 timeout。
-- `financial_metrics` / `data_freshness` 无唯一约束；`FinancialRepository` 靠先查后插，并发/重复会重复行。建议加 `UNIQUE (ticker, fiscal_year, fiscal_period, metric_name)`、`UNIQUE (ticker, data_type)` 并配 `ON CONFLICT`。
-- `FinancialRepository.get_for_ticker` 期间排序按字符串（`Annual < Q1`）；建议 `CASE` 或存排序键。
-- DTO 丢字段：`FinancialMetricEntry` 丢 `announcement_date`/`metric_unit`，`PriceEntry` 丢 `outstanding_share`；`FreshnessEntry.from_model` 引用不存在的 `last_fetched_at`（应为 `checked_at`）。
-- 日更快照 OHLCV 未统一 `_as_float`、无 `raise_for_status()`、无最小行数校验、`on_conflict_do_nothing` 同日重跑无法纠错；日更不写 `DataFreshness`，且默认调度选股 16:30 早于日更 18:00。
-- 新鲜度看板默认 `limit=100/1000` 截断（实际 5000+ 票）、空集合 `all_fresh=True`、`status` 过滤的是库内 ok/error 而非响应里的 health。
-- 两套 akshare 子进程执行器不一致（S1 仅列死代码/配置清理，执行器合并归 S2）；采集失败静默成功路径丢 freshness error；财务接口在 HTTP 请求内同步起子进程最长 60s。
-- `upsert_metrics_batch` 实为逐票逐期 DELETE + ORM add_all（全市场 ~5000 次/期）；`backtest_data.py` 按报告期循环全表查且 `financial_metrics` 无 `(fiscal_year, fiscal_period)` 索引。
+- 两套价格口径混写同一张表：`market/service/price_service.py` 用腾讯 `stock_zh_a_hist_tx`（不复权、无 `adjusted_close`/`outstanding_share`，`amount` 当 `volume`），与新浪 + hfq 主口径不一致；且缺 `source`/`adj_type` 显式标记。归 S4 回测方法学/价格口径统一。
+- 一次性数据/脚本遗留：`conftest.py` 仍创建无用的 `akshare` schema；`tests/test_screener_api.py` 的 `"knowledge" not in data` 守卫；`run_market_sync.py` 未做 `sys.path` 处理；`show_run.py` 硬编码 run_id 并打印已退役的 `confidence`。
 
-### 6.2 screener 逻辑 / 性能
+### 6.2 screener 逻辑 / 性能（剩余项）
 
-- 非 union 模式报告退化（S1 删除 intersection/flatten 后自然消除）。
-- 触发并发竞态：`trigger_run` 先查 active 再 add/flush，并发时唯一索引抛 `IntegrityError` → 500；应捕获并转 409。
-- `pool` 参数无校验：拼错静默 0 候选 completed；建议 `Literal`/白名单 422。
-- 实时最新报告期按 `today-45天` 推断，与回测法定披露截止日口径不一致。
-- TTM `values.get((year-1,"Q4")) or values.get((year-1,"Annual"))` 吞掉 0.0。
-- 热路径重复计算：行业分位全池算派生指标、`_rule_value` 每条规则每票重算、compose union 每预设再全池筛选 → 建议每票每轮预算一次指标字典（行业分位 S1 删除）。
-- 报告「标准吻合度」遗漏 insufficient。
-- 三套金融预设 evidence 都写「5年超额 +11.45%」，与口径修正后回测结论不符（探测记录已移入 `docs/archive/plan/2026-12-14-backtest-validity-probe.md`），会误导报告。
-- 入口细节：`/runs` 固定 50 无分页、`get_run` 返回绝对 `report_path`、`presets.py` `include_inactive` 默认 True 令过滤分支不可达。
-- 事实检查细节：`pledge_ratio > threshold_low` 把 20.0 归 pass（S1 删除质押检查）；`run_fact_checks` 声明 async 全同步；应收背离 `ratio_floor` 不可配；`_UNIT_MAP` 缺多个指标单位。
-- `seeds.insert_builtin_seeds` 每次全删 `metric_defs` 重插（与注释不符）。
-- 死代码：`backtest_data.py _load_day_closes/_load_day_volumes`、`ingest.py _child_single` 无调用方（S1 删除）；`run_screener` ~300 行、`build_report` ~315 行建议拆分。
-- `outcomes.backfill_outcomes` 循环内每条 run 重复拉全量指数 + 逐行删插；缺测试。
+- 入口细节：`/runs` 固定 50 无分页、`get_run` 返回绝对 `report_path`、`presets.py` `include_inactive` 默认 True 导致过滤分支不可达。
+- 巨型函数拆分：`run_screener`（~300 行）、`build_report`（~315 行）。
+- 架构债：screener 越权写 market schema、core 反向依赖 screener、行情快照双轨（`price_service` 与 `market_sync`）、`get_container` 用 `async for get_db()` 包装（异常回滚分支难触发，建议直接 `Depends(get_db)`）。
+- 三套金融预设证据文案目前仍是估算值（+0.6%/+2.6%/+1.1%），待 S4 WP-F 重跑后按实跑结果重裁 grade/note 与定时默认预设。
 
-### 6.3 前端
+### 6.3 前端（全部待处理，归 S4）
 
 - `StockChart.vue` 倒序数据后用正序下标判红绿 → 成交量柱颜色与 K 线相反。
 - `FinancialBars.vue`：`fiscal_period` 仅 Q1/Q4/Annual 导致 label 重复无年份；`metric_value` 可能 null；负值宽度为负；A 股「元」显示 `$B`（`Market.vue` 的 `operating_margin` 后端不存在，为死卡片）。
 - `Market.vue` 自动拉取失败静默且本次会话不再重试；`api.ts` ticker 未 `encodeURIComponent`。
 - `System.vue` 同一接口重复请求、加载失败误显「已停止」、单卡 `:span=6` 留白。
 - `api.ts` 类型与后端偏差：`useRunScreenerSchedule` 仍声明 `task_id/task_key`；`ScreenerJudgement` 缺 `recommend`；多处 `any`；`headers` 合并被 `...options` 覆盖；不支持 `signal`/超时。
-- 打包：`echarts` 全量引入、Element Plus 全量引入；`vue-echarts`、`pinia` 装了未用（S1 清理）。
+- 打包：`echarts` 全量引入、Element Plus 全量引入。
 - 轮询终态判断不完整；路由无 404 兜底/标题；`CommandPalette` 缺 dialog 语义/焦点陷阱；`StockSearch` 卸载未清防抖定时器；`index.html` 主题值未校验。
-- `frontend/README.md` 仍写 `src/types/`、`npm run gen`、`vue-echarts`，漏 `FinancialBars.vue`（S1 部分清理）。
+- `frontend/README.md` 仍有旧描述（`src/types/`、`npm run gen`、`vue-echarts`，漏 `FinancialBars.vue`）。
 
-### 6.4 运维 / 配置 / 文档
+### 6.4 运维 / 配置 / 文档（剩余项）
 
-- `.pre-commit-config.yaml` mypy 仍检查已删除的 `research/schemas.py`；`.venv` 里也没装 mypy（S1）。
-- `pyproject.toml` 依赖与现实不符：`openai`、`langgraph`、`opentelemetry-*` 无引用；`uv.lock` 仍锁着已删包；`pymysql` 被 import 但未声明；`psycopg2-binary` 只在 dev extra（S1）。
-- `.env.example` 与 `config.py` 严重漂移（S1）；本机 `.env` 仍留 `LLM_PROVIDER/OPENAI_*/SECRET_KEY`（未入库）。
 - 备份恢复文档不可执行：`USAGE.md` 恢复步骤宿主机/容器路径不一致；`backup_db.ps1` 注释指向 `.sql` 实为 `.sql.gz`；`backup_pg.ps1` 硬编码 `E:\Project\ai_research_OS\backups`；`backup_db.ps1` 未判断容器是否在运行。
-- `Makefile` 残留失效目标 `ingest-sample`、Unix 写法（S1）；`start-dev.cmd` 不等 PG 健康检查、不跑/提示迁移；文档主推 Windows 一键启动但命令多为 Bash 写法；Python 版本文档 3.13/3.14 不一致。
-- 文档写支持美股 yfinance / `?provider=yfinance`，代码无 yfinance 导入、路由无 `provider` 参数；`YFINANCE_ENABLED` 死配置（S1）。
-- `docker/Dockerfile.backend` 无人引用且安装顺序坏；`docker/init.sql` 注释与现状相反；postgres 镜像仍是 `pgvector/pgvector:pg16`（S1 部分清理）。
-- 文档小漂移：指标数 48/42/49 三处不一致（实际 49）；USAGE 调度表 `market_data_update` 写 2:00 实为 18:00、漏 `pledge_snapshot`；`backend/README.md` 多处 `tools/...` 实际在 `scripts/`、遗留表删除时间写错；多处仍写「表保留/表已删」自相矛盾；残留 `company/document/knowledge` 注释（`core/background.py`、`exceptions.py`、`core/market_sync.py`、`market/routes/__init__.py`、`freshness_service.py` 等）。
-- `.gitignore` 与跟踪文件：5 个孤儿 PDF、`backend/data/presets_qualitative_backup.json` 无引用仍跟踪；`main_board_stocks.csv` 被忽略但仍跟踪；缺 `.pytest_cache/`、`.ruff_cache/`；`uploads/processed` 规则已无意义（S1）。
-- `run_market_sync.py` 未做 `sys.path` 处理；`show_run.py` 硬编码 run_id 并打印已退役 `confidence`；脚本用法示例多为 Bash 前缀混 Windows 路径。
-
-### 6.5 P2 — 维护性 / 测试缺口 / lint 债
-
-- 全仓 ruff：**155 errors**（E501 61、I001 38、F401 25、E402 24 等，68 个可自动修），**78 files would be reformatted**；mypy 未安装且检查范围不含 `api/app.py`。
-- 后端测试缺口（按价值排序）：`_latest_financials` 多期混合、`ttm_value` 上年 Q4=0、`_percentile` 并列、pledge=20.0 边界（S1 删质押）；`outcomes.backfill_outcomes`；intersection/flatten 报告端到端（S1 删模式）；非法 pool / 并发触发 409；`float_market_cap` 规则；`PriceService._background_refill` 真实 session 生命周期；`FinancialService` 解析与失败路径；`market_sync._fetch_snapshot` 字符串/失败/少行；`RedisCache` 坏 JSON/ttl=0；`get_container` 异常回滚路径。
-- `get_container` 用 `async for session in get_db()` 包装，路由异常不 `athrow` 进 `get_db`，`except` 回滚分支难触发；conftest 又 override 掉 `get_container`，问题长期不可见。建议直接 `Depends(get_db)`。
-- 手动触发 `/scheduler/run/{job}` 同步阻塞请求且绕过 `max_instances=1`；APScheduler 未设 `misfire_grace_time`，休眠/阻塞错过触发点会静默跳过。
-- `/health` 恒返回 ok；DB 启动失败只 warning 仍启动；无通用结构化 500 handler（文档宣称有）；请求日志无状态码/耗时。
+- `start-dev.cmd` 不等 PG 健康检查、不跑/提示迁移；文档主推 Windows 一键启动但命令多为 Bash 写法；Python 版本文档 3.13/3.14 不一致；`docker-compose.yml` 仍用 `pgvector/pgvector:pg16` 镜像（可选清理）。
+- 残留旧描述/注释：`company/document/knowledge` 注释（`core/background.py`、`exceptions.py`、`core/market_sync.py`、`market/routes/__init__.py`、`freshness_service.py` 等）；`backend/README.md` 个别 `tools/...` 与 `scripts/` 混写。
+- 本机 `.env` 可能仍留 `LLM_PROVIDER/OPENAI_*/SECRET_KEY` 等旧变量（未入库，与代码无关）。
+- 调度：手动触发 `/scheduler/run/{job}` 同步阻塞请求且绕过 `max_instances=1`；APScheduler 未设 `misfire_grace_time`。
+- 可观测：`/health` 恒 ok、DB 启动失败只 warning 仍启动、无通用结构化 500 handler、请求日志无状态码/耗时。
 - 关闭流程：`shutdown(wait=False)` 不等任务、`RedisCache.close()` 从未调用。
-- 死配置：`DEBUG`、`AKSHARE_ENABLED`、`YFINANCE_ENABLED`、`EVENT_LOG_RETENTION_DAYS` 无引用（S1）；`ConfigurationError`/`DocumentParsingError`/`AuthenticationError`/`AuthorizationError` 生产零引用；`RedisCache` 大部分方法无调用方。
-- `logging.py` 把 `sqlalchemy.engine` 降到 WARNING，令 `DATABASE_ECHO=true` 失效；未显式配置 root logger。
-- `backend/main.py` 默认 `0.0.0.0` + reload；`docker-compose.yml` 开发口令/端口发布到 `0.0.0.0`；本地工具可接受，建议 compose 端口绑 `127.0.0.1` 并在 README 注明边界。
-- `alembic/env.py` 用 `set_main_option` 传 URL，密码含 `%` 会触发 ConfigParser 插值错误；`config.py` 默认 `/home/wsm/...` Linux 路径；`env_file=".env"` 相对 CWD。
-- `conftest.py` 仍创建无用的 `akshare` schema；`tests/test_screener_api.py` `"knowledge" not in data` 历史守卫可删。
+- 日志：`logging.py` 把 `sqlalchemy.engine` 降到 WARNING，令 `DATABASE_ECHO=true` 失效；未显式配置 root logger。
+- 安全边界：`backend/main.py` 默认 `0.0.0.0` + reload；`docker-compose.yml` 开发口令/端口发布到 `0.0.0.0`；建议 compose 端口绑 `127.0.0.1` 并在 README 注明边界。
+- 配置细节：`alembic/env.py` URL 含 `%` 会触发 ConfigParser 插值错误；`config.py` 默认 `/home/wsm/...`；`env_file=".env"` 相对 CWD。
+- 死配置/未用代码：`ConfigurationError`/`DocumentParsingError`/`AuthenticationError`/`AuthorizationError` 生产零引用；`RedisCache` 大部分方法无调用方。
 
-> 原排查报告「已核实无问题 / 可保持」段：Alembic 线性链单 head、无 `.env`/密钥入库、后台任务强引用、行情复权回填与 staging 重建有测试覆盖、预设与事实检查口径、调度基础防护、前端安全渲染与构建；随代码演进需重新核对，不再单独保留。
+### 6.5 P2 — 维护性 / 测试缺口 / lint 债（剩余项）
+
+- 全仓 ruff 历史债（约 155 errors / 78 文件待格式化；S3 后仍只对改动文件运行）；mypy 未安装且检查范围不含 `api/app.py`。
+- 后端测试缺口：`_percentile` 并列、`float_market_cap` 规则、`PriceService._background_refill` 真实 session 生命周期、`RedisCache` 坏 JSON/ttl=0、`get_container` 异常回滚路径等。
 
 ---
 

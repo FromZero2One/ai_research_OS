@@ -102,6 +102,33 @@ class TestUpsertMetricsBatch:
         ).scalar_one()
         assert row.metric_value == 26.0
 
+    async def test_large_batch_exceeding_pg_param_limit_is_chunked(
+        self, test_session: AsyncSession
+    ):
+        """单条 INSERT 超 PG 32767 参数上限（约 3640 行）→ 自动分批写入。"""
+        n_rows = 4000
+        data = {
+            f"{600000 + i:06d}": [
+                FinancialMetricEntry(
+                    fiscal_year=2024, fiscal_period="Q3", metric_name="roe", metric_value=float(i)
+                )
+            ]
+            for i in range(n_rows)
+        }
+        n = await upsert_metrics_batch(test_session, data)
+        await test_session.flush()
+        assert n == n_rows
+        count = (
+            (
+                await test_session.execute(
+                    select(FinancialMetric.ticker).where(FinancialMetric.fiscal_period == "Q3")
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(count) == n_rows
+
     async def test_mixed_periods_per_ticker(self, test_session: AsyncSession):
         """同一 ticker 不同期 → 两个报告期都写入。"""
         data = {

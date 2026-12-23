@@ -473,9 +473,17 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
         snapshot_rows, period_hygiene = _apply_hygiene(snapshot_rows, shared.listings, rdate)
         for reason, n in period_hygiene.items():
             hygiene_totals[reason] = hygiene_totals.get(reason, 0) + n
+        cand_stats: dict = {}
         portfolio, _excluded = backtest.select_portfolio(
-            rdate, preset.quant_rules, snapshot_rows, fin, limit=20, scope=scope
+            rdate,
+            preset.quant_rules,
+            snapshot_rows,
+            fin,
+            limit=20,
+            scope=scope,
+            stats=cand_stats,
         )
+        candidate_count = cand_stats.get("candidate_count", 0)
         # 卖出日 = 下一调仓日；末期持有到最后一个交易日
         sell_date = rebalance_dates[i + 1] if i + 1 < len(rebalance_dates) else last_trade_date
 
@@ -491,6 +499,7 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
                     bench_return=_bench_return_or_fail(bench, rdate, sell_date),
                     empty=True,
                     invested_weight=0.0,
+                    candidate_count=candidate_count,
                 )
             )
             continue
@@ -526,6 +535,7 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
                     for h in holdings
                 ],
                 invested_weight=sum(weights),
+                candidate_count=candidate_count,
             )
         )
 
@@ -561,6 +571,7 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
     )
     result["meta"] = {
         "weighting": "capped_equal (cap=10%, 超出部分现金持有)",
+        "benchmark": "H00300（沪深300全收益指数，中证指数官方 TRI，含分红再投资）",
         # 一次完整往返的财富系数 = (1 - 卖出成本) / (1 + 买入成本)，负值即成本拖累。
         # 旧写法 (1+买入成本)(1-卖出成本)-1 把买入成本当成收益加成，成本少报约 6 倍。
         "total_cost_roundtrip": f"{(1 - cost_sell) / (1 + cost_buy) - 1:+.4%}",
@@ -578,6 +589,9 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
             span_note,
             fin_note,
             f"价格数据截止 {last_trade_date}（末期持有到该日）",
+            "基准为沪深300全收益指数 H00300（含分红再投资）",
+            "历史 ST/退市状态未评估：数据源无带日期的证券简称，ST 股按正常股票处理",
+            "2013 年前申万旧行业代码未映射时回退当前行业（轻微前视）",
             "存在幸存者偏差：已退市股票可能不在数据源中",
         ],
     }
@@ -587,8 +601,10 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
             f"卖出印花税 {settings.BACKTEST_STAMP_DUTY_RATE:.2%}、"
             f"单边滑点 {settings.BACKTEST_SLIPPAGE_RATE:.2%}"
         ),
+        "基准为沪深300全收益指数 H00300（中证指数官方 TRI，含分红再投资）",
         "停牌（成交量为 0）按不可交易处理；涨跌停不可交易未单独建模",
         "选股前应用股票池卫生过滤：停牌 / 低换手(<0.05%) / 小市值(<10亿) / 上市不满 1 年",
+        "历史 ST/退市状态未评估（数据源无带日期证券简称）；已退市股按 stock_listing 退市日排除",
         "总市值 = 调仓日收盘价 × 总股本（由当期 net_income/eps 反推）；"
         "流通市值 = 收盘价 × 当日流通股本",
         "存在幸存者偏差：已退市股票可能不在数据源中",

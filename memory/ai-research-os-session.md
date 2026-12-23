@@ -25,9 +25,11 @@ metadata:
 - 2026-12-23 S1 简化：删除质押快照链路与质押检查、行业相对排名、非 union 组合、`earnings_yield_spread`；清理死代码/未用依赖/配置/仓库垃圾；`_PERIOD_RANK` 收敛到 `screener/periods.py`。
 - 2026-12-23 S2 去重与统一：指标注册表 `screener/registry.py` 单一事实源；合并两套 akshare 子进程执行器到 `market/akshare_executor.py`（`run_akshare_payload` 解析 `__R__:` JSON）；统一日更管道（`core/data_pipeline.py`）替代三个错序 cron，市场级 freshness 口径 `ticker=__MARKET__` / `data_type=prices|financials`。计划见 `docs/plan/2026-12-23-simplification-batch2.md`。
 - 2026-12-23 S3 性能债与正确性（A+B）：迁移 `b8e2f4c6d1a3` 清理重复行后加 `market.financial_metrics` / `market.data_freshness` 唯一约束及 `stock_prices(date)` / `financial_metrics(year,period)` 索引，批量写改 `ON CONFLICT DO UPDATE`；回测财务按报告期批量查、`outcomes_backfill` 批量删写；freshness 看板不截断、`status` 按 health（`ok|warn|stale|error`）过滤、无记录 `all_fresh=false`；日更快照清洗/最小行数/同日重跑纠错、ticker 前缀走索引；财务接口缓存 miss 后台补采 + 24h 负缓存；三套金融预设证据降为 neutral；`run_fact_checks` 同步化、应收/存货护栏 `ratio_floor` 可配、`insert_builtin_seeds` 按 key 幂等 upsert、`_UNIT_MAP` 由 registry 派生、同轮跨预设共享指标计算缓存。计划见 `docs/plan/2026-12-23-simplification-batch3.md`。
+- 2026-12-23 S4 进行中（用户指示暂停记录进度）：计划 `docs/plan/2026-12-23-s4-backtest-and-remaining.md`（Task 1 WP-F → Task 2 方法学 C → Task 3 前端 → Task 4 运维/P2）。Task 1 Step 1–2 已完成（数据基线、`candidate_count` 审计字段 + `tools/verify_backtest_acceptance.py`，定向 73 passed）；Step 3 重跑未完成：首跑因财务补拉批量 INSERT 超 asyncpg 32767 参数失败（已修 `screener/ingest.py::upsert_metrics_batch` 按 2000 行分批 + 回归测试 31 passed）且 `_load_financials_by_period` 慢（约 30 分钟/11GB），已停进程、无 v8 报告；2025Q3/2026Q2 财务补拉中途停止已回滚（仍 6/5 指标），恢复步骤见计划。v7new（2026-12-15）为中间口径产物，不作 WP-F 结果，新结果用 tag `v8main`/`v8w2015`/`v8w2018`。
 
-### 数据与迁移现状（2026-12-16 完成）
-- `market.stock_prices`：13,817,300 行 / 5,279 只（含 57 只退市票），2010-01-04 ~ 2026-12-11；`close` 不复权 / `adjusted_close` 后复权 / `outstanding_share` 流通股本。
+### 数据与迁移现状（2026-12-23 更新）
+- `market.stock_prices`：13,817,300 行 / 5,279 只（含 57 只退市票），2010-01-04 ~ 2026-12-15；`close` 不复权 / `adjusted_close` 后复权 / `outstanding_share` 流通股本；核查 `close<=0`=0、`adjusted_close` 为空=0。
+- `market.financial_metrics`：9,007,371 行 / 87 个「年度+期次」组合（2005–2026）；其中 **2025Q3 仅 6 个资产负债表指标、2026Q2 仅 5 个业绩报表指标**（回测所需 49 期中其余 47 期完整，35–37 指标）；`stock_industry_history` 12,944 条 / `stock_listing` 5,594 条。
 - 回测口径：双口径结算、覆盖率闸门 90%、起始日闸门 2010-09-01、基准 H00300 全收益、逐日流通股本市值、总市值 = close × PIT 总股本（`net_income/eps` 反推）、卫生过滤（停牌/低换手/小市值/次新/退市）、行业历史 `stock_industry_history`（12,944 条，`industry_on(rdate)`）。
 - 迁移 head：`b8e2f4c6d1a3`（46 版本线性链；2026-12-23 S3 市场约束与索引，上一节点 `f3c9d1e7a2b4` = S1 刷新内置种子）；4 张 screener 遗留表 2026-12-22 以迁移删除，删前备份 `backups/legacy_screener_tables_*.json`；历史遗留表备份 `backups/legacy_tables_20261216.json`。
 - 年报知识库：已随 2026-12-22 下线删除（原 103 份 / 55,135 切片）。
@@ -46,9 +48,10 @@ metadata:
 5. **数据源单点**：财务依赖东财；akshare 子进程已统一入口（`market/akshare_executor.py`）并带超时（默认 60s，重任务 300~420s），但数据源仍为单点，失败由上层降级/记 freshness error
 
 ### 下一步候选
-- **WP-F**：用修复后的可信口径重跑 8 套预设回测，重裁 `PRESET_EVIDENCE` 与定时默认预设。
-- 历史 ST 过滤 + 退市票覆盖核对（详见 ARCHITECTURE §9）。
-- S4 候选（audit 2026-12-22）：回测方法学（C 类：幸存者偏差/前视等）或按需挑选 D/E/F。
+- **S4 Task 1 / WP-F（暂停，待恢复）**：先补拉 2025Q3/2026Q2 财务（`ensure_financial_periods(db, [(2025,"Q3"),(2026,"Q2")])`，等提交并复核 35–37 指标），再用 `--skip-financial` 重跑 8 套预设 × 主窗口 2010-09-01~2026-12-15 + 子窗口 2015/2018（tag `v8main`/`v8w2015`/`v8w2018`），按 6 项验收门槛验证后重裁 `PRESET_EVIDENCE`、`is_active` 与定时默认预设（恢复步骤见 `docs/plan/2026-12-23-s4-backtest-and-remaining.md` Step 3；另有未提交改动待完成后一并过目提交）。
+- S4 Task 2–4：回测方法学剩余项（C 类：价格口径统一/显式标记、基准与成本、一致性测试、不可得项声明）→ 前端修复（§6.3）→ 运维/P2 清理（§6.4/§6.5）。
+- 历史 ST 过滤 + 退市票覆盖核对（详见 ARCHITECTURE §9；数据源不可得则明确降级声明）。
+- 外部待办：轮换历史提交中的旧外部 MySQL 密码；清理本机 `.env` 旧变量（未入库）。
 
 ## 相关文档
 - **启动命令** → [`USAGE.md`](../USAGE.md)「服务启动与停止」
