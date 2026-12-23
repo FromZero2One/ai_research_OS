@@ -157,12 +157,12 @@ class TestThreeSectionStockLayout:
         "reasons": [],
         "criteria_hits": [
             {
-                "check": "pledge_ratio",
+                "check": "goodwill_ratio",
                 "result": "pass",
                 "evidence": "",
                 "citation": None,
-                "detail": "未列入质押名单，视为无质押",
-                "criterion": "大股东质押比例",
+                "detail": "无商誉（干净）",
+                "criterion": "商誉/净资产",
                 "hit": True,
             },
             {
@@ -180,7 +180,6 @@ class TestThreeSectionStockLayout:
             "price": 1500.0,
             "market_cap": 1.88e12,
             "industry": "酿酒行业",
-            "industry_percentiles": {"roe": 0.9},
         },
         "status": "ok",
     }
@@ -193,15 +192,14 @@ class TestThreeSectionStockLayout:
         assert i1 < i2 < i3
         assert "年报证据" not in report
 
-    def test_quant_section_has_values_and_percentile(self):
+    def test_quant_section_has_values(self):
         report = build_report(RUN, [self.J_REC], RUN["criteria_text"], [])
         assert "18800.00 亿" in report  # _fmt_money
         assert "1500.00" in report  # _fmt_price
-        assert "ROE 90%" in report  # 行业分位
 
     def test_fact_check_section_lists_results(self):
         report = build_report(RUN, [self.J_REC], RUN["criteria_text"], [])
-        assert "大股东质押比例：pass" in report
+        assert "商誉/净资产：pass" in report
         assert "现金覆盖：not_found" in report
 
     def test_doubt_section_lists_not_found(self):

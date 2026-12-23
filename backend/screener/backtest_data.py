@@ -744,24 +744,6 @@ async def _price_dates_from_pg(db: AsyncSession, start: dt.date, end: dt.date) -
     return list(rows)
 
 
-async def _load_day_closes(db: AsyncSession, day: dt.date, tickers: list[str]) -> dict[str, float]:
-    """某交易日各票不复权收盘价（估值口径）。
-
-    已无调用方，留着只作估值口径的取数样例。收益/买卖结算一律取 _load_day_market
-    的 adjusted_close，不要照本函数接线回测。
-    """
-    from market.models import StockPrice
-
-    rows = (
-        await db.execute(
-            select(StockPrice.ticker, StockPrice.close).where(
-                StockPrice.date == day, StockPrice.ticker.in_(tickers)
-            )
-        )
-    ).all()
-    return {t: c for t, c in rows if c is not None}
-
-
 class DayBar(NamedTuple):
     """某票某交易日的四列行情：不复权收盘、后复权收盘、成交量、流通股本。"""
 
@@ -837,22 +819,6 @@ def assert_adjusted_coverage(market_by_date: dict[dt.date, dict[str, DayBar]]) -
             f"（低于 {_ADJUSTED_COVERAGE_FLOOR:.0%}）：复权口径疑似未接线，"
             "拒绝用不复权价顶替结算，请先补齐 market.stock_prices.adjusted_close"
         )
-
-
-async def _load_day_volumes(
-    db: AsyncSession, day: dt.date, tickers: list[str]
-) -> dict[str, float | None]:
-    """某交易日成交量（用于停牌/不可交易判断）。"""
-    from market.models import StockPrice
-
-    rows = (
-        await db.execute(
-            select(StockPrice.ticker, StockPrice.volume).where(
-                StockPrice.date == day, StockPrice.ticker.in_(tickers)
-            )
-        )
-    ).all()
-    return {t: v for t, v in rows}
 
 
 def _bench_return(bench: list[dict], buy_day: dt.date, sell_day: dt.date) -> float:

@@ -17,8 +17,8 @@ from core.config import settings
 from core.event_service import EventLogger
 from core.logging import logger
 from screener import screening
-from screener.industry_ranking import compute_industry_percentiles
 from screener.models import RunOutcome, ScreenerJudgement, ScreenerRun
+from screener.periods import period_key
 from screener.pool import filter_pool
 from screener.report import build_report, report_path_for
 from screener.rules_schema import hash_criteria
@@ -75,9 +75,6 @@ async def _reload_financials(
 ACTIVE_STATUSES = ("pending", "screening", "judging")
 
 _SNAPSHOT_METRICS = screening.SNAPSHOT_FIELDS
-_RANKING_METRICS = frozenset(
-    {"roe", "roic", "revenue_growth", "net_income_growth", "cfo_to_ni", "pe", "pb"}
-)
 _JUDGE_SNAPSHOT_FIELDS = (
     "price",
     "turnover",
@@ -87,8 +84,6 @@ _JUDGE_SNAPSHOT_FIELDS = (
     "presets",
     "industry",
     "sector",
-    "industry_percentiles",
-    "industry_score",
 )
 
 
@@ -158,7 +153,7 @@ def _latest_financials(entries: list) -> dict[str, float]:
     for e in entries:
         if e.metric_value is None:
             continue
-        key = (e.fiscal_year, _PERIOD_RANK.get(e.fiscal_period, 0))
+        key = period_key(e.fiscal_year, e.fiscal_period)
         if e.metric_name not in best or key > best[e.metric_name][0]:
             best[e.metric_name] = (key, e.metric_value)
     return {k: v[1] for k, v in best.items()}
@@ -270,7 +265,6 @@ _BS_CF_METRICS = frozenset(
     }
 )
 _MONTH_TO_PERIOD = {3: "Q1", 6: "Q2", 9: "Q3", 12: "Q4"}
-_PERIOD_RANK = {"Q1": 1, "Q2": 2, "Semi": 2, "Q3": 3, "Q4": 4, "Annual": 4}
 _PERIOD_END = {
     "Q1": "03-31",
     "Q2": "06-30",
@@ -403,7 +397,7 @@ def _financial_asof(financials: dict[str, list]) -> str | None:
     periods = {(e.fiscal_year, e.fiscal_period) for entries in financials.values() for e in entries}
     if not periods:
         return None
-    year, period = max(periods, key=lambda p: (p[0], _PERIOD_RANK.get(p[1], 0)))
+    year, period = max(periods, key=lambda p: period_key(p[0], p[1]))
     end = _PERIOD_END.get(period)
     return f"{year}{period}（{year}-{end}）" if end else f"{year}{period}"
 
@@ -431,7 +425,7 @@ async def trigger_run(db: AsyncSession, params: dict, enqueue: bool = True) -> S
     pool = params.get("pool", "all")
     if mode != "presets":
         raise ValueError(f"未知触发模式: {mode!r}")
-    if combine not in {"union", "intersection", "flatten"}:
+    if combine != "union":
         raise ValueError(f"未知组合方式: {combine!r}")
     if not preset_ids:
         raise ValueError("presets 模式必须选择至少一个预设")
@@ -470,7 +464,7 @@ async def trigger_run(db: AsyncSession, params: dict, enqueue: bool = True) -> S
     # 任意两次触发哈希一致，历史运行匹配据此确认同口径基线。
     from screener.compose import compose_rules
 
-    preview = compose_rules(ordered, pool, combine)
+    preview = compose_rules(ordered, pool)
     run = ScreenerRun(
         criteria_hash=hash_criteria(json.dumps(preview, sort_keys=True)),
         criteria_text=criteria_text,
@@ -527,7 +521,7 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
         if missing:
             raise ValueError(f"预设已不存在（触发后被删除）: {missing}")
         presets = [by_id[i] for i in run.preset_ids]
-        rules = compose_rules(presets, run.pool_override or "all", run.combine_mode or "union")
+        rules = compose_rules(presets, run.pool_override or "all")
         rules["preset_ids"] = run.preset_ids
         run.rules = rules
         await db.flush()
@@ -567,7 +561,7 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
         if any(fc.get("check") == "goodwill_ratio" for fc in fact_checks):
             fact_metrics.add("goodwill_ratio")
         check_metrics = required_data_metrics(needed_metrics)
-        load_metrics = required_data_metrics(needed_metrics | _RANKING_METRICS) | fact_metrics
+        load_metrics = required_data_metrics(needed_metrics) | fact_metrics
         await _ensure_market_data(db, load_metrics)
         # 按「所需指标 × 最新报告期」过滤加载（全市场多期数据全量加载不可持续）
         _date, _year, _period = _latest_fiscal()
@@ -589,22 +583,7 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
             )
 
         _attach_financial_types(pool, financials)
-        industry_rank = compute_industry_percentiles(pool, financials)
-        for cand in pool:
-            info = industry_rank.get(cand["ticker"], {})
-            cand["industry_percentiles"] = info.get("industry_percentiles") or {}
-            cand["industry_score"] = float(info.get("industry_score") or 0.5)
 
-        # v5 绝对估值锚：拉一次最新 10 年国债收益率注入候选（run 内单值，
-        # 缺失 → earnings_yield_spread 指标缺失，量化规则按 missing_data_policy 处理）
-        if pool:
-            from screener.ingest import fetch_bond_rate
-
-            bond = await fetch_bond_rate()
-            bond_yield = bond.get("cn_10y") if bond else None
-            if bond_yield is not None:
-                for c in pool:
-                    c["bond_yield_10y"] = bond_yield
         excluded_missing: list[dict] = []
         if run.mode == "presets" and run.combine_mode == "union":
             # union：每个预设独立初筛 → 票数排名（hits ↓ → score ↓ → 市值 ↓）
@@ -619,7 +598,6 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
                 key=lambda e: (
                     e["hits"],
                     e["score"],
-                    spot_by_ticker.get(e["ticker"], {}).get("industry_score") or 0.0,
                     spot_by_ticker.get(e["ticker"], {}).get("market_cap") or 0.0,
                 ),
                 reverse=True,
@@ -665,21 +643,6 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
         growth_map: dict[str, dict[str, float]] = {}
         if fact_needs_growth and candidates:
             growth_map = await _growth_inputs(db, [c["ticker"] for c in candidates], _year, _period)
-        # 质押快照（v4-T6a）：候选层一次 IN 查询；不在表 = 无质押 = pass
-        fact_needs_pledge = any(fc.get("check") == "pledge_ratio" for fc in fact_checks)
-        pledge_map: dict[str, float] = {}
-        if fact_needs_pledge and candidates:
-            from market.models import StockPledge
-
-            pledge_rows = (
-                await db.execute(
-                    select(StockPledge.ticker, StockPledge.pledge_ratio).where(
-                        StockPledge.ticker.in_([c["ticker"] for c in candidates])
-                    )
-                )
-            ).all()
-            pledge_map = {t: r for t, r in pledge_rows}
-
         judgements: list[dict] = []
         for cand in candidates:
             if fact_checks:
@@ -687,9 +650,6 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
                 for gname, gval in growth_map.get(cand["ticker"], {}).items():
                     # 自算营收增速仅作 yjbb revenue_growth 缺失时的 fallback
                     fin.setdefault(gname, gval)
-                # 质押检查走 financials dict 传递（与 cash_coverage 同通道）
-                if fact_needs_pledge:
-                    fin.setdefault("pledge_ratio", pledge_map.get(cand["ticker"]))
                 fact_results = await run_fact_checks(
                     fact_checks,
                     fin,

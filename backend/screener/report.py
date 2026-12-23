@@ -78,7 +78,7 @@ def _extract_criteria_items(criteria_text: str) -> list[str]:
 
 
 def _preset_mode(run: dict, judgements: list[dict]) -> bool:
-    """union/intersection 预设模式判定：任一 judgement snapshot 带 presets 标注即启用。"""
+    """union 预设模式判定：任一 judgement snapshot 带 presets 标注即启用。"""
     return any((j.get("snapshot") or {}).get("presets") for j in judgements)
 
 
@@ -135,9 +135,7 @@ def _fmt_outcome_summary(rows: list[dict]) -> list[str]:
         avg_ret = sum(rets) / len(rets) if rets else None
         body.append(
             f"| {labels.get(horizon, horizon)} | {n} | {wins}/{n}（{wins / n:.0%}） | "
-            f"{avg_excess:+.2%} | "
-            + (f"{avg_ret:+.2%}" if avg_ret is not None else "-")
-            + " |"
+            f"{avg_excess:+.2%} | " + (f"{avg_ret:+.2%}" if avg_ret is not None else "-") + " |"
         )
     if not body:
         return []
@@ -235,7 +233,7 @@ def build_report(
         lines.append(f"### {j['name']}（{j['ticker']}）")
         lines.append("")
         snap = j.get("snapshot") or {}
-        # ── 1 量化筛选（数值 + 行业分位）──
+        # ── 1 量化筛选（数值）──
         lines.append("**量化筛选**")
         lines.append("")
         if snap.get("industry"):
@@ -245,23 +243,6 @@ def build_report(
         )
         if snap.get("score") is not None:
             lines.append(f"- 初筛得分：{snap['score']}")
-        percentiles = snap.get("industry_percentiles") or {}
-        if percentiles:
-            labels = {
-                "roe": "ROE",
-                "revenue_growth": "营收增长",
-                "net_income_growth": "净利增长",
-                "cfo_to_ni": "现金流/净利",
-                "pe": "PE",
-                "pb": "PB",
-            }
-            parts = [
-                f"{labels.get(k, k)} {float(v) * 100:.0f}%"
-                for k, v in percentiles.items()
-                if v is not None
-            ]
-            if parts:
-                lines.append("- 行业分位：" + "、".join(parts))
         if preset_mode and snap.get("presets"):
             lines.append(f"- 命中：{_preset_label(snap)}")
             from screener.seeds import PRESET_EVIDENCE

@@ -18,7 +18,6 @@ class Settings(BaseSettings):
     # --- App ---
     APP_NAME: str = "AI Research OS"
     APP_VERSION: str = "0.1.0"
-    DEBUG: bool = False
     ENV: Literal["development", "staging", "production"] = "development"
 
     # --- Database ---
@@ -30,10 +29,6 @@ class Settings(BaseSettings):
     # --- Redis ---
     REDIS_URL: str = "redis://127.0.0.1:6380/0"  # docker-compose exposes 6380→6379
     REDIS_TTL: int = 3600
-
-    # --- Market ---
-    AKSHARE_ENABLED: bool = True
-    YFINANCE_ENABLED: bool = True
 
     # --- External data sources (machine-specific, override in .env) ---
     # Directory of the akshare_mcp venv used for the subprocess data layer.
@@ -60,11 +55,8 @@ class Settings(BaseSettings):
     SCREENER_SCHEDULE: str = "30 16 * * 1-5"  # Weekdays 4:30pm after close
     # 前瞻跟踪回填：推荐收益到期计算（盘前跑，避开收盘后的数据同步窗口）
     OUTCOMES_BACKFILL_SCHEDULE: str = "0 8 * * 1-5"
-    # 质押快照刷新：工作日盘前灌一次全市场质押数据（T8，幂等先删再插）
-    PLEDGE_SNAPSHOT_SCHEDULE: str = "30 8 * * 1-5"
     # 默认跑回测验证过的金融价值+深度价值（style_tag 逗号分隔）
     SCREENER_SCHEDULE_PRESETS: str = "financial,value"
-    EVENT_LOG_RETENTION_DAYS: int = 90  # event_log 无自动清理；手动/运维处理
 
     # --- CORS ---
     CORS_ORIGINS: list[str] = ["http://localhost:5173"]

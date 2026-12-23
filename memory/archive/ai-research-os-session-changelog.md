@@ -3,6 +3,16 @@
 > 2026-12-22 从 `memory/ai-research-os-session.md` 主文件移出，仅作历史回溯；现行状态见 `memory/ai-research-os-session.md`。新增记录请追加在本文件顶部（`## 变更日志` 之后）。
 
 ## 变更日志
+- **2026-12-23（S1 简化：删除与清理，未提交）**:
+  - 删除质押快照链路（`pledge_snapshot` 调度/配置、`ingest.py` 质押采集函数、`fact_checks.pledge_ratio`、预设规则；`market.stock_pledge` 表与模型保留不再刷新）。
+  - 删除行业相对排名（`screener/industry_ranking.py` 与测试；排序键退化为 `(hits, score, market_cap)`；报告不再出行业分位）。
+  - 预设组合仅保留 union（`compose_rules(presets, pool)` 两参；`combine` 仅接受 `union`，其他 422；前端删组合方式下拉）。
+  - 删除 `earnings_yield_spread` 指标与 run 内 `fetch_bond_rate` 实时拉取（回测 `fetch_bond_rate_history` 保留）；刷新种子迁移 `f3c9d1e7a2b4`（head，45 版本）：内置 48 指标 / 8 预设，`pledge_ratio` 与 `earnings_yield_spread` 已移除。
+  - 删除死代码（`_load_day_closes` / `_load_day_volumes` / `_child_single`）；`_PERIOD_RANK` 四处重复收敛到 `screener/periods.py`（`PERIOD_RANK` + `period_key`）。
+  - 依赖与配置：移除 `openai`/`langgraph`/`opentelemetry-api`/`opentelemetry-sdk`，`pymysql`/`psycopg2-binary` 移入主依赖；`.env.example` 与 `Settings` 对齐；删除 `DEBUG`/`AKSHARE_ENABLED`/`YFINANCE_ENABLED`/`EVENT_LOG_RETENTION_DAYS`。
+  - 前端移除未用 `vue-echarts`/`pinia`；仓库清理删除 5 个孤儿测试 PDF、`presets_qualitative_backup.json`、`Dockerfile.backend`，取消跟踪 `main_board_stocks.csv`，清理 `Makefile`/`docker/init.sql`/`.gitignore`。
+  - 文档同步（README/USAGE/backend README/ARCHITECTURE/tools README/frontend README/memory 快照）；新增 S2 计划草案 `docs/plan/2026-12-23-simplification-batch2.md`。
+  - 验证：改动 22 个后端文件 ruff check + format --check 通过；全量测试分块跑完 **398 passed, 2 skipped**（`test_screener_backtest_data.py` 33 passed + 其余 211 passed/2 skipped + 154 passed）；`frontend npm run build` 成功。
 - **2026-12-22（P0 安全与正确性修复，提交 `a984963`）**:
   - 归档脚本去明文外部 MySQL 凭据（改为占位符）；`price_service._background_refill` 改用 `managed_session()`；`service._latest_financials` 改用 `_PERIOD_RANK` 排序；`outcomes.HORIZONS` 改自然日 30/91/182；`backtest_data.fetch_index_daily` 起止日期动态化；`SNAPSHOT_FIELDS` 统一（含 `float_market_cap`）；前端 `api.ts` 兼容 `{error}`、`Screener.vue` 终态失效关联查询与历史失败 run 不刷屏。
   - 外部 MySQL 密码轮换仍需用户操作；原排查报告与 P0 计划文档已合并/清理。

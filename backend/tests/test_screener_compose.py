@@ -1,20 +1,23 @@
-"""预设组合规则纯函数单测 — flatten/intersection/union 语义 + union 初筛。"""
+"""预设组合规则纯函数单测 — union 语义 + union 初筛。"""
 
 from __future__ import annotations
 
-import pytest
-
-pytestmark = pytest.mark.fast
-
 from types import SimpleNamespace
 
+import pytest
+
 from screener.compose import compose_rules, evaluate_quant_rules_by_preset
+
+pytestmark = pytest.mark.fast
 
 
 def _preset(name, quant_rules, qualitative=None, suggested_pool="all", style_tag="core"):
     return SimpleNamespace(
-        name=name, quant_rules=quant_rules, qualitative=qualitative or [],
-        suggested_pool=suggested_pool, style_tag=style_tag,
+        name=name,
+        quant_rules=quant_rules,
+        qualitative=qualitative or [],
+        suggested_pool=suggested_pool,
+        style_tag=style_tag,
     )
 
 
@@ -25,46 +28,18 @@ def _rule(metric, op, value, policy="exclude"):
 # ── compose_rules ─────────────────────────────────────────────────────
 
 
-def test_flatten_concat_with_later_override():
-    """flatten：quant_rules 拼接 AND；同 metric 冲突按传入顺序后者覆盖。"""
-    p1 = _preset("P1", [_rule("roe", ">", 10), _rule("market_cap", ">", 1e9)])
-    p2 = _preset("P2", [_rule("roe", ">", 20), _rule("debt_to_equity", "<", 40)])
-    rules = compose_rules([p1, p2], pool="main", combine="flatten")
-
-    assert rules["combine"] == "flatten"
-    assert rules["preset_names"] == ["P1", "P2"]
-    assert rules["stock_pool"] == {"type": "main"}
-    metrics = [r["metric"] for r in rules["quant_rules"]]
-    # roe 只出现一次，取后者（P2）的阈值
-    assert metrics.count("roe") == 1
-    roe_rule = next(r for r in rules["quant_rules"] if r["metric"] == "roe")
-    assert roe_rule["value"] == 20
-    assert metrics == ["roe", "market_cap", "debt_to_equity"]  # 后者覆盖但不追加到尾部
-
-
-def test_intersection_concat_all():
-    """intersection：quant_rules 全拼接（AND），combine 标记。"""
-    p1 = _preset("P1", [_rule("roe", ">", 10)])
-    p2 = _preset("P2", [_rule("roe", ">", 15), _rule("market_cap", ">", 1e9)])
-    rules = compose_rules([p1, p2], pool="all", combine="intersection")
-
-    assert rules["combine"] == "intersection"
-    assert len(rules["quant_rules"]) == 3  # 不去重，全部 AND
-    assert rules["qualitative_criteria"] == []
-
-
 def test_union_qualitative_dedupe_preserve_order():
     """union：定性条目去重拼接、保持首次出现顺序，并带来源预设前缀。"""
     p1 = _preset("P1", [_rule("roe", ">", 10)], qualitative=["护城河", "现金充裕"])
     p2 = _preset("P2", [_rule("roe", ">", 15)], qualitative=["现金充裕", "周期底部"])
-    rules = compose_rules([p1, p2], pool="all", combine="union")
+    rules = compose_rules([p1, p2], pool="all")
 
     assert rules["combine"] == "union"
     assert rules["qualitative_criteria"] == ["[P1] 护城河", "[P1] 现金充裕", "[P2] 周期底部"]
 
 
 def test_union_mixed_qualitative_dict_and_str():
-    """union：qualitative 中 dict（fact_check）拆出到 fact_checks 键且不加前缀；str 留在原路径并加前缀。"""
+    """union：dict（fact_check）拆出 fact_checks 且不加前缀；str 加前缀。"""
     p1 = _preset(
         "P1",
         [_rule("roe", ">", 10)],
@@ -81,7 +56,7 @@ def test_union_mixed_qualitative_dict_and_str():
             "现金充裕",
         ],
     )
-    rules = compose_rules([p1, p2], pool="all", combine="union")
+    rules = compose_rules([p1, p2], pool="all")
 
     assert rules["fact_checks"] == [
         {"type": "fact_check", "check": "审计意见", "prompt": "近三年审计意见均为标准无保留"},
@@ -93,7 +68,7 @@ def test_union_mixed_qualitative_dict_and_str():
 def test_pool_param_overrides_suggested_pool():
     """pool 参数覆盖各预设的 suggested_pool。"""
     p1 = _preset("P1", [_rule("roe", ">", 10)], suggested_pool="chinext")
-    rules = compose_rules([p1], pool="star", combine="union")
+    rules = compose_rules([p1], pool="star")
     assert rules["stock_pool"] == {"type": "star"}
 
 
@@ -134,25 +109,23 @@ def test_union_eval_collects_excluded_missing_only_unmatched():
     )
 
     assert set(result) == {"AAA", "BBB"}  # 命中了 P2
-    assert excluded == [
-        {"ticker": "CCC", "name": "丙", "missing": ["roe"], "presets": ["P1"]}
-    ]
+    assert excluded == [{"ticker": "CCC", "name": "丙", "missing": ["roe"], "presets": ["P1"]}]
 
 
 def test_sector_scope_from_presets():
     industrial = _preset("核心", [_rule("market_cap", ">", 1e9)], style_tag="core")
     financial = _preset("金融", [_rule("pb", "<", 1.5)], style_tag="financial")
-    assert compose_rules([industrial], "all", "union")["sector_scope"] == "industrial"
-    assert compose_rules([financial], "all", "union")["sector_scope"] == "financial"
-    assert compose_rules([industrial, financial], "all", "union")["sector_scope"] == "all"
+    assert compose_rules([industrial], "all")["sector_scope"] == "industrial"
+    assert compose_rules([financial], "all")["sector_scope"] == "financial"
+    assert compose_rules([industrial, financial], "all")["sector_scope"] == "all"
 
 
 def test_sector_scope_bank_insurance():
     bank = _preset("银行", [_rule("pb", "<", 1.5)], style_tag="bank")
     insurance = _preset("保险", [_rule("pb", "<", 2)], style_tag="insurance")
-    assert compose_rules([bank], "all", "union")["sector_scope"] == "bank"
-    assert compose_rules([insurance], "all", "union")["sector_scope"] == "insurance"
-    assert compose_rules([bank, insurance], "all", "union")["sector_scope"] == "financial"
+    assert compose_rules([bank], "all")["sector_scope"] == "bank"
+    assert compose_rules([insurance], "all")["sector_scope"] == "insurance"
+    assert compose_rules([bank, insurance], "all")["sector_scope"] == "financial"
 
 
 def test_union_eval_bank_scope():
@@ -193,14 +166,18 @@ def test_union_eval_financial_metric_rules():
     financials = {
         "AAA": [
             FinancialMetricEntry(
-                metric_name="roe", metric_value=18.0,
-                fiscal_year=2026, fiscal_period="Q2",
+                metric_name="roe",
+                metric_value=18.0,
+                fiscal_year=2026,
+                fiscal_period="Q2",
             )
         ],
         "BBB": [
             FinancialMetricEntry(
-                metric_name="roe", metric_value=10.0,
-                fiscal_year=2026, fiscal_period="Q2",
+                metric_name="roe",
+                metric_value=10.0,
+                fiscal_year=2026,
+                fiscal_period="Q2",
             )
         ],
     }
@@ -213,7 +190,7 @@ def test_union_with_qualitative_end_to_end():
     """union + 定性标准全链路：compose_rules 产出定性条目与量化规则，评估可走通。"""
     p1 = _preset("P1", [_rule("roe", ">", 15)], qualitative=["护城河"])
     p2 = _preset("P2", [_rule("market_cap", ">", 1e9)], qualitative=["现金充裕"])
-    rules = compose_rules([p1, p2], pool="all", combine="union")
+    rules = compose_rules([p1, p2], pool="all")
     assert rules["qualitative_criteria"] == ["[P1] 护城河", "[P2] 现金充裕"]
 
     from market.domain import FinancialMetricEntry
@@ -223,12 +200,18 @@ def test_union_with_qualitative_end_to_end():
         {"ticker": "BBB", "name": "乙", "market_cap": 3e9},
     ]
     financials = {
-        "AAA": [FinancialMetricEntry(metric_name="roe", metric_value=20.0, fiscal_year=2026, fiscal_period="Q2")],
-        "BBB": [FinancialMetricEntry(metric_name="roe", metric_value=5.0, fiscal_year=2026, fiscal_period="Q2")],
+        "AAA": [
+            FinancialMetricEntry(
+                metric_name="roe", metric_value=20.0, fiscal_year=2026, fiscal_period="Q2"
+            )
+        ],
+        "BBB": [
+            FinancialMetricEntry(
+                metric_name="roe", metric_value=5.0, fiscal_year=2026, fiscal_period="Q2"
+            )
+        ],
     }
-    result = evaluate_quant_rules_by_preset(
-        candidates, [p1, p2], financials_by_ticker=financials
-    )
+    result = evaluate_quant_rules_by_preset(candidates, [p1, p2], financials_by_ticker=financials)
     assert set(result) == {"AAA", "BBB"}  # union：命中任一预设即入选
     assert result["AAA"]["presets"] == ["P1", "P2"]
     assert result["BBB"]["presets"] == ["P2"]

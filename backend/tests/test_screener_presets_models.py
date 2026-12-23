@@ -29,7 +29,7 @@ async def test_metric_def_insert_and_query(test_session: AsyncSession):
 
 
 async def test_criteria_preset_defaults(test_session: AsyncSession):
-    """CriteriaPreset.quant_rules 默认 []，qualitative 默认 []，is_builtin/is_active 默认 FALSE/TRUE。"""
+    """CriteriaPreset 默认值：quant_rules/qualitative=[]，is_builtin=FALSE，active=TRUE。"""
     p = CriteriaPreset(name="我的预设")
     test_session.add(p)
     await test_session.flush()
@@ -47,12 +47,24 @@ async def test_criteria_preset_defaults(test_session: AsyncSession):
 async def test_builtin_preset_seeds_exist(test_session: AsyncSession):
     """迁移种子：内置六套预设（五套通用 + 金融行业专属）。"""
     rows = (
-        await test_session.execute(select(CriteriaPreset).where(CriteriaPreset.is_builtin.is_(True)))
-    ).scalars().all()
+        (
+            await test_session.execute(
+                select(CriteriaPreset).where(CriteriaPreset.is_builtin.is_(True))
+            )
+        )
+        .scalars()
+        .all()
+    )
     tags = {r.style_tag for r in rows}
     assert tags == {
-        "core", "growth", "value", "garp", "cycle",
-        "financial", "bank", "insurance",
+        "core",
+        "growth",
+        "value",
+        "garp",
+        "cycle",
+        "financial",
+        "bank",
+        "insurance",
     }
     for r in rows:
         assert len(r.quant_rules) >= 2, f"{r.style_tag} quant_rules 为空"
@@ -151,19 +163,20 @@ async def test_value_preset_has_valuation_rules(test_session: AsyncSession):
     assert {"pe", "pb"} <= metrics
 
 
-async def test_verified_presets_have_pledge_check(test_session: AsyncSession):
-    """v4-T6a：深度价值/金融价值预设挂大股东质押检查。"""
+async def test_verified_presets_no_pledge_check(test_session: AsyncSession):
+    """质押检查已下线：内置预设不应再挂 pledge_ratio。"""
     rows = (
-        await test_session.execute(select(CriteriaPreset).where(CriteriaPreset.is_builtin.is_(True)))
-    ).scalars().all()
-    by_tag = {r.style_tag: r for r in rows}
-    for tag in ("value", "financial"):
-        checks = {
-            q.get("check")
-            for q in by_tag[tag].qualitative
-            if isinstance(q, dict)
-        }
-        assert "pledge_ratio" in checks, tag
+        (
+            await test_session.execute(
+                select(CriteriaPreset).where(CriteriaPreset.is_builtin.is_(True))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for row in rows:
+        checks = {q.get("check") for q in row.qualitative if isinstance(q, dict)}
+        assert "pledge_ratio" not in checks, row.style_tag
 
 
 async def test_run_v1_mode_columns_nullable(test_session: AsyncSession):

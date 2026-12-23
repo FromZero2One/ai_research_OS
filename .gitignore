@@ -50,3 +50,7 @@ uvicorn_err.log
 
 # DB backups (local only)
 backups/
+
+# 工具缓存
+.pytest_cache/
+.ruff_cache/

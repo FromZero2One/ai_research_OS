@@ -92,7 +92,6 @@ const presets = computed(() => presetsData.value?.presets || [])
 const activePresets = computed(() => presets.value)
 const selectablePresets = computed(() => presets.value.filter((p) => p.is_active))
 const selectedPresetIds = ref<string[]>([])
-const combineMode = ref<'union' | 'intersection' | 'flatten'>('union')
 const pool = ref('all')
 
 // 指标中文名，用于卡片上的规则摘要
@@ -135,11 +134,6 @@ const _POOLS = [
   { value: 'chinext', label: '创业板' },
   { value: 'star', label: '科创板' },
 ]
-const _COMBINES = [
-  { value: 'union', label: '并集（票数排名）' },
-  { value: 'intersection', label: '交集（同时满足全部）' },
-  { value: 'flatten', label: '拉平（全部条件 AND）' },
-]
 const styleLabels: Record<string, string> = {
   core: '核心资产', growth: '高成长', value: '深度价值',
   garp: 'GARP', cycle: '周期反转', financial: '金融价值',
@@ -152,7 +146,7 @@ function presetParams() {
     mode: 'presets' as const,
     pool: pool.value,
     preset_ids: selectedPresetIds.value,
-    combine: combineMode.value,
+    combine: 'union' as const,
   }
 }
 
@@ -277,12 +271,6 @@ function viewDetail(run: ScreenerRunSummary) {
           <span class="section-label">股票池</span>
           <el-select v-model="pool" style="width: 140px">
             <el-option v-for="p in _POOLS" :key="p.value" :value="p.value" :label="p.label" />
-          </el-select>
-        </div>
-        <div class="trigger-field">
-          <span class="section-label">组合方式</span>
-          <el-select v-model="combineMode" style="width: 200px">
-            <el-option v-for="c in _COMBINES" :key="c.value" :value="c.value" :label="c.label" />
           </el-select>
         </div>
         <div class="trigger-field trigger-presets">

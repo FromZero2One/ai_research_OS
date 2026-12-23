@@ -249,7 +249,7 @@ export interface TriggerParamsBody {
   mode: 'presets'
   pool: string
   preset_ids: string[]
-  combine: 'union' | 'intersection' | 'flatten'
+  combine: 'union'
 }
 
 export function useScreenerMetrics() {

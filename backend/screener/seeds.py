@@ -293,13 +293,6 @@ BUILTIN_METRICS: list[dict] = [
         "data_source": "derived",
         "description": "FCFF / 总市值 × 100",
     },
-    {
-        "key": "earnings_yield_spread",
-        "name_cn": "盈利收益率−国债(%)",
-        "category": "valuation",
-        "data_source": "derived",
-        "description": "1/PE − 10年期国债收益率（格雷厄姆底线）",
-    },
     # 银行专属（F10）
     {
         "key": "net_interest_margin",
@@ -420,25 +413,9 @@ BUILTIN_PRESETS: list[dict] = [
             {"metric": "fcf_yield", "op": ">", "value": 0, "missing_data_policy": _EX},
             {"metric": "pe", "op": "<", "value": 25, "missing_data_policy": _EX},
             {"metric": "pb", "op": "<", "value": 3, "missing_data_policy": _EX},
-            # v5 绝对估值锚：盈利收益率至少比 10 年国债高 2 个百分点（格雷厄姆底线）
-            {
-                "metric": "earnings_yield_spread",
-                "op": ">=",
-                "value": 2.0,
-                "missing_data_policy": _EX,
-            },
             {"metric": "market_cap", "op": ">", "value": 5e9, "missing_data_policy": _EX},
         ],
         "qualitative": [
-            # 大股东质押（v4-T6a）：>30% fail / 20~30% insufficient；
-            # 候选不在质押名单 = 无质押 = pass。金融股豁免。
-            {
-                "type": "fact_check",
-                "check": "pledge_ratio",
-                "threshold": 30.0,
-                "threshold_low": 20.0,
-                "exempt_financial_type": ["bank", "insurance"],
-            },
             {
                 "type": "fact_check",
                 "check": "cash_coverage",
@@ -536,26 +513,10 @@ BUILTIN_PRESETS: list[dict] = [
         "quant_rules": [
             {"metric": "pb", "op": "<", "value": 1.5, "missing_data_policy": _EX},
             {"metric": "pe", "op": "<", "value": 10, "missing_data_policy": _EX},
-            # v5 绝对估值锚：金融股盈利能力稳定，同样要求收益差 2 个百分点
-            {
-                "metric": "earnings_yield_spread",
-                "op": ">=",
-                "value": 2.0,
-                "missing_data_policy": _EX,
-            },
             {"metric": "roe", "op": ">", "value": 8, "missing_data_policy": _EX},
             {"metric": "market_cap", "op": ">", "value": 1e10, "missing_data_policy": _EX},
         ],
         "qualitative": [
-            # 大股东质押（v4-T6a）：金融价值覆盖银行/保险/券商——
-            # 银行/保险豁免，券商（other）不豁免（券商也有股东质押爆雷案例）
-            {
-                "type": "fact_check",
-                "check": "pledge_ratio",
-                "threshold": 30.0,
-                "threshold_low": 20.0,
-                "exempt_financial_type": ["bank", "insurance"],
-            },
             {
                 "type": "fact_check",
                 "check": "cash_coverage",

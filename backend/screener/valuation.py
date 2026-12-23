@@ -18,19 +18,20 @@ TTM 公式：最新年报 + 本期累计 − 上年同期累计。
 from __future__ import annotations
 
 from market.domain import FinancialMetricEntry
+from screener.periods import PERIOD_RANK, period_key
 
-VALUATION_METRICS: frozenset[str] = frozenset(
-    {"pe", "pb", "ps", "peg", "fcf_yield", "earnings_yield_spread"}
-)
+VALUATION_METRICS: frozenset[str] = frozenset({"pe", "pb", "ps", "peg", "fcf_yield"})
 VALUATION_INPUTS: frozenset[str] = frozenset(
     {
-        "net_income", "revenue", "total_assets", "total_liabilities",
-        "net_income_growth", "fcff",
+        "net_income",
+        "revenue",
+        "total_assets",
+        "total_liabilities",
+        "net_income_growth",
+        "fcff",
     }
 )
-QUALITY_METRICS: frozenset[str] = frozenset(
-    {"cfo_to_ni", "cfo_to_revenue", "accrual_ratio"}
-)
+QUALITY_METRICS: frozenset[str] = frozenset({"cfo_to_ni", "cfo_to_revenue", "accrual_ratio"})
 QUALITY_INPUTS: frozenset[str] = frozenset(
     {"operating_cash_flow", "net_income", "revenue", "total_assets"}
 )
@@ -43,23 +44,19 @@ _VALUATION_INPUT_MAP: dict[str, frozenset[str]] = {
     "ps": frozenset({"revenue"}),
     "peg": frozenset({"net_income", "net_income_growth"}),
     "fcf_yield": frozenset({"fcff"}),
-    "earnings_yield_spread": frozenset({"net_income"}),
 }
 _QUALITY_INPUT_MAP: dict[str, frozenset[str]] = {
     "cfo_to_ni": frozenset({"operating_cash_flow", "net_income"}),
     "cfo_to_revenue": frozenset({"operating_cash_flow", "revenue"}),
-    "accrual_ratio": frozenset(
-        {"operating_cash_flow", "net_income", "total_assets"}
-    ),
+    "accrual_ratio": frozenset({"operating_cash_flow", "net_income", "total_assets"}),
 }
 
-_PERIOD_RANK = {"Q1": 1, "Q2": 2, "Semi": 2, "Q3": 3, "Q4": 4, "Annual": 4}
 _PERIOD_ANNUALIZE = {1: 4.0, 2: 2.0, 3: 4.0 / 3.0, 4: 1.0}
 
 
 def annualization_factor(period: str | None) -> float:
     """年初至今累计值 → 年化值的乘数。未知期次按年报处理（×1）。"""
-    return _PERIOD_ANNUALIZE.get(_PERIOD_RANK.get(period or "", 4), 1.0)
+    return _PERIOD_ANNUALIZE.get(PERIOD_RANK.get(period or "", 4), 1.0)
 
 
 def _metric_latest(
@@ -70,7 +67,7 @@ def _metric_latest(
     for entry in entries:
         if entry.metric_name != metric or entry.metric_value is None:
             continue
-        key = (entry.fiscal_year, _PERIOD_RANK.get(entry.fiscal_period, 0))
+        key = period_key(entry.fiscal_year, entry.fiscal_period)
         if best is None or key > best[0]:
             best = (key, entry.metric_value, entry.fiscal_period)
     return (best[1], best[2]) if best else (None, None)
@@ -79,7 +76,7 @@ def _metric_latest(
 def _latest_period(entries: list[FinancialMetricEntry]) -> str | None:
     best: tuple[tuple[int, int], str] | None = None
     for entry in entries:
-        key = (entry.fiscal_year, _PERIOD_RANK.get(entry.fiscal_period, 0))
+        key = period_key(entry.fiscal_year, entry.fiscal_period)
         if best is None or key > best[0]:
             best = (key, entry.fiscal_period)
     return best[1] if best else None
@@ -96,9 +93,7 @@ def _period_values(
     return values
 
 
-def ttm_value(
-    entries: list[FinancialMetricEntry], metric: str
-) -> tuple[float | None, bool]:
+def ttm_value(entries: list[FinancialMetricEntry], metric: str) -> tuple[float | None, bool]:
     """返回 (值, 是否为严格 TTM)。
 
     年报直接作为 TTM；季报用「上年年报 + 本期累计 − 上年同期」；历史期缺失
@@ -108,9 +103,9 @@ def ttm_value(
     if not values:
         return (None, False)
 
-    latest_key = max(values, key=lambda k: (k[0], _PERIOD_RANK.get(k[1], 0)))
+    latest_key = max(values, key=lambda k: period_key(k[0], k[1]))
     year, period = latest_key
-    rank = _PERIOD_RANK.get(period, 0)
+    rank = PERIOD_RANK.get(period, 0)
     current = values[latest_key]
     if rank == 4:
         return (current, True)
@@ -160,13 +155,6 @@ def derive_valuation(
     fcff, _ = _metric_latest(financials, "fcff")
     if fcff is not None:
         result["fcf_yield"] = fcff / market_cap * 100
-
-    # v5 绝对估值锚：盈利收益率 − 10 年国债收益率（格雷厄姆底线）。
-    # 国债收益率由 run 层拉取后经 candidate["bond_yield_10y"] 传入（百分数），
-    # 缺失 → 指标缺失（不阻塞初筛，量化规则按 missing_data_policy 处理）。
-    bond_yield = candidate.get("bond_yield_10y")
-    if result["pe"] is not None and bond_yield is not None:
-        result["earnings_yield_spread"] = 100.0 / result["pe"] - float(bond_yield)
     return result
 
 

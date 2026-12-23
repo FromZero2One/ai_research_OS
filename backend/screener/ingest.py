@@ -316,21 +316,30 @@ _AKSHARE_PROLOGUE = (
     "    os.environ.pop(_k, None)\n"
     "import socket\n"
     "_orig_gai = socket.getaddrinfo\n"
-    "socket.getaddrinfo = lambda *a, **k: [r for r in _orig_gai(*a, **k) if r[0] == socket.AF_INET]\n"
+    "socket.getaddrinfo = lambda *a, **k: "
+    "[r for r in _orig_gai(*a, **k) if r[0] == socket.AF_INET]\n"
     "import requests\n"
     "from requests.adapters import HTTPAdapter\n"
     "from urllib3.util.retry import Retry\n"
     "_orig_send = HTTPAdapter.send\n"
     "def _send_with_ua(self, request, *a, **k):\n"
-    "    request.headers.setdefault('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36')\n"
+    "    request.headers.setdefault('User-Agent', "
+    "'Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 Chrome/120 Safari/537.36')\n"
     "    return _orig_send(self, request, *a, **k)\n"
     "HTTPAdapter.send = _send_with_ua\n"
-    "_retry = Retry(total=4, backoff_factor=1.5, status_forcelist=[502, 503, 504], allowed_methods=None)\n"
+    "_retry = Retry(total=4, backoff_factor=1.5, "
+    "status_forcelist=[502, 503, 504], allowed_methods=None)\n"
     "_orig_init = HTTPAdapter.__init__\n"
     "def _init_with_retry(self, *a, **k):\n"
     "    k.setdefault('max_retries', _retry)\n"
     "    return _orig_init(self, *a, **k)\n"
     "HTTPAdapter.__init__ = _init_with_retry\n"
+)
+
+# 全市场原始行统一输出（子进程 print __R__: json）
+_EMIT_RECORDS = (
+    'print("__R__:" + json.dumps(df.to_dict(orient="records"), ensure_ascii=False, default=str))\n'
 )
 
 # 全市场 F10 主要指标（东财 datacenter）。分页 500/页，通常 ~27 页（含新三板）。
@@ -378,7 +387,7 @@ async def fetch_yjbb_raw(date: str) -> list[dict]:
         _AKSHARE_PROLOGUE
         + "import akshare as ak, json\n"
         + f"df = ak.stock_yjbb_em(date={date!r})\n"
-        + 'print("__R__:" + json.dumps(df.to_dict(orient="records"), ensure_ascii=False, default=str))\n'
+        + _EMIT_RECORDS
     )
     return await asyncio.to_thread(_run_child, code, 300)
 
@@ -395,7 +404,7 @@ async def fetch_zcfz_raw(date: str) -> list[dict]:
         _AKSHARE_PROLOGUE
         + "import akshare as ak, json\n"
         + f"df = ak.stock_zcfz_em(date={date!r})\n"
-        + 'print("__R__:" + json.dumps(df.to_dict(orient="records"), ensure_ascii=False, default=str))\n'
+        + _EMIT_RECORDS
     )
     return await asyncio.to_thread(_run_child, code, 300)
 
@@ -408,7 +417,7 @@ async def fetch_xjll_raw(date: str) -> list[dict]:
         _AKSHARE_PROLOGUE
         + "import akshare as ak, json\n"
         + f"df = ak.stock_xjll_em(date={date!r})\n"
-        + 'print("__R__:" + json.dumps(df.to_dict(orient="records"), ensure_ascii=False, default=str))\n'
+        + _EMIT_RECORDS
     )
     return await asyncio.to_thread(_run_child, code, 300)
 
@@ -421,7 +430,7 @@ async def fetch_sy_raw(date: str) -> list[dict]:
         _AKSHARE_PROLOGUE
         + "import akshare as ak, json\n"
         + f"df = ak.stock_sy_em(date={date!r})\n"
-        + 'print("__R__:" + json.dumps(df.to_dict(orient="records"), ensure_ascii=False, default=str))\n'
+        + _EMIT_RECORDS
     )
     return await asyncio.to_thread(_run_child, code, 300)
 
@@ -434,7 +443,7 @@ async def fetch_fhps_raw(date: str) -> list[dict]:
         _AKSHARE_PROLOGUE
         + "import akshare as ak, json\n"
         + f"df = ak.stock_fhps_em(date={date!r})\n"
-        + 'print("__R__:" + json.dumps(df.to_dict(orient="records"), ensure_ascii=False, default=str))\n'
+        + _EMIT_RECORDS
     )
     return await asyncio.to_thread(_run_child, code, 300)
 
@@ -448,57 +457,14 @@ async def fetch_main_finance_raw(date: str) -> list[dict]:
     return await asyncio.to_thread(_run_child, code, 420)
 
 
-_GPZY_CODE = (
-    _AKSHARE_PROLOGUE
-    + "import akshare as ak, json\n"
-    + "df = ak.stock_gpzy_pledge_ratio_em()\n"
-    + 'print("__R__:" + json.dumps(df.to_dict(orient="records"),'
-    + ' ensure_ascii=False, default=str))\n'
-)
-
-
-async def fetch_pledge_raw() -> list[dict]:
-    """全市场股权质押快照（stock_gpzy_pledge_ratio_em，只含有质押的公司）。"""
-    import asyncio
-
-    return await asyncio.to_thread(_run_child, _GPZY_CODE, 120)
-
-
-_BOND_RATE_CODE = (
-    _AKSHARE_PROLOGUE
-    + "import akshare as ak, json\n"
-    + "df = ak.bond_zh_us_rate()\n"
-    + "row = df.tail(1).iloc[0]\n"
-    + 'print("__R__:" + json.dumps({"date": str(row.iloc[0]),'
-    + ' "cn_10y": float(row["中国国债收益率10年"])}))\n'
-)
-
 _BOND_RATE_HISTORY_CODE = (
     _AKSHARE_PROLOGUE
     + "import akshare as ak, json\n"
     + "df = ak.bond_zh_us_rate()\n"
     + 'out = [{"date": str(row.iloc[0]), "cn_10y": float(row["中国国债收益率10年"])} '
-    + "for _, row in df.iterrows() if row[\"中国国债收益率10年\"] is not None]\n"
+    + 'for _, row in df.iterrows() if row["中国国债收益率10年"] is not None]\n'
     + 'print("__R__:" + json.dumps(out, ensure_ascii=False, default=str))\n'
 )
-
-
-async def fetch_bond_rate() -> dict | None:
-    """最新中国 10 年期国债收益率（bond_zh_us_rate，单值快照）。
-
-    返回 {"date": "YYYY-MM-DD", "cn_10y": 百分数}；失败返回 None
-    （国债数据缺失只影响 earnings_yield_spread 指标，不阻塞初筛）。
-    """
-    import asyncio
-
-    from core.logging import logger
-
-    try:
-        result = await asyncio.to_thread(_run_child, _BOND_RATE_CODE, 120)
-    except Exception as e:  # noqa: BLE001 — 单值快照失败降级为缺失
-        logger.warning("国债收益率拉取失败: %s", e)
-        return None
-    return result if isinstance(result, dict) else None
 
 
 async def fetch_bond_rate_history() -> list[dict]:
@@ -523,19 +489,6 @@ async def fetch_bond_rate_history() -> list[dict]:
             out.append({"date": date, "cn_10y": value})
     out.sort(key=lambda item: item["date"])
     return out
-
-
-def _child_single(ticker: str, fn: str) -> dict:
-    """单只报表拉取子进程模板（fn: akshare 函数名）。"""
-    sec = f"{'SH' if ticker.startswith(('6', '9')) else 'SZ'}{ticker}"
-    code = (
-        _AKSHARE_PROLOGUE
-        + "import akshare as ak, json\n"
-        + f"df = ak.{fn}(symbol={sec!r})\n"
-        + 'print("__R__:" + json.dumps(df.iloc[0].to_dict(), ensure_ascii=False, default=str))\n'
-    )
-    out = _run_child(code, 120)
-    return out if isinstance(out, dict) else {}
 
 
 # ── 编排层 ───────────────────────────────────────────────────────
@@ -671,7 +624,9 @@ async def ingest_marketwide_sy(db, date: str) -> int:
                 )
                 .distinct()
             )
-        ).scalars().all()
+        )
+        .scalars()
+        .all()
     )
     zero_count = 0
     for ticker in universe - has_sy:
@@ -685,9 +640,7 @@ async def ingest_marketwide_sy(db, date: str) -> int:
         )
         zero_count += 1
     ok = await upsert_metrics_batch(db, collected)
-    logger.info(
-        "全市场商誉入库: %d 家有商誉 + %d 家补零（共 %d 行）", len(has_sy), zero_count, ok
-    )
+    logger.info("全市场商誉入库: %d 家有商誉 + %d 家补零（共 %d 行）", len(has_sy), zero_count, ok)
     return len(collected)
 
 
@@ -717,57 +670,6 @@ async def ingest_marketwide_fhps(db, date: str) -> int:
     return len(collected)
 
 
-async def ingest_marketwide_pledge(db) -> int:
-    """全市场质押快照灌库（market.stock_pledge，先删再插幂等）。
-
-    v4-T6a：fact_checks.pledge_ratio 数据源。只含有质押的公司——
-    不在表 = 无质押（检查器按 pass 处理，不入 0 行）。
-    """
-    from datetime import UTC, datetime
-
-    from sqlalchemy import delete
-
-    from core.logging import logger
-    from market.models import StockPledge
-
-    raw = await fetch_pledge_raw()
-    rows: list[dict] = []
-    for row in raw:
-        ticker = str(row.get("股票代码") or "").strip()
-        ratio = _num(row.get("质押比例"))
-        if len(ticker) != 6 or not ticker.isdigit() or ratio is None or ratio <= 0:
-            continue
-        trade_date = row.get("交易日期")
-        # 接口给 epoch 毫秒或 'YYYY-MM-DD' 字符串
-        if isinstance(trade_date, (int, float)):
-            trade_date = datetime.fromtimestamp(trade_date / 1000, tz=UTC).date()
-        else:
-            try:
-                trade_date = _date.fromisoformat(str(trade_date)[:10])
-            except (TypeError, ValueError):
-                trade_date = _date.today()
-        rows.append({"ticker": ticker, "pledge_ratio": ratio, "trade_date": trade_date})
-
-    await db.execute(delete(StockPledge))
-    if rows:
-        db.add_all(StockPledge(**r) for r in rows)
-    await db.flush()
-    logger.info("全市场质押快照入库: %d 家（共 %d 行原始）", len(rows), len(raw))
-    return len(rows)
-
-
-async def refresh_pledge_snapshot() -> dict:
-    """定时 job 入口：全市场质押快照刷新（T8）。
-
-    自开 managed_session，模式同 outcomes.backfill_outcomes。
-    ingest_marketwide_pledge 幂等（先删再插），全量重灌 ~6s。
-    """
-    from core.database import managed_session
-
-    async with managed_session() as db:
-        count = await ingest_marketwide_pledge(db)
-        await db.commit()
-    return {"ingested": count}
 # 当前选股池只覆盖 A 股（沪/深/北交所）；F10 全市场接口还含新三板，入库前过滤。
 _A_SHARE_PREFIXES = ("00", "30", "60", "68", "92")
 

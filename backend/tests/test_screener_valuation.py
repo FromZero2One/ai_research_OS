@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-pytestmark = pytest.mark.fast
-
 from market.domain import FinancialMetricEntry
 from screener.valuation import (
     QUALITY_INPUTS,
@@ -17,6 +15,8 @@ from screener.valuation import (
     required_data_metrics,
     ttm_value,
 )
+
+pytestmark = pytest.mark.fast
 
 
 def _e(metric: str, value: float, period: str = "Q2", year: int = 2026):
@@ -39,10 +39,10 @@ class TestDeriveValuation:
     def test_pe_pb_ps(self):
         candidate = {"market_cap": 1e10}
         financials = [
-            _e("net_income", 5e8),          # 年化 1e9 → PE 10
-            _e("revenue", 2e9),             # 年化 4e9 → PS 2.5
+            _e("net_income", 5e8),  # 年化 1e9 → PE 10
+            _e("revenue", 2e9),  # 年化 4e9 → PS 2.5
             _e("total_assets", 8e9),
-            _e("total_liabilities", 3e9),   # 净资产 5e9 → PB 2
+            _e("total_liabilities", 3e9),  # 净资产 5e9 → PB 2
         ]
         values = derive_valuation(candidate, financials)
         assert values["pe"] == 10.0
@@ -102,7 +102,7 @@ class TestDeriveValuation:
             _e("total_liabilities", 3e9),
         ]
         values = derive_valuation({"market_cap": 1e10}, financials)
-        assert values["pe"] == 1e10 / 1.4e9      # FY2025 + 2026H1 - 2025H1
+        assert values["pe"] == 1e10 / 1.4e9  # FY2025 + 2026H1 - 2025H1
         assert values["ps"] == 1e10 / 4.7e9
         assert values["pb"] == 2.0
 
@@ -122,19 +122,19 @@ class TestDeriveValuation:
 
 class TestDeriveBankMetrics:
     def test_npl_ratio(self):
-        values = derive_bank_metrics([
-            _e("non_performing_loan", 2e9),
-            _e("gross_loans", 1e11),
-        ])
+        values = derive_bank_metrics(
+            [
+                _e("non_performing_loan", 2e9),
+                _e("gross_loans", 1e11),
+            ]
+        )
         assert values["npl_ratio"] == 2.0
 
     def test_missing_inputs(self):
         assert derive_bank_metrics([])["npl_ratio"] is None
 
     def test_required_inputs(self):
-        assert required_data_metrics({"npl_ratio"}) == {
-            "non_performing_loan", "gross_loans"
-        }
+        assert required_data_metrics({"npl_ratio"}) == {"non_performing_loan", "gross_loans"}
 
 
 class TestDeriveQuality:
@@ -151,11 +151,13 @@ class TestDeriveQuality:
         assert q["accrual_ratio"] == -5.0
 
     def test_negative_profit_has_no_cfo_ratio(self):
-        q = derive_quality([
-            _e("operating_cash_flow", 1e8, "Q2", 2026),
-            _e("net_income", -5e7, "Q2", 2026),
-            _e("total_assets", 8e9, "Q2", 2026),
-        ])
+        q = derive_quality(
+            [
+                _e("operating_cash_flow", 1e8, "Q2", 2026),
+                _e("net_income", -5e7, "Q2", 2026),
+                _e("total_assets", 8e9, "Q2", 2026),
+            ]
+        )
         assert q["cfo_to_ni"] is None
         assert q["accrual_ratio"] is not None
 
@@ -175,36 +177,13 @@ class TestRequiredDataMetrics:
         assert required_data_metrics({"fcf_yield"}) == {"fcff"}
 
     def test_quality_loads_precise_inputs(self):
-        assert required_data_metrics({"cfo_to_ni"}) == {
-            "operating_cash_flow", "net_income"
-        }
+        assert required_data_metrics({"cfo_to_ni"}) == {"operating_cash_flow", "net_income"}
         assert required_data_metrics({"accrual_ratio"}) == {
-            "operating_cash_flow", "net_income", "total_assets"
+            "operating_cash_flow",
+            "net_income",
+            "total_assets",
         }
-        assert QUALITY_INPUTS == {
-            "operating_cash_flow", "net_income", "revenue", "total_assets"
-        }
+        assert QUALITY_INPUTS == {"operating_cash_flow", "net_income", "revenue", "total_assets"}
 
     def test_non_valuation_unchanged(self):
         assert required_data_metrics({"roe", "market_cap"}) == {"roe", "market_cap"}
-
-
-class TestEarningsYieldSpread:
-    """v5 绝对估值锚：盈利收益率 − 10 年国债收益率（格雷厄姆底线）。"""
-
-    def test_spread_computed(self):
-        candidate = {"market_cap": 1e10, "bond_yield_10y": 1.17}
-        financials = [_e("net_income", 5e8)]  # 年化 1e9 → PE 10 → EY 10%
-        values = derive_valuation(candidate, financials)
-        assert values["earnings_yield_spread"] == pytest.approx(10.0 - 1.17)
-
-    def test_missing_bond_yield(self):
-        candidate = {"market_cap": 1e10}
-        financials = [_e("net_income", 5e8)]
-        values = derive_valuation(candidate, financials)
-        assert values["earnings_yield_spread"] is None
-
-    def test_missing_pe(self):
-        candidate = {"market_cap": 1e10, "bond_yield_10y": 1.17}
-        values = derive_valuation(candidate, [_e("net_income", -1e8)])
-        assert values["earnings_yield_spread"] is None

@@ -1,12 +1,12 @@
-"""报告预设标注单测 — union/intersection 模式加"命中预设"列与分组说明；v1 报告不变。"""
+"""报告预设标注单测 — union 模式加"命中预设"列与分组说明；v1 报告不变。"""
 
 from __future__ import annotations
 
 import pytest
 
-pytestmark = pytest.mark.fast
-
 from screener.report import build_report
+
+pytestmark = pytest.mark.fast
 
 RUN_V1 = {
     "id": "b1a2c3d4e5f6",
@@ -30,8 +30,9 @@ J = {
     "criteria_hits": [{"criterion": "盈利具有持续性", "hit": True, "evidence": "ROE 30.2"}],
     "confidence": 0.9,
     "snapshot": {
-        "price": 1500.0, "market_cap": 1.88e12, "industry": "酿酒行业",
-        "industry_percentiles": {"roe": 0.9, "pe": 0.2},
+        "price": 1500.0,
+        "market_cap": 1.88e12,
+        "industry": "酿酒行业",
     },
     "status": "ok",
 }
@@ -56,7 +57,6 @@ def test_union_report_annotates_presets():
     assert "| 代码 | 名称 | 行业 | 现价 | 总市值 | 命中预设 |" in report
     assert "核心资产【failed】 + 质量价值 GARP【failed】" in report
     assert "酿酒行业" in report
-    assert "行业分位" in report and "ROE 90%" in report
 
 
 def test_union_report_single_preset():

@@ -15,6 +15,7 @@ from core.container import Container
 from core.database import get_container, get_db
 from core.exceptions import NotFoundError
 from screener.models import ScreenerJudgement, ScreenerRun
+from screener.periods import period_key
 from screener.service import ACTIVE_STATUSES
 
 router = APIRouter(tags=["Screener"])
@@ -26,7 +27,7 @@ class TriggerParams(BaseModel):
     mode: Literal["presets"]
     pool: str = "all"
     preset_ids: list[str] = Field(min_length=1)
-    combine: str = "union"
+    combine: Literal["union"] = "union"
 
 
 _DQ_METRICS = (
@@ -38,7 +39,6 @@ _DQ_METRICS = (
     "roic",
     "fcff",
 )
-_PERIOD_RANK = {"Q1": 1, "Q2": 2, "Semi": 2, "Q3": 3, "Q4": 4, "Annual": 4}
 
 
 @router.get("/data-quality")
@@ -56,7 +56,7 @@ async def data_quality(db: AsyncSession = Depends(get_db)):
     ).all()
     latest = max(
         periods,
-        key=lambda p: (p[0], _PERIOD_RANK.get(p[1], 0)),
+        key=lambda p: period_key(p[0], p[1]),
         default=None,
     )
     financial: dict = {"period": None, "tickers": 0, "metrics": {}}

@@ -18,7 +18,7 @@
 | `list_presets.py` | 列出全部预设的量化规则与检查项 |
 | `run_status.py` / `show_run.py` | 最近选股运行状态 / 指定运行详情（直连 PG） |
 | `reset_stuck_runs.py` | 复位崩溃残留的 running 运行（`--apply`） |
-| `verify_red_flags.py` | 验证财务红旗事实检查（质押/应收/存货/商誉等） |
+| `verify_red_flags.py` | 验证财务红旗事实检查（应收/存货/商誉等） |
 | `verify_outcomes_e2e.py` | 前瞻跟踪 run_outcomes 端到端校验 |
 | `summarize_backtest.py` / `recompute_v6_annualized.py` | 回测结果汇总 / 年化重算 |
 | `probe_*.py` | 数据质量探针（财务字段 / 本地行情质量 / 票池污染 / 复权基准） |
@@ -86,6 +86,6 @@ cd backend
 
 - 运行卡在 `running`（后端崩溃/热重载导致）：`tools\reset_stuck_runs.py --apply` 复位运行行（任务队列已退役）。
 - 2026-11-25 深判退役：选股链路零 LLM（确定性初筛 + fact_checks），单轮 ≤2 分钟。
-- 2026-12-22 三模块下线：事实检查仅剩财务五项（现金覆盖/质押/应收背离/存货背离/商誉）。
+- 2026-12-22 三模块下线：事实检查仅剩财务类（现金覆盖/应收背离/存货背离/商誉）；2026-12-23 S1 简化后质押检查下线，fact_checks 共四项。
 - 回测直调纯函数：`tools\run_backtest_queue.py` 依次跑各预设，结果写
   `screener/reports/backtest-{preset}-{date}.json`（summary/yearly/holdings 字段）。

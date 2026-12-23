@@ -1,4 +1,4 @@
-.PHONY: dev dev-db dev-backend dev-frontend migrate migration reset-db test ingest-sample docker-up docker-down docker-logs clean
+.PHONY: dev dev-db dev-backend dev-frontend migrate migration reset-db test docker-up docker-down docker-logs clean
 
 # ── Development ──────────────────────────────────────────────────────
 
@@ -35,11 +35,6 @@ reset-db:
 test:
 	cd backend && pytest -v
 
-# ── Data ─────────────────────────────────────────────────────────────
-
-ingest-sample:
-	cd backend && python scripts/seed_data.py
-
 # ── Docker ───────────────────────────────────────────────────────────
 
 docker-up:
@@ -56,4 +51,3 @@ docker-logs:
 clean:
 	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true
 	find . -type f -name '*.pyc' -delete
-	rm -rf backend/data/uploads/*

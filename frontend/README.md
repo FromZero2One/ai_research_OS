@@ -6,8 +6,8 @@ Vue 3 前端。完整使用手册见根目录 [`USAGE.md`](../USAGE.md)。
 
 - **框架**: Vue 3.5 + Vite + TypeScript
 - **UI**: Element Plus + `@element-plus/icons-vue`
-- **数据**: TanStack Vue Query（`@tanstack/vue-query`）+ Pinia
-- **图表**: ECharts + vue-echarts（Screener 页内引用）
+- **数据**: TanStack Vue Query（`@tanstack/vue-query`）
+- **图表**: ECharts（`StockChart.vue` 直接引用）
 - **其他**: marked + dompurify（Markdown 渲染）、vue-router
 
 ## 目录结构

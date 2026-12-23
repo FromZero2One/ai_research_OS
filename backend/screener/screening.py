@@ -12,6 +12,7 @@ from core.exceptions import DataSourceError, ValidationError
 from core.logging import logger
 from market.akshare_executor import run_akshare
 from market.domain import FinancialMetricEntry
+from screener.periods import period_key
 from screener.valuation import (
     BANK_METRICS,
     QUALITY_METRICS,
@@ -175,10 +176,9 @@ async def _fetch_market_spot_raw() -> list[dict]:
 
 def _metric_value(entries: list[FinancialMetricEntry], metric: str) -> float | None:
     """取该指标最新一期的值（按 fiscal_year, fiscal_period 降序）。"""
-    _PERIOD_RANK = {"Q1": 1, "Q2": 2, "Q3": 3, "Q4": 4, "Annual": 4, "Semi": 2}
     best = max(
         (e for e in entries if e.metric_name == metric and e.metric_value is not None),
-        key=lambda e: (e.fiscal_year, _PERIOD_RANK.get(e.fiscal_period, 0)),
+        key=lambda e: period_key(e.fiscal_year, e.fiscal_period),
         default=None,
     )
     return best.metric_value if best else None
@@ -282,12 +282,11 @@ def score_candidate(hit: int, applicable: int) -> float:
 
 
 def rank_candidates(passed: list[dict], limit: int = 50) -> list[dict]:
-    """按 score ↓、行业分位得分 ↓、market_cap ↓ 排名，截断到 limit。"""
+    """按 score ↓、market_cap ↓ 排名，截断到 limit。"""
     ranked = sorted(
         passed,
         key=lambda c: (
             c.get("score", 0.0),
-            c.get("industry_score") or 0.0,
             c.get("market_cap") or 0.0,
         ),
         reverse=True,
