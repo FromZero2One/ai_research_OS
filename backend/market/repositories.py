@@ -16,6 +16,9 @@ from market.crud import DomainRepository
 from market.domain import FinancialMetricEntry, FreshnessEntry, PriceEntry
 from market.models import DataFreshness, FinancialMetric, StockPrice
 
+# asyncpg 单条语句最多 32767 个绑定参数：每批 1500 行 × 最多 9 列 = 13500，留足余量
+_UPSERT_CHUNK = 1500
+
 
 class PriceRepository(DomainRepository[StockPrice]):
     """Persistence for stock price data."""
@@ -62,13 +65,16 @@ class PriceRepository(DomainRepository[StockPrice]):
             }
             for e in by_date.values()
         ]
-        stmt = (
-            pg_insert(StockPrice)
-            .values(payload)
-            .on_conflict_do_nothing(index_elements=["ticker", "date"])
-        )
-        result = await self.session.execute(stmt)
-        return result.rowcount or 0  # type: ignore[attr-defined]
+        inserted = 0
+        for i in range(0, len(payload), _UPSERT_CHUNK):
+            stmt = (
+                pg_insert(StockPrice)
+                .values(payload[i : i + _UPSERT_CHUNK])
+                .on_conflict_do_nothing(index_elements=["ticker", "date"])
+            )
+            result = await self.session.execute(stmt)
+            inserted += result.rowcount or 0  # type: ignore[attr-defined]
+        return inserted
 
     async def delete_for_ticker(self, ticker: str) -> int:
         result = await self.session.execute(
@@ -133,15 +139,18 @@ class FinancialRepository(DomainRepository[FinancialMetric]):
             }
             for e in by_key.values()
         ]
-        stmt = (
-            pg_insert(FinancialMetric)
-            .values(payload)
-            .on_conflict_do_nothing(
-                index_elements=["ticker", "fiscal_year", "fiscal_period", "metric_name"]
+        inserted = 0
+        for i in range(0, len(payload), _UPSERT_CHUNK):
+            stmt = (
+                pg_insert(FinancialMetric)
+                .values(payload[i : i + _UPSERT_CHUNK])
+                .on_conflict_do_nothing(
+                    index_elements=["ticker", "fiscal_year", "fiscal_period", "metric_name"]
+                )
             )
-        )
-        result = await self.session.execute(stmt)
-        return result.rowcount or 0  # type: ignore[attr-defined]
+            result = await self.session.execute(stmt)
+            inserted += result.rowcount or 0  # type: ignore[attr-defined]
+        return inserted
 
 
 class FreshnessRepository(DomainRepository[DataFreshness]):
