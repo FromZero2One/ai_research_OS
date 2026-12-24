@@ -125,10 +125,10 @@ Market（数字唯一事实源） → Screener（确定性筛选）
 
 ```bash
 # 必须先进入 backend/ 目录
-cd backend && ALL_PROXY= all_proxy= PYTHONPATH=. .venv/bin/python -m uvicorn api.app:app --reload --host 0.0.0.0 --port 8000
+cd backend && ALL_PROXY= all_proxy= PYTHONPATH=. .venv/bin/python -m uvicorn api.app:app --reload --host 127.0.0.1 --port 8000
 ```
 
-> **注意**：必须从 `backend/` 目录启动。代理环境变量会干扰 httpx，需 `ALL_PROXY= all_proxy=` 前缀。Windows 一键启动用仓库根目录 `start-dev.cmd`。
+> **注意**：必须从 `backend/` 目录启动（默认仅监听 `127.0.0.1:8000`）。代理环境变量会干扰 httpx，需 `ALL_PROXY= all_proxy=` 前缀。Windows 一键启动用仓库根目录 `start-dev.cmd`（会等待 Postgres 健康并自动执行迁移）。
 
 ## 数据库（活跃 3 个 Schema）
 
@@ -177,7 +177,7 @@ PYTHONPATH=. alembic current / history                 # 查看
 |------|------|---------|-----------|
 | 数据库 | `DATABASE_URL` | postgresql+asyncpg://airesearch:airesearch_dev@127.0.0.1:5432/airesearch | 同默认（localhost:5432） |
 | Redis | `REDIS_URL` | redis://127.0.0.1:6380/0 | — |
-| 外部数据源 | `AKSHARE_MCP_DIR` | /home/wsm/codes/akshare_mcp 等 | 机器相关 |
+| 外部数据源 | `AKSHARE_MCP_DIR` | 空（须在 `backend/.env` 按机器配置） | 机器相关 |
 | | `AKSHARE_CLOUD_MCP_URL` | 留空禁用 | — |
 | 调度器 | `SCHEDULER_ENABLED` | **true** | — |
 | | `DAILY_PIPELINE_SCHEDULE` | `0 18 * * 1-5`（统一日更管道，替代原 `MARKET_DATA_SCHEDULE` / `FINANCIAL_DATA_SCHEDULE` / `SCREENER_SCHEDULE`） | — |

@@ -28,6 +28,7 @@ _jobs: dict[str, Callable[[], Awaitable[Any]]] = {}
 _scheduler: AsyncIOScheduler | None = None
 # in-memory last outcome per job: {job: {status, finished_at, duration_ms, error}}
 _last_results: dict[str, dict[str, Any]] = {}
+_running_jobs: set[str] = set()
 
 
 def register_job(name: str, func: Callable[[], Awaitable[Any]]) -> None:
@@ -41,11 +42,16 @@ async def run_job(name: str) -> dict[str, Any]:
 
     Every outcome (ok/error) lands in _last_results; errors additionally
     write an audit event so failures are visible outside logs.
+    同一 job 正在运行时直接跳过（手动触发与定时触发共用并发保护）。
     """
     func = _jobs.get(name)
     if not func:
         logger.warning("Scheduler job not found: %s", name)
         return {"status": "error", "message": f"Job '{name}' not found"}
+    if name in _running_jobs:
+        logger.warning("Scheduler job already running, skipped: %s", name)
+        return {"status": "skipped", "job": name, "message": f"Job '{name}' is already running"}
+    _running_jobs.add(name)
     started = time.monotonic()
     try:
         logger.info("Scheduler job starting: %s", name)
@@ -81,11 +87,20 @@ async def run_job(name: str) -> dict[str, Any]:
         except Exception as log_err:  # noqa: BLE001 — 审计失败不影响错误返回
             logger.warning("Failed to write job-failure audit event: %s", log_err)
         return {"status": "error", "job": name, "message": str(e)}
+    finally:
+        _running_jobs.discard(name)
 
 
-async def run_job_now(name: str) -> dict[str, Any]:
-    """Run a job immediately (triggered via API)."""
-    return await run_job(name)
+def submit_job(name: str) -> dict[str, Any]:
+    """手动触发：后台协程执行，立即返回 queued（不阻塞 HTTP 请求）。"""
+    if name not in _jobs:
+        return {"status": "error", "message": f"Job '{name}' not found"}
+    if name in _running_jobs:
+        return {"status": "skipped", "job": name, "message": f"Job '{name}' is already running"}
+    from core import background
+
+    background.spawn_bg(run_job(name))
+    return {"status": "queued", "job": name}
 
 
 def start_scheduler() -> AsyncIOScheduler:
@@ -150,6 +165,7 @@ def _add_cron_job(job_name: str, cron_expr: str) -> None:
         replace_existing=True,
         max_instances=1,  # 上一次未跑完不并发下一次，防重复写
         coalesce=True,  # 积压的多次触发合并为一次
+        misfire_grace_time=300,  # 错过后 5 分钟内仍允许补跑
     )
     logger.info("Scheduled job '%s' at cron '%s'", job_name, cron_expr)
 
@@ -167,7 +183,7 @@ def stop_scheduler() -> None:
     """Shut down the scheduler gracefully."""
     global _scheduler
     if _scheduler and _scheduler.running:
-        _scheduler.shutdown(wait=False)
+        _scheduler.shutdown(wait=True)
         logger.info("Scheduler stopped")
     _scheduler = None
 

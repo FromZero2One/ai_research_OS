@@ -40,10 +40,20 @@ def configure_logging() -> None:
         cache_logger_on_first_use=True,
     )
 
-    # Silence noisy libs
+    # Explicit root logger so library logs (APScheduler/uvicorn) surface consistently.
+    if not logging.getLogger().handlers:
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        )
+    logging.getLogger().setLevel(logging.INFO)
+
+    # Silence noisy libs; keep SQL echo visible when DATABASE_ECHO=true.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
-    logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
+    logging.getLogger("sqlalchemy.engine").setLevel(
+        logging.INFO if settings.DATABASE_ECHO else logging.WARNING
+    )
 
 
 logger = structlog.get_logger()

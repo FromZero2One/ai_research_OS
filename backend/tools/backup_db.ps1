@@ -6,8 +6,9 @@
 # <repo>\backups\, keeping the most recent 4 files.
 #
 # Restore (see USAGE.md):
-#   cmd /c "docker exec -i airesearch-postgres psql -U airesearch -d airesearch < backups\airesearch_YYYYMMDD_HHMMSS.sql"
-# (gunzip first: containers have gunzip; or use 7-zip on the host)
+#   docker cp backups\airesearch_YYYYMMDD_HHMMSS.sql.gz airesearch-postgres:/tmp/restore.sql.gz
+#   docker exec airesearch-postgres sh -c "gunzip -c /tmp/restore.sql.gz | psql -U airesearch -d airesearch"
+#   docker exec airesearch-postgres rm /tmp/restore.sql.gz
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)

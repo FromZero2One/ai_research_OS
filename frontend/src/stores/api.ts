@@ -93,7 +93,7 @@ export function useCreate<TResult, TBody = any>(url: string, invalidateKeys?: st
 // ── Market ──
 export interface PricePoint { date: string; open: number; high: number; low: number; close: number; volume: number }
 export interface MarketPricesResponse { ticker: string; count: number; prices: PricePoint[] }
-export interface FinancialMetricPoint { fiscal_year: number; fiscal_period: string; metric_name: string; metric_value: number }
+export interface FinancialMetricPoint { fiscal_year: number; fiscal_period: string; metric_name: string; metric_value: number | null }
 export interface StockSearchResult { symbol: string; name: string }
 
 export function useMarketPrices(ticker: MaybeRefOrGetter<string>, limit: number = 120) {

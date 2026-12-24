@@ -19,7 +19,7 @@
 
 ## Quick Start
 
-**Windows 一键启动（推荐）**：双击项目根目录的 `start-dev.cmd`（依赖栈 docker + 后端 :8000 + 前端 :5173 各在独立窗口运行）。首次使用前需完成依赖安装与迁移：
+**Windows 一键启动（推荐）**：双击项目根目录的 `start-dev.cmd`（依赖栈 docker → 等 Postgres 健康 → `alembic upgrade head` → 后端 :8000 + 前端 :5173 各在独立窗口运行）。首次使用前需完成依赖安装：
 
 ```bash
 # 1. 启动依赖栈（PostgreSQL :5432 / Redis :6380）

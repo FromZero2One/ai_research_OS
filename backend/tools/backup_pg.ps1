@@ -26,7 +26,7 @@ param(
     [ValidateSet("Backup", "Restore")]
     [string]$Action,
 
-    [string]$BackupDir = "E:\Project\ai_research_OS\backups",
+    [string]$BackupDir = "",
 
     [string]$ContainerName = "airesearch-postgres",
     [string]$PGUser = "airesearch",
@@ -35,6 +35,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$RepoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+if (-not $BackupDir) { $BackupDir = Join-Path $RepoRoot "backups" }
 $timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
 
 function Test-DockerContainer {

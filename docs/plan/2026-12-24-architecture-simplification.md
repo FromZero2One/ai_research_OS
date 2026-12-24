@@ -271,14 +271,15 @@ CLI tools：只保留运维必需脚本
 - 记录：2026-12-24 完成；后端改动文件 ruff check + format --check 通过；导入冒烟通过；`cd frontend && npm run build` 通过（22.60s）；按约定未跑 pytest 与回测。
 
 ### 批次 4：优化靠后（可靠性/安全/性能/文档）
-- [ ] 安全边界：`main.py` 默认 `127.0.0.1`、compose 端口绑 `127.0.0.1`。
-- [ ] 调度：手动触发非阻塞 + 并发保护、`misfire_grace_time`、优雅关闭与 Redis 释放。
-- [ ] 可观测：`/health` 检查 DB、通用 500、请求日志状态码/耗时、`DATABASE_ECHO` 与 root logger。
-- [ ] 运维脚本/文档：`backup_db.ps1` 注释、`backup_pg.ps1` 路径参数化、`start-dev.cmd` 健康检查/迁移提示、`USAGE.md` 路径一致。
-- [ ] 配置：`.env` 路径固定、清理 `/home/wsm` 默认值、`alembic/env.py` `%` 转义。
-- [ ] 结构优化：`run_screener` / `build_report` 拆分；`/runs` 分页与相对 `report_path`；`get_container` 事务语义。
-- [ ] 前端修复与优化：图表/标签/null/单位、404/标题、主题校验、`echarts` 按需引入（Element Plus 按需需新增依赖，另行确认）。
-- [ ] 文档同步：`backend/README.md`、`USAGE.md`、`docs/ARCHITECTURE.md`、audit、memory 与本计划勾选。
+- [x] 安全边界：`main.py` 默认 `127.0.0.1`；`docker/docker-compose.yml` 端口绑 `127.0.0.1:5432` / `127.0.0.1:6380`（镜像不换仅注释说明）。
+- [x] 调度：手动触发改 `submit_job` 后台协程（202，非法 job 404、同 job 运行中 409，与定时共享 `_running_jobs` 并发保护）；`add_job` 补 `misfire_grace_time=300`；`shutdown(wait=True)`；lifespan 关闭时释放 `RedisCache`。
+- [x] 可观测：`/health` 检 DB 并返回 503 degraded；新增通用 500 结构化 handler；请求日志带状态码与耗时；`logging.py` 显式 root logger 且 `DATABASE_ECHO=true` 时 `sqlalchemy.engine` 保持 INFO。
+- [x] 运维脚本/文档：`backup_db.ps1` 恢复注释改为可执行 `docker cp + gunzip + psql`；`backup_pg.ps1` 默认备份目录改为仓库相对 `backups/`；`start-dev.cmd` 等待 Postgres 健康并自动执行 `alembic upgrade head`；同步 `USAGE.md`/`README.md`/`backend/README.md`（默认监听 `127.0.0.1`、恢复命令、一键启动说明）。
+- [x] 配置：`config.py` `env_file` 固定为 `backend/.env` 绝对路径、`AKSHARE_MCP_DIR` 默认改为空；`alembic/env.py` URL `%` 转义为 `%%`。
+- [ ] 结构优化：`get_container` 改 `Depends(get_db)` 直接返回容器；`/runs` 支持 `limit/offset` 分页与 `total`、`report_path` 返回相对 `backend/` 路径已完成；**`run_screener` / `build_report` 大函数拆分暂缓**（不跑测试无法可靠验证大段行为迁移，待测试恢复后另做）。
+- [x] 前端修复与优化：`StockChart` 成交量颜色改用排序后 `sorted` 数据；`FinancialBars` label 带年份、null 安全、负值按绝对值宽度并按负值着色+负号格式、单位改「亿/万」不再 `$B`；路由新增 404 兜底与页面标题；`index.html` 主题白名单校验；`echarts` 改为按需引入（Market 分包 1047KB→556KB，gzip 348KB→187KB；Element Plus 按需仍待新增依赖确认）。
+- [x] 文档同步：`backend/README.md`、`USAGE.md`、`docs/ARCHITECTURE.md`、`README.md`、`memory/ai-research-os-session.md`、本计划已同步（audit 核实清单为历史快照不改写）。
+- 记录：2026-12-24 完成；后端改动文件 ruff check + format --check 通过；导入冒烟通过；`cd frontend && npm run build` 通过（21.11s）；按约定未跑 pytest 与回测。
 
 ### 执行建议
 先做 **批次 0 + 批次 1**（可在一轮内完成，净删除文件/代码且零行为变化），确认无问题后再进入 **批次 2**（价格入口合并是最大收益项），批次 3 涉及模型/迁移需逐项确认，批次 4 全部靠后。

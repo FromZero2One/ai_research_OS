@@ -18,7 +18,7 @@
 
 ### Windows 一键启动（推荐）
 
-双击项目根目录的 **`start-dev.cmd`**：自动启动依赖栈（docker compose）、后端 uvicorn（:8000）和前端 vite（:5173），各在独立命令行窗口运行（关窗口即停该服务，依赖栈保持后台）。
+双击项目根目录的 **`start-dev.cmd`**：自动启动依赖栈（docker compose）→ 等待 Postgres 健康 → 执行 `alembic upgrade head` → 启动后端 uvicorn（:8000，默认仅监听 `127.0.0.1`）和前端 vite（:5173），各在独立命令行窗口运行（关窗口即停该服务，依赖栈保持后台）。
 
 > 首次使用前仍需完成下方 Step 2（安装依赖）、Step 4（迁移）一次性初始化。
 
@@ -68,7 +68,7 @@ pip install -e ".[dev]"
 
 ```bash
 cd backend
-ALL_PROXY= all_proxy= PYTHONPATH=. .venv/bin/python -m uvicorn api.app:app --reload --host 0.0.0.0 --port 8000
+ALL_PROXY= all_proxy= PYTHONPATH=. .venv/bin/python -m uvicorn api.app:app --reload --host 127.0.0.1 --port 8000
 ```
 
 > **SOCKS 代理注意事项**: 如果你本地启用了 SOCKS 代理（如 Clash），需要 `ALL_PROXY= all_proxy=` 前缀来绕过代理连接本地 PostgreSQL/Redis。Windows 必须带 `--reload`（否则 ProactorEventLoop 会触发 WinError 64 挂死）。
@@ -148,20 +148,17 @@ powershell -ExecutionPolicy Bypass -File backend\tools\backup_db.ps1
 **恢复**（备份含 `--clean --if-exists`，直接覆盖式导入）：
 
 ```powershell
-# 1) 解压（容器内自带 gunzip，宿主机没有 gzip）
-docker exec -i airesearch-postgres sh -c "gunzip > /tmp/restore.sql" < backups\airesearch_YYYYMMDD_HHMMSS.sql.gz
-# 2) 导入
-docker exec -i airesearch-postgres psql -U airesearch -d airesearch < backups\restore.sql   # 不行则改用：
-docker cp backups\restore.sql airesearch-postgres:/tmp/restore.sql
-docker exec airesearch-postgres psql -U airesearch -d airesearch -f /tmp/restore.sql
-# 3) 清理
-docker exec airesearch-postgres rm /tmp/restore.sql
+# 1) 拷入容器并解压 + 导入（容器内自带 gunzip/psql）
+docker cp backups\airesearch_YYYYMMDD_HHMMSS.sql.gz airesearch-postgres:/tmp/restore.sql.gz
+docker exec -e PGPASSWORD=airesearch_dev airesearch-postgres sh -c "gunzip -c /tmp/restore.sql.gz | psql -U airesearch -d airesearch"
+# 2) 清理
+docker exec airesearch-postgres rm /tmp/restore.sql.gz
 ```
 
 #### 2. 跨机器迁移（backup_pg.ps1）
 
 ```powershell
-# 旧机器：备份（默认存 backups\，-BackupDir 可指定其他目录/盘符）
+# 旧机器：备份（默认存仓库 backups\，-BackupDir 可指定其他目录/盘符）
 powershell -ExecutionPolicy Bypass -File backend\tools\backup_pg.ps1 -Action Backup
 # → backups\airesearch_YYYYMMDD_HHMMSS.sql.gz（全库 gzip，实测约 780 MB）
 

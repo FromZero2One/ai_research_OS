@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+_ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=str(_ENV_FILE),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
@@ -31,8 +34,8 @@ class Settings(BaseSettings):
     REDIS_TTL: int = 3600
 
     # --- External data sources (machine-specific, override in .env) ---
-    # Directory of the akshare_mcp venv used for the subprocess data layer.
-    AKSHARE_MCP_DIR: str = "/home/wsm/codes/akshare_mcp"
+    # Directory of the akshare_mcp venv used for the subprocess data layer (空则未配置)。
+    AKSHARE_MCP_DIR: str = ""
     # Optional cloud MCP endpoint (fallback layer). Empty disables the layer.
     AKSHARE_CLOUD_MCP_URL: str = ""
     # Backtest: 交易成本与无风险利率（费率/年化）

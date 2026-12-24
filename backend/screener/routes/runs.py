@@ -5,10 +5,10 @@ from __future__ import annotations
 import uuid
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from core.container import Container
 from core.database import get_container
@@ -19,6 +19,20 @@ from screener.registry import DATA_QUALITY_METRICS as _DQ_METRICS
 from screener.service import ACTIVE_STATUSES
 
 router = APIRouter(tags=["Screener"])
+
+
+def _public_report_path(path_str: str | None) -> str | None:
+    """内部绝对路径 → 相对 backend/ 的公开路径（不向客户端暴露本机绝对路径）。"""
+    if not path_str:
+        return None
+    from pathlib import Path
+
+    path = Path(path_str)
+    backend_dir = Path(__file__).resolve().parents[2]
+    try:
+        return path.resolve().relative_to(backend_dir).as_posix()
+    except ValueError:
+        return path.name
 
 
 class TriggerParams(BaseModel):
@@ -160,15 +174,30 @@ async def trigger_run(
 
 
 @router.get("/runs")
-async def list_runs(container: Container = Depends(get_container)):
-    """运行历史（最新在前）。"""
+async def list_runs(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    container: Container = Depends(get_container),
+):
+    """运行历史（最新在前，支持 limit/offset 分页）。"""
     db = container.session
+    total = int((await db.execute(select(func.count()).select_from(ScreenerRun))).scalar() or 0)
     runs = (
-        (await db.execute(select(ScreenerRun).order_by(ScreenerRun.created_at.desc()).limit(50)))
+        (
+            await db.execute(
+                select(ScreenerRun)
+                .order_by(ScreenerRun.created_at.desc())
+                .offset(offset)
+                .limit(limit)
+            )
+        )
         .scalars()
         .all()
     )
     return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
         "runs": [
             {
                 "id": str(r.id),
@@ -176,13 +205,13 @@ async def list_runs(container: Container = Depends(get_container)):
                 "criteria_hash": r.criteria_hash,
                 "candidate_count": r.candidate_count,
                 "result_count": r.result_count,
-                "report_path": r.report_path,
+                "report_path": _public_report_path(r.report_path),
                 "error": r.error,
                 "created_at": r.created_at.isoformat() if r.created_at else None,
                 "finished_at": r.finished_at,
             }
             for r in runs
-        ]
+        ],
     }
 
 
@@ -213,7 +242,7 @@ async def get_run(run_id: uuid.UUID, container: Container = Depends(get_containe
         "rules": run.rules,
         "candidate_count": run.candidate_count,
         "result_count": run.result_count,
-        "report_path": run.report_path,
+        "report_path": _public_report_path(run.report_path),
         "error": run.error,
         "started_at": run.started_at,
         "finished_at": run.finished_at,

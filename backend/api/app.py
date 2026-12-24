@@ -15,12 +15,14 @@ from core.proxy_cleanup import clean_proxy_env
 clean_proxy_env()
 # ─────────────────────────────────────────────────────────────────
 
+import time
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 
 # ── Register all ORM models ────────────────────────────────────────────
 # Routers resolve services lazily via the DI container. market/screener
@@ -61,10 +63,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
 
     try:
         async with engine.connect() as conn:
-            await conn.execute(__import__("sqlalchemy").text("SELECT 1"))
+            await conn.execute(text("SELECT 1"))
         logger.info("Database connection verified")
     except Exception as e:
-        logger.warning("Database not available at startup: %s", e)
+        logger.error("Database not available at startup (health will report degraded): %s", e)
 
     # DI container — routes use `request.app.state.container` or the
     # `get_container` dependency to resolve services.
@@ -99,9 +101,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
 
     # Shutdown
     logger.info("Shutting down %s", settings.APP_NAME)
+    from core.adapters.cache import create_cache
     from core.scheduler import stop_scheduler
 
     stop_scheduler()
+    try:
+        await create_cache().close()
+    except Exception as e:  # noqa: BLE001 — Redis 释放失败不阻塞关闭
+        logger.warning("Failed to close Redis cache: %s", e)
     await engine.dispose()
 
 
@@ -127,8 +134,21 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def log_requests(request: Request, call_next):
-        logger.info("%s %s", request.method, request.url.path)
-        response = await call_next(request)
+        started = time.perf_counter()
+        try:
+            response = await call_next(request)
+        except Exception:
+            duration_ms = (time.perf_counter() - started) * 1000
+            logger.exception("%s %s -> 500 (%.1fms)", request.method, request.url.path, duration_ms)
+            raise
+        duration_ms = (time.perf_counter() - started) * 1000
+        logger.info(
+            "%s %s -> %s (%.1fms)",
+            request.method,
+            request.url.path,
+            response.status_code,
+            duration_ms,
+        )
         return response
 
     # ── Exception handlers ────────────────────────────────────────
@@ -198,16 +218,34 @@ def create_app() -> FastAPI:
             content={"error": "domain_error", "detail": exc.detail},
         )
 
+    @app.exception_handler(Exception)
+    async def unhandled_handler(request: Request, exc: Exception):
+        logger.error("Unhandled error on %s %s: %s", request.method, request.url.path, exc)
+        return JSONResponse(
+            status_code=500,
+            content={"error": "internal_error", "detail": "服务器内部错误"},
+        )
+
     # ── Health ────────────────────────────────────────────────────
 
     @app.get("/health")
     async def health():
-        return {
+        from core.database import engine as db_engine
+
+        payload = {
             "status": "ok",
             "app": settings.APP_NAME,
             "version": settings.APP_VERSION,
             "env": settings.ENV,
         }
+        try:
+            async with db_engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+        except Exception as e:
+            payload["status"] = "degraded"
+            payload["error"] = str(e)[:200]
+            return JSONResponse(status_code=503, content=payload)
+        return payload
 
     # ── Register module routers ───────────────────────────────────
 

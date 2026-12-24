@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-interface BarItem { label: string; value: number }
+interface BarItem { key: string; label: string; value: number }
 
 const props = withDefaults(defineProps<{
-  data: { fiscal_period: string; metric_value: number }[]
+  data: { fiscal_year?: number; fiscal_period: string; metric_value: number | null }[]
   color?: string
   format?: 'num' | 'pct'
 }>(), {
@@ -13,23 +13,39 @@ const props = withDefaults(defineProps<{
 })
 
 const bars = computed<BarItem[]>(() =>
-  props.data.slice(-8).map((d) => ({ label: d.fiscal_period, value: d.metric_value })),
+  props.data.slice(-8).map((d, i) => ({
+    key: `${d.fiscal_year ?? ''}-${d.fiscal_period}-${i}`,
+    label: d.fiscal_year != null
+      ? `${String(d.fiscal_year).slice(-2)}${d.fiscal_period}`
+      : d.fiscal_period,
+    value: typeof d.metric_value === 'number' && Number.isFinite(d.metric_value) ? d.metric_value : 0,
+  })),
 )
-const maxValue = computed(() => Math.max(...bars.value.map((b) => b.value), 1))
+const maxAbs = computed(() => Math.max(...bars.value.map((b) => Math.abs(b.value)), 1))
+
+function barWidth(v: number): string {
+  return `${Math.min(100, (Math.abs(v) / maxAbs.value) * 100)}%`
+}
 
 function formatValue(v: number): string {
+  const sign = v < 0 ? '-' : ''
+  const abs = Math.abs(v)
   if (props.format === 'pct') return `${(v * 100).toFixed(1)}%`
-  if (v >= 1e9) return `$${(v / 1e9).toFixed(1)}B`
-  if (v >= 1e6) return `$${(v / 1e6).toFixed(1)}M`
-  return `$${v.toFixed(0)}`
+  if (abs >= 1e8) return `${sign}${(abs / 1e8).toFixed(1)}亿`
+  if (abs >= 1e4) return `${sign}${(abs / 1e4).toFixed(1)}万`
+  return `${sign}${abs.toFixed(0)}`
 }
 </script>
 
 <template>
-  <div v-for="b in bars" :key="b.label" class="bar-row">
+  <div v-for="b in bars" :key="b.key" class="bar-row">
     <span class="bar-label">{{ b.label }}</span>
     <div class="bar-track">
-      <div class="bar-fill" :style="{ width: `${(b.value / maxValue) * 100}%`, backgroundColor: color }" />
+      <div
+        class="bar-fill"
+        :class="{ negative: b.value < 0 }"
+        :style="{ width: barWidth(b.value), backgroundColor: b.value < 0 ? '#f87171' : color }"
+      />
     </div>
     <span class="bar-value">{{ formatValue(b.value) }}</span>
   </div>

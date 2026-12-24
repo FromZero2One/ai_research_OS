@@ -1,6 +1,26 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch, shallowRef, nextTick } from 'vue'
-import * as echarts from 'echarts'
+import * as echarts from 'echarts/core'
+import { BarChart, CandlestickChart, LineChart } from 'echarts/charts'
+import {
+  DataZoomComponent,
+  GridComponent,
+  LegendComponent,
+  TooltipComponent,
+} from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
+import type { EChartsOption } from 'echarts'
+
+echarts.use([
+  BarChart,
+  CandlestickChart,
+  LineChart,
+  DataZoomComponent,
+  GridComponent,
+  LegendComponent,
+  TooltipComponent,
+  CanvasRenderer,
+])
 
 const props = withDefaults(defineProps<{
   prices: { date: string; open: number; high: number; low: number; close: number; volume: number }[]
@@ -43,11 +63,10 @@ function updateChart() {
   // the axis formatter renders them compactly (MM-DD) to avoid overlap.
   const dates = sorted.map((p) => p.date)
   const ohlc = sorted.map((p) => [p.open, p.close, p.low, p.high])
-  const volumes = sorted.map((p) => p.volume)
   const ma5 = calcMA(sorted, 5)
   const ma20 = calcMA(sorted, 20)
 
-  const option: echarts.EChartsOption = {
+  const option: EChartsOption = {
     backgroundColor: 'transparent',
     grid: props.showVolume
       ? [{ left: '8%', right: '8%', top: '8%', height: '60%' }, { left: '8%', right: '8%', top: '78%', height: '15%' }]
@@ -65,7 +84,16 @@ function updateChart() {
       { name: 'MA5', type: 'line', data: ma5, smooth: true, symbol: 'none', lineStyle: { width: 1, color: '#fbbf24' } },
       { name: 'MA20', type: 'line', data: ma20, smooth: true, symbol: 'none', lineStyle: { width: 1, color: '#4f8cff' } },
       ...(props.showVolume
-        ? [{ name: '成交量', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: volumes.map((v, i) => ({ value: v, itemStyle: { color: props.prices[i].close >= props.prices[i].open ? '#34d399' : '#f87171' } })) } as any]
+        ? [{
+            name: '成交量',
+            type: 'bar',
+            xAxisIndex: 1,
+            yAxisIndex: 1,
+            data: sorted.map((p) => ({
+              value: p.volume,
+              itemStyle: { color: p.close >= p.open ? '#34d399' : '#f87171' },
+            })),
+          } as any]
         : []),
     ],
     tooltip: { trigger: 'axis', axisPointer: { type: 'cross' }, backgroundColor: '#1a1d28', borderColor: '#2d3140', textStyle: { color: '#e8eaed', fontSize: 12 } },
