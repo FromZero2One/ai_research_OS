@@ -48,7 +48,7 @@ Market（数字唯一事实源） → Screener（确定性筛选）
 
 股票池入口统一做风险卫生过滤：ST/*ST/退市、停牌/无行情、换手率低于 `SCREENER_MIN_TURNOVER`、总市值低于 `SCREENER_MIN_MARKET_CAP`；报告附「股票池卫生过滤」统计。
 
-行业分类存 `market.stock_industry`（申万一级 31 个行业为主，新浪行业补缺）。选股候选携带 `industry`/`sector`，报告展示行业。工业预设自动排除金融股（流动比率/毛利率/周转率口径不适用），`金融价值` 预设只筛选银行/非银金融。入库脚本：`tools/ingest_industry_sw.py`（主）与 `tools/ingest_industry_sina.py`（补缺）。
+行业分类存 `market.stock_industry`（申万一级 31 个行业为主，新浪行业补缺）。选股候选携带 `industry`/`sector`，报告展示行业。工业预设自动排除金融股（流动比率/毛利率/周转率口径不适用），`金融价值` 预设只筛选银行/非银金融。入库脚本：`scripts/ingest_industry_sw.py`（主）与 `scripts/ingest_industry_sina.py`（补缺）；空库冷启动初始化顺序见 `USAGE.md`「全新环境从零就绪」。
 
 行业相对排名已随 S1 下线（2026-12-23）；单行业候选上限 `SCREENER_MAX_PER_INDUSTRY`（默认 8）保留。报告不再展示行业分位。
 

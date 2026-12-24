@@ -16,8 +16,8 @@ import os
 import time
 import uuid
 
+import httpx
 import psycopg2
-import requests
 from psycopg2.extras import execute_batch
 
 from screener.industry import INDUSTRY_SOURCE, parse_industry_constituents, parse_industry_list
@@ -37,19 +37,23 @@ DB = dict(
 )
 
 
-def _session() -> requests.Session:
+def _session() -> httpx.Client:
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
         os.environ.pop(key, None)
-    session = requests.Session()
-    session.trust_env = False
-    session.headers["User-Agent"] = (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"
+    return httpx.Client(
+        trust_env=False,
+        timeout=20,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 Chrome/120 Safari/537.36"
+            ),
+            "Referer": "https://finance.sina.com.cn",
+        },
     )
-    session.headers["Referer"] = "https://finance.sina.com.cn"
-    return session
 
 
-def _get(session: requests.Session, url: str, params: dict | None = None, retries: int = 5):
+def _get(session: httpx.Client, url: str, params: dict | None = None, retries: int = 5):
     last_error: Exception | None = None
     for attempt in range(retries):
         try:
@@ -62,13 +66,12 @@ def _get(session: requests.Session, url: str, params: dict | None = None, retrie
     raise RuntimeError(f"request failed after {retries} attempts: {last_error}")
 
 
-def fetch_industries(session: requests.Session) -> list[dict]:
+def fetch_industries(session: httpx.Client) -> list[dict]:
     resp = _get(session, LIST_URL)
-    resp.encoding = "gbk"
-    return parse_industry_list(resp.text)
+    return parse_industry_list(resp.content.decode("gbk", errors="replace"))
 
 
-def fetch_constituents(session: requests.Session, node: str) -> list[dict]:
+def fetch_constituents(session: httpx.Client, node: str) -> list[dict]:
     members: list[dict] = []
     page = 1
     while True:
