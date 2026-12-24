@@ -1,7 +1,8 @@
 """财务数据入库管道 — 用本地 akshare 子进程给 screener 初筛供数。
 
 四层（均为全市场一次调用）：
-- 业绩报表（stock_yjbb_em）→ roe / gross_margin / revenue / net_income / net_margin / eps / 成长率
+- 业绩报表（stock_yjbb_em）→ roe / gross_margin / revenue / net_income / net_margin
+  / eps / bvps / 成长率
 - 资产负债表（stock_zcfz_em）→ total_assets / total_liabilities / debt_to_equity
 - 现金流量表（stock_xjll_em）→ operating_cash_flow
 - F10 主要指标（RPT_F10_FINANCE_MAINFINADATA）→ current_ratio / quick_ratio / 周转率
@@ -58,6 +59,7 @@ YJBB_ROW_MAP: dict[str, str] = {
     "revenue": "营业总收入-营业总收入",
     "net_income": "净利润-净利润",
     "eps": "每股收益",
+    "bvps": "每股净资产",
     "revenue_growth": "营业总收入-同比增长",
     "net_income_growth": "净利润-同比增长",
 }
@@ -181,6 +183,24 @@ def parse_fhps_row(row: dict, fiscal_year: int, fiscal_period: str) -> list[Fina
     if per10 is not None and eps:
         _add("payout_ratio", (per10 / 10) / eps * 100)
     return entries
+
+
+def parse_yjbb_bvps_row(
+    row: dict, fiscal_year: int, fiscal_period: str
+) -> list[FinancialMetricEntry]:
+    """业绩报表行 → 仅 bvps（每股净资产）条目；供历史期 bvps 补拉不重灌其他指标。"""
+    v = _num(row.get("每股净资产"))
+    if v is None:
+        return []
+    return [
+        FinancialMetricEntry(
+            fiscal_year=fiscal_year,
+            fiscal_period=fiscal_period,
+            metric_name="bvps",
+            metric_value=v,
+            announcement_date=_notice_date(row),
+        )
+    ]
 
 
 def parse_yjbb_rows(
@@ -438,7 +458,7 @@ async def fetch_bond_rate_history() -> list[dict]:
 
 
 async def ingest_marketwide_yjbb(db, date: str) -> int:
-    """全市场业绩报表灌库（roe/gross_margin/revenue/net_income/net_margin）。
+    """全市场业绩报表灌库（roe/gross_margin/revenue/net_income/net_margin/eps/bvps）。
 
     返回成功入库的公司数。单行解析失败跳过该行。
     """
@@ -459,6 +479,32 @@ async def ingest_marketwide_yjbb(db, date: str) -> int:
             logger.warning("yjbb 行入库失败 %s: %s", ticker, e)
     ok = await upsert_metrics_batch(db, collected)
     logger.info("全市场业绩报表入库: %d/%d 家（%d 行）", len(collected), len(raw), ok)
+    return len(collected)
+
+
+async def ingest_marketwide_bvps(db, date: str) -> int:
+    """全市场每股净资产（bvps）单独灌库：只解析 yjbb 的「每股净资产」列。
+
+    历史期 yjbb 已灌入 roe/gross_margin 等旧指标，新增 bvps 时不重灌/不覆盖
+    其他指标与公告日。返回成功入库的公司数。
+    """
+    from core.logging import logger
+
+    raw = await fetch_yjbb_raw(date)
+    year, period = _fiscal(f"{date[:4]}-{date[4:6]}-{date[6:8]} 00:00:00")
+    collected: dict[str, list] = {}
+    for row in raw:
+        ticker = str(row.get("股票代码") or "").strip()
+        if len(ticker) != 6 or not ticker.isdigit():
+            continue
+        try:
+            entries = parse_yjbb_bvps_row(row, fiscal_year=year, fiscal_period=period)
+            if entries:
+                collected.setdefault(ticker, []).extend(entries)
+        except Exception as e:  # noqa: BLE001 — 单行失败不阻塞全市场
+            logger.warning("yjbb bvps 行入库失败 %s: %s", ticker, e)
+    ok = await upsert_metrics_batch(db, collected)
+    logger.info("全市场每股净资产入库: %d/%d 家（%d 行）", len(collected), len(raw), ok)
     return len(collected)
 
 

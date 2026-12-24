@@ -80,9 +80,26 @@
     - `.venv\Scripts\python tools\run_backtest_queue.py --start 2015-01-01 --end 2026-12-15 --tag v8w2015`
     - `.venv\Scripts\python tools\run_backtest_queue.py --start 2018-01-01 --end 2026-12-15 --tag v8w2018`
     日志用 `cmd /c "set PYTHONIOENCODING=utf-8&& .venv\Scripts\python tools\run_backtest_queue.py ... > log 2>&1"`（保持 UTF-8 且避免乱码）；每窗口确认 8 份 JSON 落盘、无预设失败；akshare 基准/国债拉取失败则停下汇报重试，不伪造数据。
+  - 2026-12-24 恢复执行：Docker 恢复（PG/Redis healthy）→ 财务补拉完成（2025Q3：143,820 行 / 35 指标；2026Q2：194,108 行 / 35 指标）→ 重跑 v8main 时在 `_load_financials_by_period` 30 分钟超时被 SIGTERM（49 期 444 万行 ORM 实体水合，内存 11GB）。
+  - 2026-12-24 性能优化（用户确认方案 A）：`_load_financials_by_period` 新增 `metric_names` 过滤 + 改为 6 列元组查询（分批 8 期）+ 仅对通过 PIT 过滤的行构造 dataclass；`run_backtest_queue.py` 新增 `collect_needed_metrics(presets)`（8 预设 quant_rules 经 `required_data_metrics` 换底层指标 + qualitative fact_check 指标 + 回测内部 net_income/eps/金融类型识别指标，剔除快照/派生名，共 23 个）。TDD：`TestLoadFinancialsByPeriodMetricFiltering` 先 RED（TypeError）→ GREEN；`TestCollectNeededMetrics` 新增；`test_screener_backtest_data.py` + `test_backtest_queue_settle_prices.py` 74 passed，改动 4 文件 ruff check + format 通过。真实库验证（49 期）：新实现 136.6s / 4,447,452 行，与 SQL count 完全一致（旧实现 >30 分钟 / 11GB）。
+  - 2026-12-24 10:5x 启动主窗口 `v8main` 后台重跑（`--skip-financial`，PID 29028，日志 `%TEMP%\s4_run_v8main.log`）。
   - 已知性能问题（后续单独优化，不混入本次修复）：`_load_financials_by_period` 拉 49 期约 900 万行 ORM 对象需约 30 分钟 / 11GB 内存（可改列查询 / 只取回测规则用到的指标）；临时文件 `%TEMP%\s4_run_v8main.log`（123MB）、`%TEMP%\opencode\s4_backfill.py` 可删。
-  - 当前未提交改动：`screener/backtest.py`、`screener/backtest_data.py`、`screener/ingest.py`、`tools/run_backtest_queue.py`、`tests/test_screener_backtest_core.py`、`tests/test_backtest_queue_settle_prices.py`、`tests/test_screener_ingest_batch.py`、新增 `tools/verify_backtest_acceptance.py`、新增 `tests/test_verify_backtest_acceptance.py`；文档：audit、memory、本计划。
-- [ ] **Step 4（汇总与验收门槛 1–5）：** 生成 `summary-v8main-v8w2015-v8w2018.md`（UTF-8 环境）；运行 `verify_backtest_acceptance.py` 逐条检查门槛 1–5 并把结果写入计划文件。门槛 4 中 `|单持仓单期收益| > 60%` 的样本逐条核对（真实涨跌/重组复牌/停牌/退市可解释；若是数据 artifact 立即停下汇报），解释记入验收记录。门槛 5 按月平均候选数倍差 <3 才通过。
+  - 当前未提交改动：`screener/backtest_data.py`（列查询 + metric_names）、`tools/run_backtest_queue.py`（collect_needed_metrics + 透传 metric_names）、`tests/test_screener_backtest_data.py`、`tests/test_backtest_queue_settle_prices.py`；文档：本计划。
+- [ ] **Step 4（汇总与验收门槛 1–5）— 门槛 1–4 通过，门槛 5 失败（2026-12-24）：**
+  - 三窗口重跑完成：v8main（49 期，8/8 成功）、v8w2015（36 期，8/8 成功）、v8w2018（27 期，8/8 成功），共 24 份 JSON + `summary-v8main-v8w2015-v8w2018.md` 落盘；v8main 日志 `%TEMP%\s4_run_v8main.log` 等（UTF-8）。
+  - 门槛 1（close<=0=0）：PASS；门槛 2（同窗口 bench_cagr 极差 0）：三个窗口 PASS；门槛 3（CAGR 手算 ±0.1pp）：24 份报告最大误差 0.0000pp PASS；门槛 4：298 个 |单期收益|>60% 样本（跨窗口重复计数）程序化核对为 245 真实涨跌 + 53 除权除息/送转复权修正（无负/零价、无缺失，最大 +369.09% 300308 2025-05~09），可解释；门槛 5：**FAIL**。
+  - 门槛 5 失败分布：v8main 中 核心资产 6.86 / 质量价值 GARP 5.52 / 银行价值 4.93 / 保险价值 3.38（v8w2015 金融价值 3.40、v8w2018 金融价值 4.66、银行价值 8.50、核心资产 6.35、GARP 5.68）；深度价值 / 周期反转 / 高成长（多数窗口）PASS。
+  - 根因：**设计文档 2026-12-14 的 Q6 未修复（WP-D 未实施）**——`roe` / `roic` 是报告期累计值，却直接比年度阈值（核心资产 roe>15、GARP roe>15+roic>10、银行/保险/金融 roe>8、高成长 roe>12）。DB 实测 2024 年 `roe` P90：Q2=9.70 / Q3=11.93 / Q4=20.27；`roic` P90：Q2=6.75 / Q3=10.12 / Q4=13.09。故 9 月（H1，累计约 50%）与 11 月（Q3，约 75%）系统性误杀候选，5 月（年报）正常；无 roe/roic 规则的深度价值、周期反转、高成长候选平稳。
+  - 当前停点：按设计文档「验收门槛任一不过 → 不进预设裁决，回到对应 WP」，Step 5 证据重裁暂停，待用户拍板是否在本次 S4 内补 WP-D（TTM/归母口径）后重跑，或采用其他处理。
+  - 2026-12-24 用户拍板：采用「补 WP-D 后重跑」（不做最小年化归一、不接受失败继续重裁）。WP-D 细化步骤见下方 Step 4b。
+- [ ] **Step 4b（补 WP-D：Q6 TTM 归一 + Q11 归母 PB，TDD）：**
+  - 设计依据：`docs/archive/superpowers/specs/2026-12-14-backtest-validity-fix-design.md` WP-D / 9.7 / D3 / D8。
+  - 改动文件：`backend/screener/registry.py`、`valuation.py`、`ingest.py`、`seeds.py`、`service.py`、`backtest_data.py`、`backend/tools/run_backtest_queue.py`；测试：`tests/test_screener_valuation.py`、`test_screener_registry.py`、`test_screener_ingest.py`、`test_screener_backtest_data.py`、`test_backtest_queue_settle_prices.py`、`test_screener_presets_models.py`、`test_screener_screening.py`（如 pb 用例受影响）。
+  - Q6：新增派生 `roe_ttm`（TTM 归母净利 / 平均归母净资产，归母净资产 = 每股净资产 × (归母净利/eps)）、`fcf_yield_ttm`（TTM FCFF / 总市值）、`roic_ttm`（F10 ROIC 为报告期累计比率，按 ttm_value 拼合；门槛 5 实测 Q2/Q3 roic 同样系统性偏低，属 Q6 同源缺陷，补此指标并在汇报中列为对设计文档的扩展）；`roic` 原 F10 累计值与旧 `roe` 保留不动；预设 `roe`→`roe_ttm`、`roic`→`roic_ttm`、`fcf_yield`→`fcf_yield_ttm`。
+  - Q11：`pb = 不复权价 / 每股净资产（bvps）`（归母口径，免股本解，D3 已接受断点）；`ingest.YJBB_ROW_MAP` 增 `bvps: 每股净资产`；注册 `net_income_adj` / 派生 `pe_adj` 纯函数与单测（D8 路线①需逐票拉取，当前全市场量化规则在初筛前求值、无全市场扣非字段 → 扣非整项挂观察，不挂进预设规则，在 roadmap/disclaimers 声明口径差，完成 WP-D 后向用户汇报并确认是否单开）。
+  - 数据回补：为回测/实时链路补齐历史期 `bvps`（yjbb 历史期只补 bvps，不重灌其他 yjbb 指标）；实时 `_ensure_history_data` 增 F10 历史期补拉（fcff/roic/eps）；回测 `expand_financial_periods` 为每期追加 上年Q4 / 上年同期 切片，`run_preset_backtest` 仅对 `select_portfolio` 传入「当期+历史切片」合并财务，快照/总股本反推仍用当期。
+  - 种子入库：新增迁移刷新内置预设规则与新指标定义（`insert_builtin_seeds`，`down_revision="b8e2f4c6d1a3"`，`alembic upgrade head` 单 head）。
+  - 验证：`pytest` 定向（valuation/registry/ingest/backtest_data/settle_prices/presets_models/screening/market_data）先 RED 后 GREEN；改动文件 ruff check + format；随后 Step 4 三窗口重跑与门槛 1–5 复核（回测期间不改 `backend/`、不跑 pytest）。
 - [ ] **Step 5（证据重裁）：** 按待确认项 2 的规则从 v8 三窗口结果生成 `evidence {grade, note}` 文案（写主窗口超额与子窗口方向）并更新 `is_active`；如需入库字段变化则新增迁移并 `alembic upgrade head`；按规则更新 `SCREENER_SCHEDULE_PRESETS`；先向你汇报裁决结果（各预设 grade / 启用 / 默认预设）再继续落测试与文档。
 - [ ] **Step 6（测试与文档）：** 更新/新增 seeds、report、schedule 测试并跑定向 pytest；同步 `backend/README.md`（预设证据表、回测结论）、`USAGE.md`、`docs/ARCHITECTURE.md`、audit 文档、`memory/ai-research-os-session.md`、本计划勾选。
 - [ ] **Step 7（门槛 6 验证）：** 改动文件 ruff check + format --check；分块顺序跑全量 pytest（记录通过数/skip 数，禁止并发）；确认 `alembic heads` 单 head；把验证结果记入计划。

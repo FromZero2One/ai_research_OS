@@ -160,7 +160,11 @@ def _latest_financials(entries: list) -> dict[str, float]:
 
 
 _GROWTH_BASE_METRICS = frozenset({"accounts_receivable", "inventory", "revenue"})
-_TTM_INPUT_METRICS = frozenset({"net_income", "revenue", "operating_cash_flow"})
+# TTM 派生指标的底层输入：净利/营收/经营现金流（PE/PS/质量比率）+ F10 FCFF/ROIC
+# （fcf_yield_ttm/roic_ttm）+ bvps/eps（roe_ttm 归母净资产与总股本反推）
+_TTM_INPUT_METRICS = frozenset(
+    {"net_income", "revenue", "operating_cash_flow", "fcff", "roic", "bvps", "eps"}
+)
 _PERIOD_DATE = {"Q1": "0331", "Q2": "0630", "Q3": "0930", "Q4": "1231", "Annual": "1231"}
 
 
@@ -256,7 +260,8 @@ async def _ensure_history_data(db: AsyncSession, year: int, period: str) -> bool
     实时链路只灌最新期时，ttm_value 缺「上年年报 + 上年同期」会回退单期年化
     （季节性行业 PE 噪声大），背离检查缺同期基数会误报 not_found。回测链路的
     ensure_financial_periods 已有按期补拉，这里让实时链路对齐同一能力。
-    只拉 yjbb（净利/营收）与 bs/cf（经营现金流 + 应收/存货明细），F10 不参与 TTM。
+    按缺失指标所属来源分派：yjbb / F10 主要指标 / bs-cf；历史期若只缺 bvps，
+    走 ingest_marketwide_bvps 单列补拉，不重灌该期其他 yjbb 指标。
     """
 
     async def _try(label: str, loader, date_str: str) -> bool:
@@ -275,10 +280,20 @@ async def _ensure_history_data(db: AsyncSession, year: int, period: str) -> bool
         return False
     date_str = f"{year}{_PERIOD_DATE.get(period, '1231')}"
     changed = False
-    if missing & _YJBB_METRICS:
-        from screener.ingest import ingest_marketwide_yjbb
+    yjbb_missing = missing & _YJBB_METRICS
+    if yjbb_missing:
+        if yjbb_missing <= {"bvps"}:
+            from screener.ingest import ingest_marketwide_bvps
 
-        changed |= await _try("yjbb", ingest_marketwide_yjbb, date_str)
+            changed |= await _try("yjbb bvps", ingest_marketwide_bvps, date_str)
+        else:
+            from screener.ingest import ingest_marketwide_yjbb
+
+            changed |= await _try("yjbb", ingest_marketwide_yjbb, date_str)
+    if missing & _MAIN_FINANCE_METRICS:
+        from screener.ingest import ingest_marketwide_main_finance
+
+        changed |= await _try("F10 主要指标", ingest_marketwide_main_finance, date_str)
     if missing & _BS_CF_METRICS:
         from screener.ingest import ingest_marketwide_bs_cf
 

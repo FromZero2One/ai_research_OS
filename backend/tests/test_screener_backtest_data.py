@@ -10,7 +10,7 @@ from sqlalchemy import delete as sqla_delete
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from market.models import StockPrice
+from market.models import FinancialMetric, StockPrice
 from screener import backtest_data as bd
 from screener.backtest_data import (
     build_price_rows,
@@ -263,6 +263,9 @@ class TestEnsureFinancialPeriods:
         async def _missing(db, periods):
             return {p for p in periods if p != (2024, "Q3")}  # 2024Q3 已有
 
+        async def _no_bvps_missing(db, periods):
+            return set()
+
         async def _ingest(db, date_str: str) -> int:
             called.append((int(date_str[:4]), bd._period_from_date_str(date_str)))
             return 1
@@ -271,6 +274,7 @@ class TestEnsureFinancialPeriods:
             return 0
 
         monkeypatch.setattr(bd, "_missing_periods", _missing)
+        monkeypatch.setattr(bd, "_missing_bvps_periods", _no_bvps_missing)
         monkeypatch.setattr(bd, "_ingest_yjbb_for_period", _ingest)
         monkeypatch.setattr(bd, "_ingest_main_finance_for_period", _noop_main)
 
@@ -286,6 +290,9 @@ class TestEnsureFinancialPeriods:
         async def _missing(db, periods):
             return set(periods)
 
+        async def _no_bvps_missing(db, periods):
+            return set()
+
         async def _ingest(db, date_str: str) -> int:
             if "2024" in date_str:
                 raise RuntimeError("akshare down")
@@ -296,11 +303,91 @@ class TestEnsureFinancialPeriods:
             return 0
 
         monkeypatch.setattr(bd, "_missing_periods", _missing)
+        monkeypatch.setattr(bd, "_missing_bvps_periods", _no_bvps_missing)
         monkeypatch.setattr(bd, "_ingest_yjbb_for_period", _ingest)
         monkeypatch.setattr(bd, "_ingest_main_finance_for_period", _noop_main)
 
         await ensure_financial_periods(test_session, [(2024, "Q4"), (2025, "Q1")])
         assert called == ["20250331"]
+
+    async def test_backfills_bvps_only_for_periods_missing_it(
+        self, test_session: AsyncSession, monkeypatch
+    ):
+        """只缺 bvps 的历史期走单列补拉，不重灌其他 yjbb 指标。"""
+        import screener.backtest_data as bd
+
+        bvps_called: list[str] = []
+
+        async def _missing(db, periods):
+            return set()
+
+        async def _bvps_missing(db, periods):
+            return {(2024, "Q3")}
+
+        async def _ingest_bvps(db, date_str: str) -> int:
+            bvps_called.append(date_str)
+            return 1
+
+        monkeypatch.setattr(bd, "_missing_periods", _missing)
+        monkeypatch.setattr(bd, "_missing_bvps_periods", _bvps_missing)
+        monkeypatch.setattr(bd, "_ingest_bvps_for_period", _ingest_bvps)
+
+        ok = await ensure_financial_periods(test_session, [(2024, "Q3"), (2024, "Q4")])
+
+        assert ok == 1
+        assert bvps_called == ["20240930"]
+
+    async def test_missing_bvps_periods_detects_only_absent(self, test_session: AsyncSession):
+        import screener.backtest_data as bd
+
+        for metric in ("eps", "total_assets", "operating_cash_flow", "roic"):
+            test_session.add(
+                FinancialMetric(
+                    ticker="600519",
+                    fiscal_year=2024,
+                    fiscal_period="Q3",
+                    metric_name=metric,
+                    metric_value=1.0,
+                )
+            )
+        test_session.add(
+            FinancialMetric(
+                ticker="600519",
+                fiscal_year=2024,
+                fiscal_period="Q2",
+                metric_name="bvps",
+                metric_value=10.0,
+            )
+        )
+        await test_session.flush()
+
+        missing = await bd._missing_bvps_periods(test_session, [(2024, "Q2"), (2024, "Q3")])
+
+        assert missing == {(2024, "Q3")}
+
+
+class TestExpandFinancialPeriods:
+    def test_adds_prior_q4_and_prior_same_period_for_non_annual(self):
+        assert bd.expand_financial_periods([(2024, "Q2")]) == [
+            (2023, "Q2"),
+            (2023, "Q4"),
+            (2024, "Q2"),
+        ]
+        assert bd.expand_financial_periods([(2024, "Q1"), (2024, "Q3")]) == [
+            (2023, "Q1"),
+            (2023, "Q3"),
+            (2023, "Q4"),
+            (2024, "Q1"),
+            (2024, "Q3"),
+        ]
+
+    def test_annual_period_needs_no_slice(self):
+        assert bd.ttm_slice_periods((2024, "Q4")) == ()
+        assert bd.ttm_slice_periods((2024, "Annual")) == ()
+        assert bd.expand_financial_periods([(2024, "Q4")]) == [(2024, "Q4")]
+
+    def test_slice_periods_order_by_year_then_period_rank(self):
+        assert bd.ttm_slice_periods((2024, "Q3")) == ((2023, "Q4"), (2023, "Q3"))
 
 
 # ── 新浪口径（WP-C 2026-12-14）：复权因子合成、新列灌库、断点续传 ──────────
@@ -898,3 +985,89 @@ class TestMissingPeriodsBatching:
 
     async def test_empty_periods_no_query(self, test_session: AsyncSession):
         assert await bd._missing_periods(test_session, []) == set()
+
+
+class TestLoadFinancialsByPeriodMetricFiltering:
+    """财务按期加载：metric_names 过滤，只查回测规则需要的指标，降低 ORM 对象化开销。"""
+
+    async def test_only_loads_requested_metrics(self, test_session: AsyncSession):
+        for metric_name, value in [("roe", 15.0), ("net_margin", 10.0), ("pe", 12.0), ("pb", 2.0)]:
+            test_session.add(
+                FinancialMetric(
+                    ticker="600519",
+                    fiscal_year=2024,
+                    fiscal_period="Q3",
+                    metric_name=metric_name,
+                    metric_value=value,
+                )
+            )
+        await test_session.flush()
+
+        result = await bd._load_financials_by_period(
+            test_session,
+            [(2024, "Q3")],
+            metric_names=["roe", "net_margin"],
+        )
+
+        entries = result.get((2024, "Q3"), {}).get("600519", [])
+        names = {e.metric_name for e in entries}
+        assert names == {"roe", "net_margin"}
+        assert len(entries) == 2
+
+    async def test_without_metric_names_loads_all(self, test_session: AsyncSession):
+        for metric_name, value in [("roe", 15.0), ("net_margin", 10.0)]:
+            test_session.add(
+                FinancialMetric(
+                    ticker="600519",
+                    fiscal_year=2024,
+                    fiscal_period="Q3",
+                    metric_name=metric_name,
+                    metric_value=value,
+                )
+            )
+        await test_session.flush()
+
+        result = await bd._load_financials_by_period(
+            test_session,
+            [(2024, "Q3")],
+        )
+
+        entries = result.get((2024, "Q3"), {}).get("600519", [])
+        names = {e.metric_name for e in entries}
+        assert names == {"roe", "net_margin"}
+
+    async def test_metric_names_with_pit_filtering(self, test_session: AsyncSession):
+        # 2024 Q3 披露截止日为 2024-10-31；asof=2024-11-01，两个公告日均 <= asof，可见
+        test_session.add(
+            FinancialMetric(
+                ticker="600519",
+                fiscal_year=2024,
+                fiscal_period="Q3",
+                metric_name="roe",
+                metric_value=15.0,
+                announcement_date=dt.date(2024, 10, 15),
+            )
+        )
+        test_session.add(
+            FinancialMetric(
+                ticker="600519",
+                fiscal_year=2024,
+                fiscal_period="Q3",
+                metric_name="net_margin",
+                metric_value=10.0,
+                announcement_date=dt.date(2024, 11, 15),
+            )
+        )
+        await test_session.flush()
+
+        result = await bd._load_financials_by_period(
+            test_session,
+            [(2024, "Q3")],
+            metric_names=["roe", "net_margin"],
+            asof_by_period={(2024, "Q3"): dt.date(2024, 11, 1)},
+        )
+
+        entries = result.get((2024, "Q3"), {}).get("600519", [])
+        names = {e.metric_name for e in entries}
+        assert names == {"roe", "net_margin"}
+        assert len(entries) == 2

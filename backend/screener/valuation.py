@@ -2,13 +2,17 @@
 
 估值：
 - PE(年化/TTM) = 总市值 / 净利润（TTM 优先；缺历史期时回退单期年化）
+- PE(扣非) = 总市值 / TTM 扣非归母净利润（净利≤0 时无数据）
 - PS(年化/TTM) = 总市值 / 营业收入
-- PB = 总市值 / (总资产 - 总负债)
+- PB = 不复权收盘价 / 每股净资产（归母口径，免股本解）
+- fcf_yield_ttm = TTM FCFF / 总市值（%）
 
 盈利质量：
 - cfo_to_ni = TTM 经营现金流 / TTM 净利润（倍）
 - cfo_to_revenue = TTM 经营现金流 / TTM 营业收入（%）
 - accrual_ratio = (TTM 净利润 - TTM 经营现金流) / 最新总资产（%）
+- roe_ttm = TTM 归母净利 / 平均归母净资产（%）
+- roic_ttm = F10 ROIC 按 TTM 拼合（%）
 
 TTM 公式：最新年报 + 本期累计 − 上年同期累计。
 例：2026Q2 TTM = FY2025 + 2026H1 − 2025H1。
@@ -83,6 +87,25 @@ def _period_values(
     return values
 
 
+def _latest_entry_key(entries: list[FinancialMetricEntry]) -> tuple[int, str] | None:
+    keys = {
+        (entry.fiscal_year, entry.fiscal_period)
+        for entry in entries
+        if entry.metric_value is not None
+    }
+    if not keys:
+        return None
+    return max(keys, key=lambda k: period_key(k[0], k[1]))
+
+
+def _metric_at_latest_period(entries: list[FinancialMetricEntry], metric: str) -> float | None:
+    """取「最新报告期」该指标值；最新期缺失时返回 None（不回退到历史切片）。"""
+    latest = _latest_entry_key(entries)
+    if latest is None:
+        return None
+    return _period_values(entries, metric).get(latest)
+
+
 def ttm_value(entries: list[FinancialMetricEntry], metric: str) -> tuple[float | None, bool]:
     """返回 (值, 是否为严格 TTM)。
 
@@ -111,34 +134,44 @@ def ttm_value(entries: list[FinancialMetricEntry], metric: str) -> tuple[float |
     return (current * annualization_factor(period), False)
 
 
+def _positive_float(value: object) -> float | None:
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
 def derive_valuation(
     candidate: dict, financials: list[FinancialMetricEntry]
 ) -> dict[str, float | None]:
-    """从快照 + 财务派生 PE/PB/PS。PE/PS 优先 TTM，缺历史期回退年化。
+    """从快照 + 财务派生 PE/PB/PS/FCF 收益率。
 
-    market_cap 为总市值（实盘新浪 mktcap / 回测 close × 总股本），口径一致。
+    PE/PS/FCF 收益率用 TTM（缺历史期回退年化）；PB 用不复权价 / 每股净资产
+    （BPS 为归母口径，股本被约掉，与市值口径统一）。market_cap 为总市值
+    （实盘新浪 mktcap / 回测 close × 总股本），口径一致。
     """
     result: dict[str, float | None] = {metric: None for metric in VALUATION_METRICS}
-    try:
-        market_cap = float(candidate.get("market_cap"))
-    except (TypeError, ValueError):
-        return result
-    if market_cap <= 0:
+    price = _positive_float(candidate.get("price"))
+    if price is not None:
+        bvps = _metric_at_latest_period(financials, "bvps")
+        if bvps is not None and bvps > 0:
+            result["pb"] = price / bvps
+
+    market_cap = _positive_float(candidate.get("market_cap"))
+    if market_cap is None:
         return result
 
     net_income, _ = ttm_value(financials, "net_income")
     revenue, _ = ttm_value(financials, "revenue")
-    assets, _ = _metric_latest(financials, "total_assets")
-    liabilities, _ = _metric_latest(financials, "total_liabilities")
+    net_income_adj, _ = ttm_value(financials, "net_income_adj")
 
     if net_income is not None and net_income > 0:
         result["pe"] = market_cap / net_income
+    if net_income_adj is not None and net_income_adj > 0:
+        result["pe_adj"] = market_cap / net_income_adj
     if revenue is not None and revenue > 0:
         result["ps"] = market_cap / revenue
-    if assets is not None and liabilities is not None:
-        equity = assets - liabilities
-        if equity > 0:
-            result["pb"] = market_cap / equity
 
     growth, _ = _metric_latest(financials, "net_income_growth")
     if result["pe"] is not None and growth is not None and growth > 0:
@@ -147,11 +180,50 @@ def derive_valuation(
     fcff, _ = _metric_latest(financials, "fcff")
     if fcff is not None:
         result["fcf_yield"] = fcff / market_cap * 100
+    fcff_ttm, _ = ttm_value(financials, "fcff")
+    if fcff_ttm is not None:
+        result["fcf_yield_ttm"] = fcff_ttm / market_cap * 100
     return result
 
 
+def _derive_roe_ttm(
+    entries: list[FinancialMetricEntry], ttm_net_income: float | None
+) -> float | None:
+    """ROE(TTM) = TTM 归母净利 / 平均归母净资产 × 100。
+
+    归母净资产 = 每股净资产 × 总股本；总股本由同报告期 net_income / eps 反推
+    （两者均为累计值，比值即加权平均总股本）。平均归母净资产取「上年同期期末
+    与本期期末」的均值；上年同期 BPS 缺失时回退用本期 BPS 单点近似。
+    """
+    if ttm_net_income is None:
+        return None
+    latest_key = _latest_entry_key(entries)
+    if latest_key is None:
+        return None
+    bvps_values = _period_values(entries, "bvps")
+    end_bvps = bvps_values.get(latest_key)
+    if end_bvps is None or end_bvps <= 0:
+        return None
+    net_income_cur = _period_values(entries, "net_income").get(latest_key)
+    eps_cur = _period_values(entries, "eps").get(latest_key)
+    if net_income_cur is None or eps_cur is None or eps_cur == 0:
+        return None
+    shares = net_income_cur / eps_cur
+    if shares <= 0:
+        return None
+    year, period = latest_key
+    begin_bvps = bvps_values.get((year - 1, period))
+    avg_bvps = (
+        (begin_bvps + end_bvps) / 2.0 if begin_bvps is not None and begin_bvps > 0 else end_bvps
+    )
+    equity = avg_bvps * shares
+    if equity <= 0:
+        return None
+    return ttm_net_income / equity * 100
+
+
 def derive_quality(entries: list[FinancialMetricEntry]) -> dict[str, float | None]:
-    """盈利质量：现金流/净利润、现金流/营收、应计比率。"""
+    """盈利质量：现金流/净利润、现金流/营收、应计比率、TTM ROE/ROIC。"""
     result: dict[str, float | None] = {metric: None for metric in QUALITY_METRICS}
     ocf, _ = ttm_value(entries, "operating_cash_flow")
     net_income, _ = ttm_value(entries, "net_income")
@@ -164,6 +236,9 @@ def derive_quality(entries: list[FinancialMetricEntry]) -> dict[str, float | Non
         result["cfo_to_revenue"] = ocf / revenue * 100
     if ocf is not None and net_income is not None and assets is not None and assets > 0:
         result["accrual_ratio"] = (net_income - ocf) / assets * 100
+    result["roe_ttm"] = _derive_roe_ttm(entries, net_income)
+    roic_ttm, _ = ttm_value(entries, "roic")
+    result["roic_ttm"] = roic_ttm
     return result
 
 

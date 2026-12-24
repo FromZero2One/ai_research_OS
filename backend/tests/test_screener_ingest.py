@@ -90,6 +90,87 @@ class TestUnitMap:
             assert definition.unit == _UNIT_MAP[key], key
 
 
+class TestBvpsIngest:
+    def test_parse_yjbb_rows_includes_bvps(self):
+        from screener.ingest import parse_yjbb_rows
+
+        entries = parse_yjbb_rows(
+            [
+                {
+                    "股票代码": "600519",
+                    "净资产收益率": 26.09,
+                    "每股每股": None,
+                    "每股收益": 35.57,
+                    "每股净资产": 120.5,
+                    "最新公告日期": "2024-10-20",
+                }
+            ],
+            fiscal_year=2024,
+            fiscal_period="Q3",
+        )
+        by_name = {e.metric_name: e for e in entries}
+        assert by_name["bvps"].metric_value == 120.5
+        assert by_name["bvps"].announcement_date is not None
+        assert by_name["eps"].metric_value == 35.57
+
+    def test_parse_yjbb_bvps_row_only_bvps(self):
+        from screener.ingest import parse_yjbb_bvps_row
+
+        entries = parse_yjbb_bvps_row(
+            {"每股净资产": 8.5, "净资产收益率": 99.0, "每股收益": 3.0},
+            fiscal_year=2024,
+            fiscal_period="Q2",
+        )
+        assert [(e.metric_name, e.metric_value) for e in entries] == [("bvps", 8.5)]
+        assert parse_yjbb_bvps_row({"每股净资产": None}, 2024, "Q2") == []
+
+    async def test_ingest_marketwide_bvps_only_adds_bvps(
+        self, test_session: AsyncSession, monkeypatch
+    ):
+        """历史期 bvps 单补：只写 bvps，不覆盖/重灌该期已有 yjbb 指标。"""
+        from market.domain import FinancialMetricEntry
+        from screener.ingest import ingest_marketwide_bvps, upsert_metrics
+
+        await upsert_metrics(
+            test_session,
+            "600519",
+            [
+                FinancialMetricEntry(
+                    fiscal_year=2024, fiscal_period="Q2", metric_name="roe", metric_value=20.0
+                )
+            ],
+        )
+        await test_session.flush()
+
+        async def _raw(date: str) -> list[dict]:
+            return [
+                {
+                    "股票代码": "600519",
+                    "净资产收益率": 99.0,
+                    "每股净资产": 100.0,
+                    "最新公告日期": "2024-08-20",
+                },
+                {"股票代码": "bad", "每股净资产": 1.0},
+            ]
+
+        monkeypatch.setattr("screener.ingest.fetch_yjbb_raw", _raw)
+        n = await ingest_marketwide_bvps(test_session, "20240630")
+        await test_session.flush()
+        assert n == 1
+
+        rows = (
+            (
+                await test_session.execute(
+                    select(FinancialMetric).where(FinancialMetric.ticker == "600519")
+                )
+            )
+            .scalars()
+            .all()
+        )
+        by_name = {r.metric_name: r.metric_value for r in rows}
+        assert by_name == {"roe": 20.0, "bvps": 100.0}
+
+
 class TestUpsertMetrics:
     async def test_insert_and_dedup(self, test_session: AsyncSession):
         from market.domain import FinancialMetricEntry

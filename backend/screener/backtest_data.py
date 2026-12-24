@@ -515,10 +515,31 @@ async def fetch_daily_from_sina(
 # ── 历史财务按期补拉 ─────────────────────────────────────────────
 
 
+def ttm_slice_periods(period: tuple[int, str]) -> tuple[tuple[int, str], ...]:
+    """TTM 所需的历史切片报告期（上年 Q4 / 上年同期）；年报期无需切片。"""
+    year, name = period
+    if name in ("Q4", "Annual"):
+        return ()
+    return ((year - 1, "Q4"), (year - 1, name))
+
+
+def expand_financial_periods(
+    periods: list[tuple[int, str]],
+) -> list[tuple[int, str]]:
+    """为每个非年报报告期追加 TTM 切片（上年 Q4 / 上年同期），去重排序。"""
+    from screener.periods import period_key
+
+    expanded = set(periods)
+    for period in periods:
+        expanded.update(ttm_slice_periods(period))
+    return sorted(expanded, key=lambda yp: period_key(yp[0], yp[1]))
+
+
 async def _load_financials_by_period(
     db: AsyncSession,
     periods: list[tuple[int, str]],
     asof_by_period: dict[tuple[int, str], dt.date] | None = None,
+    metric_names: list[str] | None = None,
 ) -> dict[tuple[int, str], dict[str, list]]:
     """{(year, period): {ticker: [FinancialMetricEntry]}}（仅所需报告期）。
 
@@ -526,6 +547,9 @@ async def _load_financials_by_period(
     东财 yjbb 的“最新公告日期”是**滚动最新值**（历史期会被污染成后续期公告日），
     因此把公告日钳制到报告期截止日，避免历史期被整体误排除；缺失公告日同样按
     截止日处理（回测报告会声明口径）。
+
+    `metric_names` 限定只查哪些指标（如回测预设的 quant_rules/fact_checks 用到的
+    指标），避免一次性 ORM 对象化全部指标（49 期约 900 万行是主耗时点）。
     """
     from market.domain import FinancialMetricEntry
     from market.models import FinancialMetric
@@ -534,60 +558,65 @@ async def _load_financials_by_period(
     if not periods:
         return {}
     period_list = list(dict.fromkeys(periods))
-    # 一次查询取回所有所需报告期（(fiscal_year, fiscal_period) 复合索引），
-    # 再按报告期分组做 PIT 过滤；逐期全表扫在 40+ 期时是 40 次往返。
-    all_rows = (
-        (
-            await db.execute(
-                select(FinancialMetric).where(
-                    tuple_(
-                        FinancialMetric.fiscal_year,
-                        FinancialMetric.fiscal_period,
-                    ).in_(period_list)
-                )
-            )
-        )
-        .scalars()
-        .all()
+    # 分批查询（每批最多 8 个报告期），且只取 6 个必需列——用 ORM 实体水合
+    # 900 万行实测要 11GB 内存 / 30 分钟，列元组 + 批内生成 dataclass 快一个量级。
+    cols = (
+        FinancialMetric.ticker,
+        FinancialMetric.fiscal_year,
+        FinancialMetric.fiscal_period,
+        FinancialMetric.metric_name,
+        FinancialMetric.metric_value,
+        FinancialMetric.announcement_date,
     )
-    grouped: dict[tuple[int, str], list] = {p: [] for p in period_list}
-    for m in all_rows:
-        bucket = grouped.get((m.fiscal_year, m.fiscal_period))
-        if bucket is not None:
-            bucket.append(m)
-
     out: dict[tuple[int, str], dict[str, list]] = {}
-    for year, period in period_list:
-        rows = grouped[(year, period)]
-        deadline = deadlines.get((year, period))
-        # 同票同期取最晚公告日（期末报告/更正），作为该票该期的可见日
-        announcements: dict[str, dt.date] = {}
-        for m in rows:
-            if m.announcement_date is None:
-                continue
-            previous = announcements.get(m.ticker)
-            if previous is None or m.announcement_date > previous:
-                announcements[m.ticker] = m.announcement_date
+    for batch_start in range(0, len(period_list), 8):
+        batch = period_list[batch_start : batch_start + 8]
+        stmt = select(*cols).where(
+            tuple_(
+                FinancialMetric.fiscal_year,
+                FinancialMetric.fiscal_period,
+            ).in_(batch)
+        )
+        if metric_names:
+            stmt = stmt.where(FinancialMetric.metric_name.in_(metric_names))
+        all_rows = (await db.execute(stmt)).all()
+        grouped: dict[tuple[int, str], list] = {p: [] for p in batch}
+        for row in all_rows:
+            bucket = grouped.get((row[1], row[2]))
+            if bucket is not None:
+                bucket.append(row)
 
-        asof = (asof_by_period or {}).get((year, period))
-        by_ticker: dict[str, list] = defaultdict(list)
-        for m in rows:
-            announced = m.announcement_date or announcements.get(m.ticker)
-            # 滚动公告日 → 钳制到本期披露截止日（截止日为空则沿用原值）
-            if deadline is not None and announced is not None and announced > deadline:
-                announced = deadline
-            if asof is not None and announced is not None and announced > asof:
-                continue
-            by_ticker[m.ticker].append(
-                FinancialMetricEntry(
-                    fiscal_year=m.fiscal_year,
-                    fiscal_period=m.fiscal_period,
-                    metric_name=m.metric_name,
-                    metric_value=m.metric_value,
-                    announcement_date=m.announcement_date,
+        for year, period in batch:
+            rows = grouped[(year, period)]
+            deadline = deadlines.get((year, period))
+            # 同票同期取最晚公告日（期末报告/更正），作为该票该期的可见日
+            announcements: dict[str, dt.date] = {}
+            for ticker, _fy, _fp, _name, _val, ann in rows:
+                if ann is None:
+                    continue
+                previous = announcements.get(ticker)
+                if previous is None or ann > previous:
+                    announcements[ticker] = ann
+
+            asof = (asof_by_period or {}).get((year, period))
+            by_ticker: dict[str, list] = defaultdict(list)
+            for ticker, fy, fp, name, val, ann in rows:
+                announced = ann or announcements.get(ticker)
+                # 滚动公告日 → 钳制到本期披露截止日（截止日为空则沿用原值）
+                if deadline is not None and announced is not None and announced > deadline:
+                    announced = deadline
+                if asof is not None and announced is not None and announced > asof:
+                    continue
+                by_ticker[ticker].append(
+                    FinancialMetricEntry(
+                        fiscal_year=fy,
+                        fiscal_period=fp,
+                        metric_name=name,
+                        metric_value=val,
+                        announcement_date=ann,
+                    )
                 )
-            )
-        out[(year, period)] = dict(by_ticker)
+            out[(year, period)] = dict(by_ticker)
     return out
 
 
@@ -653,6 +682,39 @@ async def _ingest_xjll_for_period(db: AsyncSession, date_str: str) -> int:
     return await ingest_marketwide_xjll(db, date_str)
 
 
+async def _missing_bvps_periods(
+    db: AsyncSession, periods: list[tuple[int, str]]
+) -> set[tuple[int, str]]:
+    """periods 中尚无 bvps 的报告期（只缺 bvps 时单独补，不重灌其他 yjbb 指标）。"""
+    from market.models import FinancialMetric
+
+    if not periods:
+        return set()
+    period_list = list(dict.fromkeys(periods))
+    rows = (
+        await db.execute(
+            select(FinancialMetric.fiscal_year, FinancialMetric.fiscal_period)
+            .where(
+                tuple_(
+                    FinancialMetric.fiscal_year,
+                    FinancialMetric.fiscal_period,
+                ).in_(period_list),
+                FinancialMetric.metric_name == "bvps",
+            )
+            .distinct()
+        )
+    ).all()
+    present = {(year, period) for year, period in rows}
+    return {p for p in period_list if p not in present}
+
+
+async def _ingest_bvps_for_period(db: AsyncSession, date_str: str) -> int:
+    """单报告期 yjbb 每股净资产（bvps）单独补拉，不覆盖该期其他 yjbb 指标。"""
+    from screener.ingest import ingest_marketwide_bvps
+
+    return await ingest_marketwide_bvps(db, date_str)
+
+
 async def _ingest_main_finance_for_period(db: AsyncSession, date_str: str) -> int:
     """单报告期 F10 主要指标入库（ROIC/FCFF/利息保障等因子）。"""
     from screener.ingest import ingest_marketwide_main_finance
@@ -663,11 +725,10 @@ async def _ingest_main_finance_for_period(db: AsyncSession, date_str: str) -> in
 async def ensure_financial_periods(db: AsyncSession, periods: list[tuple[int, str]]) -> int:
     """对缺失的报告期补拉财务数据；单期失败 SAVEPOINT 隔离不阻塞其他期。
 
-    返回成功补拉的期数。
+    先全量补缺关键指标族的期；再对仍缺 bvps 的期单独补 bvps（历史期 yjbb
+    已灌过旧指标，不重灌以免覆盖/拖慢）。返回成功补拉的期数。
     """
     missing = await _missing_periods(db, periods)
-    if not missing:
-        return 0
     ok = 0
     for year, period in sorted(missing):
         date_str = _period_date_str(year, period)
@@ -688,6 +749,18 @@ async def ensure_financial_periods(db: AsyncSession, periods: list[tuple[int, st
                 logger.warning("回测历史财务补拉失败 %s（%s）: %s", date_str, label, str(e)[:300])
         if ingested:
             ok += 1
+
+    bvps_missing = await _missing_bvps_periods(db, periods)
+    for year, period in sorted(bvps_missing):
+        date_str = _period_date_str(year, period)
+        try:
+            await db.flush()
+            async with db.begin_nested():
+                await _ingest_bvps_for_period(db, date_str)
+            ok += 1
+            logger.info("回测 bvps 补拉完成 %s", date_str)
+        except Exception as e:  # noqa: BLE001 — 单期失败降级
+            logger.warning("回测 bvps 补拉失败 %s: %s", date_str, str(e)[:300])
     return ok
 
 

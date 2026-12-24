@@ -26,8 +26,8 @@ BUILTIN_PRESETS: list[dict] = [
         "description": "巴菲特式：高 ROE、高净利率、真金白银盈利、低杠杆、大市值",
         "style_tag": "core",
         "quant_rules": [
-            {"metric": "roe", "op": ">", "value": 15, "missing_data_policy": _EX},
-            {"metric": "roic", "op": ">", "value": 10, "missing_data_policy": _EX},
+            {"metric": "roe_ttm", "op": ">", "value": 15, "missing_data_policy": _EX},
+            {"metric": "roic_ttm", "op": ">", "value": 10, "missing_data_policy": _EX},
             {"metric": "net_margin", "op": ">", "value": 10, "missing_data_policy": _EX},
             {"metric": "cfo_to_ni", "op": ">", "value": 0.8, "missing_data_policy": _EX},
             {"metric": "debt_to_equity", "op": "<", "value": 50, "missing_data_policy": _EX},
@@ -45,7 +45,7 @@ BUILTIN_PRESETS: list[dict] = [
         "quant_rules": [
             {"metric": "revenue_growth", "op": ">", "value": 20, "missing_data_policy": _EX},
             {"metric": "net_income_growth", "op": ">", "value": 20, "missing_data_policy": _EX},
-            {"metric": "roe", "op": ">", "value": 12, "missing_data_policy": _EX},
+            {"metric": "roe_ttm", "op": ">", "value": 12, "missing_data_policy": _EX},
             {"metric": "net_margin", "op": ">", "value": 8, "missing_data_policy": _EX},
             {"metric": "cfo_to_ni", "op": ">", "value": 0.5, "missing_data_policy": _EX},
             {"metric": "peg", "op": "<", "value": 2, "missing_data_policy": _EX},
@@ -63,7 +63,7 @@ BUILTIN_PRESETS: list[dict] = [
             {"metric": "debt_to_equity", "op": "<", "value": 40, "missing_data_policy": _EX},
             {"metric": "current_ratio", "op": ">", "value": 2, "missing_data_policy": _EX},
             {"metric": "cfo_to_ni", "op": ">", "value": 0.7, "missing_data_policy": _EX},
-            {"metric": "fcf_yield", "op": ">", "value": 0, "missing_data_policy": _EX},
+            {"metric": "fcf_yield_ttm", "op": ">", "value": 0, "missing_data_policy": _EX},
             {"metric": "pe", "op": "<", "value": 25, "missing_data_policy": _EX},
             {"metric": "pb", "op": "<", "value": 3, "missing_data_policy": _EX},
             {"metric": "market_cap", "op": ">", "value": 5e9, "missing_data_policy": _EX},
@@ -108,8 +108,8 @@ BUILTIN_PRESETS: list[dict] = [
         "description": "芒格式：质量与估值兼顾，要求盈利持续性、护城河、股东回报与合理估值",
         "style_tag": "garp",
         "quant_rules": [
-            {"metric": "roe", "op": ">", "value": 15, "missing_data_policy": _EX},
-            {"metric": "roic", "op": ">", "value": 10, "missing_data_policy": _EX},
+            {"metric": "roe_ttm", "op": ">", "value": 15, "missing_data_policy": _EX},
+            {"metric": "roic_ttm", "op": ">", "value": 10, "missing_data_policy": _EX},
             {"metric": "net_margin", "op": ">", "value": 12, "missing_data_policy": _EX},
             {"metric": "debt_to_equity", "op": "<", "value": 55, "missing_data_policy": _EX},
             {"metric": "cfo_to_ni", "op": ">", "value": 0.8, "missing_data_policy": _EX},
@@ -166,7 +166,7 @@ BUILTIN_PRESETS: list[dict] = [
         "quant_rules": [
             {"metric": "pb", "op": "<", "value": 1.5, "missing_data_policy": _EX},
             {"metric": "pe", "op": "<", "value": 10, "missing_data_policy": _EX},
-            {"metric": "roe", "op": ">", "value": 8, "missing_data_policy": _EX},
+            {"metric": "roe_ttm", "op": ">", "value": 8, "missing_data_policy": _EX},
             {"metric": "market_cap", "op": ">", "value": 1e10, "missing_data_policy": _EX},
         ],
         "qualitative": [
@@ -190,7 +190,7 @@ BUILTIN_PRESETS: list[dict] = [
         "quant_rules": [
             {"metric": "pb", "op": "<", "value": 1.5, "missing_data_policy": _EX},
             {"metric": "pe", "op": "<", "value": 10, "missing_data_policy": _EX},
-            {"metric": "roe", "op": ">", "value": 8, "missing_data_policy": _EX},
+            {"metric": "roe_ttm", "op": ">", "value": 8, "missing_data_policy": _EX},
             {"metric": "npl_ratio", "op": "<", "value": 2, "missing_data_policy": _EX},
             {"metric": "first_adequacy_ratio", "op": ">", "value": 10, "missing_data_policy": _EX},
             {"metric": "market_cap", "op": ">", "value": 1e11, "missing_data_policy": _EX},
@@ -206,7 +206,7 @@ BUILTIN_PRESETS: list[dict] = [
         "quant_rules": [
             {"metric": "pb", "op": "<", "value": 2, "missing_data_policy": _EX},
             {"metric": "pe", "op": "<", "value": 15, "missing_data_policy": _EX},
-            {"metric": "roe", "op": ">", "value": 8, "missing_data_policy": _EX},
+            {"metric": "roe_ttm", "op": ">", "value": 8, "missing_data_policy": _EX},
             {"metric": "solvency_ar", "op": ">", "value": 150, "missing_data_policy": _EX},
             {"metric": "market_cap", "op": ">", "value": 5e10, "missing_data_policy": _EX},
         ],

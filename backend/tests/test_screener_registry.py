@@ -91,7 +91,7 @@ _EXPECTED_SEED_FIELDS = [
         "derived",
         "总市值 / 年化净利润（净利润≤0 时为无数据）",
     ),
-    ("pb", "市净率(倍)", "valuation", "derived", "总市值 / (总资产-总负债)"),
+    ("pb", "市净率(倍)", "valuation", "derived", "不复权收盘价 / 每股净资产（归母口径）"),
     ("ps", "市销率(年化,倍)", "valuation", "derived", "总市值 / 年化营业收入"),
     (
         "cfo_to_ni",
@@ -188,7 +188,11 @@ class TestMetricDispatchMetadata:
             assert definition.inputs <= set(registry.METRICS), f"{key} 引用了未注册指标"
             assert definition.compute_group in {"valuation", "quality", "bank"}
         assert registry.derived_inputs("pe") == {"net_income"}
-        assert registry.derived_inputs("pb") == {"total_assets", "total_liabilities"}
+        assert registry.derived_inputs("pb") == {"bvps"}
+        assert registry.derived_inputs("roe_ttm") == {"net_income", "bvps", "eps"}
+        assert registry.derived_inputs("roic_ttm") == {"roic"}
+        assert registry.derived_inputs("fcf_yield_ttm") == {"fcff"}
+        assert registry.derived_inputs("pe_adj") == {"net_income_adj"}
         assert registry.derived_inputs("npl_ratio") == {"non_performing_loan", "gross_loans"}
 
     def test_compute_metric_dispatches_by_group(self):
@@ -201,13 +205,32 @@ class TestMetricDispatchMetadata:
             key for key, definition in registry.METRICS.items() if definition.kind == "derived"
         }
         valuation.required_data_metrics(derived)  # 不抛错即可
-        assert valuation.VALUATION_METRICS == {"pe", "pb", "ps", "peg", "fcf_yield"}
-        assert valuation.QUALITY_METRICS == {"cfo_to_ni", "cfo_to_revenue", "accrual_ratio"}
+        assert valuation.VALUATION_METRICS == {
+            "pe",
+            "pe_adj",
+            "pb",
+            "ps",
+            "peg",
+            "fcf_yield",
+            "fcf_yield_ttm",
+        }
+        assert valuation.QUALITY_METRICS == {
+            "cfo_to_ni",
+            "cfo_to_revenue",
+            "accrual_ratio",
+            "roe_ttm",
+            "roic_ttm",
+        }
         assert valuation.BANK_METRICS == {"npl_ratio"}
 
     def test_required_data_metrics_expands_derived_inputs_only(self):
         assert valuation.required_data_metrics({"pe"}) == {"net_income"}
         assert valuation.required_data_metrics({"roe"}) == {"roe"}
+        assert valuation.required_data_metrics({"roe_ttm"}) == {"net_income", "bvps", "eps"}
+        assert valuation.required_data_metrics({"roic_ttm"}) == {"roic"}
+        assert valuation.required_data_metrics({"fcf_yield_ttm"}) == {"fcff"}
+        assert valuation.required_data_metrics({"pb"}) == {"bvps"}
+        assert valuation.required_data_metrics({"pe_adj"}) == {"net_income_adj"}
         assert valuation.required_data_metrics({"npl_ratio"}) == {
             "non_performing_loan",
             "gross_loans",
@@ -237,6 +260,7 @@ class TestConsumerDerivation:
             "net_margin",
             "revenue",
             "net_income",
+            "bvps",
         }
         assert service._YJBB_METRICS == registry.ingest_metrics("yjbb")
         assert service._MAIN_FINANCE_METRICS == registry.ingest_metrics("main_finance")

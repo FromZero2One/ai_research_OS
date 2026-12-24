@@ -96,7 +96,7 @@ async def test_financial_preset_uses_financial_metrics(test_session: AsyncSessio
         )
     ).scalar_one()
     metrics = {rule["metric"] for rule in row.quant_rules}
-    assert {"pb", "pe", "roe", "market_cap"} <= metrics
+    assert {"pb", "pe", "roe_ttm", "market_cap"} <= metrics
     assert "current_ratio" not in metrics
 
 

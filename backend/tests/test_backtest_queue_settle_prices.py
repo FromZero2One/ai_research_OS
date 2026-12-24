@@ -491,3 +491,218 @@ class TestIndustryHistory:
         shared.industry_history = {"000001": [(dt.date(2015, 1, 1), None)]}
 
         assert shared.industry_on(dt.date(2018, 1, 1))["000001"] == "机械设备"
+
+
+class TestCollectNeededMetrics:
+    """财务加载指标过滤：派生指标换底层指标、保留回测内部依赖、剔除快照/派生名。"""
+
+    @staticmethod
+    def _preset(rules: list[dict], qualitative: list | None = None):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(quant_rules=rules, qualitative=qualitative or [])
+
+    def test_maps_derived_metrics_to_underlying_inputs(self):
+        preset = self._preset(
+            [
+                {"metric": "cfo_to_ni", "op": ">", "value": 0.8},
+                {"metric": "pe", "op": "<", "value": 25},
+                {"metric": "pe_adj", "op": "<", "value": 25},
+                {"metric": "pb", "op": "<", "value": 3},
+                {"metric": "peg", "op": "<", "value": 2},
+                {"metric": "fcf_yield", "op": ">", "value": 0},
+                {"metric": "fcf_yield_ttm", "op": ">", "value": 0},
+                {"metric": "roe_ttm", "op": ">", "value": 15},
+                {"metric": "roic_ttm", "op": ">", "value": 10},
+                {"metric": "npl_ratio", "op": "<", "value": 2},
+                {"metric": "market_cap", "op": ">", "value": 1e10},
+            ]
+        )
+
+        names = set(rbq.collect_needed_metrics([preset]))
+
+        # 派生指标不落库、快照字段不在 financial_metrics → 都不应出现在过滤列表
+        assert names.isdisjoint(
+            {
+                "cfo_to_ni",
+                "pe",
+                "pe_adj",
+                "pb",
+                "peg",
+                "fcf_yield",
+                "fcf_yield_ttm",
+                "roe_ttm",
+                "roic_ttm",
+                "npl_ratio",
+                "market_cap",
+            }
+        )
+        # 派生指标依赖的底层财务指标必须命中（PB 已切 bvps，不再查资产负债项）
+        assert {
+            "operating_cash_flow",
+            "net_income",
+            "net_income_growth",
+            "net_income_adj",
+            "bvps",
+            "eps",
+            "roic",
+            "fcff",
+            "non_performing_loan",
+            "gross_loans",
+        } <= names
+        assert "total_assets" not in names
+        assert "total_liabilities" not in names
+
+    def test_includes_backtest_internal_metrics_and_fact_checks(self):
+        preset = self._preset(
+            [{"metric": "roe", "op": ">", "value": 15}],
+            qualitative=[
+                {"type": "fact_check", "check": "cash_coverage", "metric": "first_adequacy_ratio"},
+                {"type": "fact_check", "check": "receivable_divergence"},
+                {"type": "fact_check", "check": "goodwill_ratio"},
+                "定性描述字符串（非 fact_check 字典）",
+            ],
+        )
+
+        names = set(rbq.collect_needed_metrics([preset]))
+
+        assert {
+            "roe",
+            # 回测内部：总股本反推 / 金融类型识别
+            "net_income",
+            "eps",
+            "gross_loans",
+            "non_performing_loan",
+            "earned_premium",
+            "solvency_ar",
+            # fact_check 依赖
+            "first_adequacy_ratio",
+            "accounts_receivable",
+            "inventory",
+            "revenue",
+            "total_assets",
+            "goodwill_ratio",
+        } <= names
+
+
+class TestTtmSlices:
+    """回测 TTM：规则求值使用「当期 + 上年Q4 + 上年同期」合并财务，快照仍用当期。"""
+
+    BUY = dt.date(2024, 9, 2)
+    SELL = dt.date(2024, 12, 2)
+
+    def test_merge_ttm_financials_combines_slices_without_mutating_current(self):
+        from market.domain import FinancialMetricEntry
+
+        def _e(year: int, period: str, metric: str, value: float):
+            return FinancialMetricEntry(
+                fiscal_year=year, fiscal_period=period, metric_name=metric, metric_value=value
+            )
+
+        cur = [_e(2024, "Q2", "net_income", 8e8)]
+        history = {
+            (2024, "Q2"): {"600000": cur, "600002": [_e(2024, "Q2", "eps", 1.0)]},
+            (2023, "Q4"): {"600000": [_e(2023, "Q4", "net_income", 1e9)]},
+            (2023, "Q2"): {"600000": [_e(2023, "Q2", "net_income", 4e8)]},
+        }
+
+        merged = rbq._merge_ttm_financials(history[(2024, "Q2")], history, (2024, "Q2"))
+
+        assert len(merged["600000"]) == 3
+        assert {e.fiscal_year for e in merged["600000"]} == {2023, 2024}
+        # 当期原始列表不被原地追加
+        assert len(cur) == 1
+        # 年报期无需切片：原样返回当期财务
+        assert rbq._merge_ttm_financials({"600000": cur}, history, (2024, "Q4")) == {"600000": cur}
+
+    def test_run_preset_backtest_evaluates_roe_ttm_with_slices(self):
+        from types import SimpleNamespace
+
+        from market.domain import FinancialMetricEntry
+
+        def _e(year: int, period: str, metric: str, value: float):
+            return FinancialMetricEntry(
+                fiscal_year=year, fiscal_period=period, metric_name=metric, metric_value=value
+            )
+
+        bar = DayBar(close=10.0, adjusted_close=10.0, volume=1e6, outstanding_share=1e9)
+        financials_by_period = {
+            (2024, "Q2"): {
+                # AAA TTM ROE 14%（不通过 roe_ttm > 15）
+                "600000": [
+                    _e(2024, "Q2", "net_income", 8e8),
+                    _e(2024, "Q2", "eps", 0.8),
+                    _e(2024, "Q2", "bvps", 10.0),
+                ],
+                # BBB TTM ROE 20%（通过）
+                "600001": [
+                    _e(2024, "Q2", "net_income", 1.2e9),
+                    _e(2024, "Q2", "eps", 1.2),
+                    _e(2024, "Q2", "bvps", 10.0),
+                ],
+            },
+            (2023, "Q4"): {
+                "600000": [
+                    _e(2023, "Q4", "net_income", 1.0e9),
+                    _e(2023, "Q4", "eps", 1.0),
+                    _e(2023, "Q4", "bvps", 10.0),
+                ],
+                "600001": [
+                    _e(2023, "Q4", "net_income", 1.2e9),
+                    _e(2023, "Q4", "eps", 1.2),
+                    _e(2023, "Q4", "bvps", 10.0),
+                ],
+            },
+            (2023, "Q2"): {
+                "600000": [
+                    _e(2023, "Q2", "net_income", 4e8),
+                    _e(2023, "Q2", "eps", 0.4),
+                    _e(2023, "Q2", "bvps", 10.0),
+                ],
+                "600001": [
+                    _e(2023, "Q2", "net_income", 4e8),
+                    _e(2023, "Q2", "eps", 0.4),
+                    _e(2023, "Q2", "bvps", 10.0),
+                ],
+            },
+        }
+        shared = rbq.SharedData(
+            start=dt.date(2024, 1, 1),
+            end=self.SELL,
+            tickers=["600000", "600001"],
+            rebalance_dates=[self.BUY],
+            last_trade_date=self.SELL,
+            financials_by_period=financials_by_period,
+            industry_map={},
+            industry_history={},
+            listings={},
+            bond_yields=[],
+            bench=[
+                {"date": self.BUY, "close": 100.0},
+                {"date": self.SELL, "close": 105.0},
+            ],
+            market_by_date={
+                self.BUY: {"600000": bar, "600001": bar},
+                self.SELL: {"600000": bar, "600001": bar},
+            },
+        )
+        preset = SimpleNamespace(
+            name="测试TTM",
+            style_tag="industrial",
+            quant_rules=[
+                {
+                    "metric": "roe_ttm",
+                    "op": ">",
+                    "value": 15.0,
+                    "missing_data_policy": "exclude",
+                }
+            ],
+        )
+
+        import asyncio
+
+        result = asyncio.run(rbq.run_preset_backtest(None, preset, shared))
+        row = result["yearly"][0]
+        assert row["candidate_count"] == 1
+        assert [h["ticker"] for h in row["holdings"]] == ["600001"]
+        assert any("TTM" in d for d in result["disclaimers"])

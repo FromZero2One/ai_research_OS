@@ -199,16 +199,10 @@ class TestValuationRules:
 
     def test_pb_rule(self):
         financials = {
-            "AAA": [
-                _entry(2026, "Q2", "total_assets", 8e9),
-                _entry(2026, "Q2", "total_liabilities", 3e9),  # PB 2
-            ],
-            "BBB": [
-                _entry(2026, "Q2", "total_assets", 5e9),
-                _entry(2026, "Q2", "total_liabilities", 1e9),  # PB 2.5
-            ],
+            "AAA": [_entry(2026, "Q2", "bvps", 5.0)],  # PB = 10 / 5 = 2
+            "BBB": [_entry(2026, "Q2", "bvps", 4.0)],  # PB = 10 / 4 = 2.5
         }
-        candidates = [_c("AAA", market_cap=1e10), _c("BBB", market_cap=1e10)]
+        candidates = [_c("AAA", price=10.0), _c("BBB", price=10.0)]
         rule = {"metric": "pb", "op": "<", "value": 2.2, "missing_data_policy": "exclude"}
         passed, _ = evaluate_quant_rules(candidates, [rule], financials)
         assert [c["ticker"] for c in passed] == ["AAA"]

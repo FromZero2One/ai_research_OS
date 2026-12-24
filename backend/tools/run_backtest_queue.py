@@ -194,8 +194,46 @@ class SharedData:
         return value
 
 
+def collect_needed_metrics(presets: list[CriteriaPreset]) -> list[str]:
+    """回测需要加载的财务指标（只查这些，避免全量 35 指标 × 49 期）。
+
+    - 预设 quant_rules 的指标（派生指标如 cfo_to_ni / pe / pb / peg / fcf_yield_ttm /
+      roe_ttm / roic_ttm / npl_ratio 经 required_data_metrics 换成底层财务指标）
+    - 预设 qualitative 的 fact_check 所需指标（回测主线未用，一并保留防后续接线漏数）
+    - 回测内部：总股本反推需要 net_income / eps；金融类型识别需要
+      gross_loans / non_performing_loan / earned_premium / solvency_ar
+    - 剔除快照字段（market_cap 等不在 financial_metrics）与派生指标名（不落库）
+    """
+    from screener.registry import derived_metrics, snapshot_fields
+    from screener.valuation import required_data_metrics
+
+    needed: set[str] = {"net_income", "eps"}
+    needed |= {"gross_loans", "non_performing_loan", "earned_premium", "solvency_ar"}
+    for preset in presets:
+        rule_metrics = {r["metric"] for r in (preset.quant_rules or []) if r.get("metric")}
+        needed |= required_data_metrics(rule_metrics)
+        for item in preset.qualitative or []:
+            if not isinstance(item, dict) or item.get("type") != "fact_check":
+                continue
+            check = item.get("check")
+            if check == "cash_coverage":
+                needed.add(item.get("metric") or "cash_ratio")
+            elif check in ("receivable_divergence", "inventory_divergence"):
+                needed |= {"accounts_receivable", "inventory", "revenue", "total_assets"}
+            elif check == "goodwill_ratio":
+                needed.add("goodwill_ratio")
+    needed -= snapshot_fields()
+    needed -= derived_metrics()
+    return sorted(needed)
+
+
 async def prepare_shared_data(
-    db, start: dt.date, end: dt.date, skip_financial: bool = False, pull_daily: bool = False
+    db,
+    start: dt.date,
+    end: dt.date,
+    skip_financial: bool = False,
+    pull_daily: bool = False,
+    metric_names: list[str] | None = None,
 ) -> SharedData:
     """票池/日线补漏/调仓日/行情/财务/股本/行业/基准 —— 一次预取。"""
     # 起始日闸门放最前（DB 访问之前）：新浪日线只有近 16 年，首根 bar ≤ 2010-08-31
@@ -230,16 +268,23 @@ async def prepare_shared_data(
     rebalance_dates = backtest.generate_rebalance_dates(price_dates, start, end)
 
     periods = sorted({backtest.pick_financial_period(d) for d in rebalance_dates})
+    # TTM 切片：每期追加 上年 Q4 / 上年同期（roe_ttm / roic_ttm / fcf_yield_ttm 需要）
+    all_periods = backtest_data.expand_financial_periods(periods)
     if skip_financial:
         logger.info("跳过历史财务补拉（--skip-financial）")
     else:
-        await backtest_data.ensure_financial_periods(db, periods)
+        await backtest_data.ensure_financial_periods(db, all_periods)
     asof_by_period: dict[tuple[int, str], dt.date] = {}
     for d in rebalance_dates:
         fp = backtest.pick_financial_period(d)
         asof_by_period[fp] = min(asof_by_period.get(fp, d), d)
+    # 切片期次沿用其来源期的可见日（PIT）；若切片本身也是当期则取更早的 asof
+    for fp, asof in list(asof_by_period.items()):
+        for slice_fp in backtest_data.ttm_slice_periods(fp):
+            previous = asof_by_period.get(slice_fp)
+            asof_by_period[slice_fp] = min(previous, asof) if previous is not None else asof
     financials_by_period = await backtest_data._load_financials_by_period(
-        db, periods, asof_by_period
+        db, all_periods, asof_by_period, metric_names=metric_names
     )
 
     all_tickers = tickers
@@ -300,10 +345,10 @@ async def prepare_shared_data(
     backtest_data.assert_adjusted_coverage(market_by_date)
 
     logger.info(
-        "共享数据预取完成：%d 调仓期 / %d 只票 / 财务 %d 期 / 行情 %d 天",
+        "共享数据预取完成：%d 调仓期 / %d 只票 / 财务 %d 期（含 TTM 切片） / 行情 %d 天",
         len(rebalance_dates),
         len(all_tickers),
-        len(periods),
+        len(all_periods),
         len(fetch_days),
     )
     return SharedData(
@@ -367,6 +412,30 @@ def _apply_hygiene(
             continue
         kept.append(row)
     return kept, excluded
+
+
+def _merge_ttm_financials(
+    fin: dict[str, list],
+    financials_by_period: dict[tuple[int, str], dict[str, list]],
+    fp: tuple[int, str],
+) -> dict[str, list]:
+    """当期财务 + TTM 历史切片（上年 Q4 / 上年同期）→ 供规则求值。
+
+    仅规则求值使用（TTM 派生指标要跨期）；快照市值 / 总股本反推 / 金融类型
+    判断仍只用当期 ``fin``，避免历史切片污染「当期是否有数据」的语义。
+    """
+    slice_maps = [
+        financials_by_period.get(slice_fp, {}) for slice_fp in backtest_data.ttm_slice_periods(fp)
+    ]
+    if not any(slice_maps):
+        return fin
+    merged: dict[str, list] = {ticker: list(entries) for ticker, entries in fin.items()}
+    for slice_map in slice_maps:
+        for ticker, entries in slice_map.items():
+            # 只给当期已有财务的票补历史切片：当期无数据的票不回退用陈旧历史
+            if ticker in merged:
+                merged[ticker].extend(entries)
+    return merged
 
 
 def _snapshot_market_fields(
@@ -474,11 +543,12 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
         for reason, n in period_hygiene.items():
             hygiene_totals[reason] = hygiene_totals.get(reason, 0) + n
         cand_stats: dict = {}
+        fin_merged = _merge_ttm_financials(fin, financials_by_period, fp)
         portfolio, _excluded = backtest.select_portfolio(
             rdate,
             preset.quant_rules,
             snapshot_rows,
-            fin,
+            fin_merged,
             limit=20,
             scope=scope,
             stats=cand_stats,
@@ -605,12 +675,16 @@ async def run_preset_backtest(db, preset: CriteriaPreset, shared: SharedData) ->
         "停牌（成交量为 0）按不可交易处理；涨跌停不可交易未单独建模",
         "选股前应用股票池卫生过滤：停牌 / 低换手(<0.05%) / 小市值(<10亿) / 上市不满 1 年",
         "历史 ST/退市状态未评估（数据源无带日期证券简称）；已退市股按 stock_listing 退市日排除",
-        "总市值 = 调仓日收盘价 × 总股本（由当期 net_income/eps 反推）；"
+        "总市值 = 调仓日不复权收盘价 × 总股本（由当期 net_income/eps 反推）；"
         "流通市值 = 收盘价 × 当日流通股本",
+        "PB = 不复权收盘价 / 每股净资产（归母口径）；"
+        "ROE(TTM) = TTM 归母净利 / 平均归母净资产，ROIC(TTM) 与 FCF 收益率为 TTM 拼合"
+        "（上年年报 + 本期累计 − 上年同期；缺历史期时回退单期年化）",
+        "扣非净利润未纳入回测：全市场量化规则在初筛前求值，扣非需逐票拉取，"
+        "仅实时链路预留口径（pe_adj/net_income_adj），回测与实时 PE 存在口径差",
         "存在幸存者偏差：已退市股票可能不在数据源中",
         "行业分类按申万历史分类（计入日期）取调仓日当时行业；旧代码无名称时回退当前行业",
         "财务可见性：有公告日的指标按公告日过滤；缺失公告日的按披露截止日近似",
-        "估值与盈利指标为累计报告期口径，未做 TTM 归一；扣非净利润未纳入回测（仅实时链路取用）",
     ]
     return result
 
@@ -626,15 +700,27 @@ async def main() -> None:
             start = ARGS_START
         else:
             start = end.replace(year=end.year - ARGS_YEARS)
-        print(f"预取共享数据（{start} ~ {end}）…", flush=True)
-        shared = await prepare_shared_data(
-            db, start, end, skip_financial=ARGS_SKIP_FINANCIAL, pull_daily=ARGS_PULL_DAILY
-        )
-        print("共享数据预取完成，开始逐预设计算", flush=True)
+        presets_by_name: dict[str, CriteriaPreset] = {}
         for name in PRESET_NAMES:
             preset = (
                 await db.execute(select(CriteriaPreset).where(CriteriaPreset.name == name).limit(1))
             ).scalar_one_or_none()
+            if preset is not None:
+                presets_by_name[name] = preset
+        metric_names = collect_needed_metrics(list(presets_by_name.values()))
+        logger.info("回测加载财务指标过滤：%d 个 %s", len(metric_names), metric_names)
+        print(f"预取共享数据（{start} ~ {end}）…", flush=True)
+        shared = await prepare_shared_data(
+            db,
+            start,
+            end,
+            skip_financial=ARGS_SKIP_FINANCIAL,
+            pull_daily=ARGS_PULL_DAILY,
+            metric_names=metric_names,
+        )
+        print("共享数据预取完成，开始逐预设计算", flush=True)
+        for name in PRESET_NAMES:
+            preset = presets_by_name.get(name)
             if preset is None:
                 print(f"[{name}] 预设不存在，跳过", flush=True)
                 continue

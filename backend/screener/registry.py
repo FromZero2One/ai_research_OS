@@ -70,6 +70,7 @@ _METRIC_UNITS: dict[str, str] = {
     "inventory_turnover": "次",
     "receivables_turnover": "次",
     "pe": "倍",
+    "pe_adj": "倍",
     "pb": "倍",
     "ps": "倍",
     "cfo_to_ni": "倍",
@@ -84,6 +85,9 @@ _METRIC_UNITS: dict[str, str] = {
     "interest_debt_ratio": "%",
     "peg": "倍",
     "fcf_yield": "%",
+    "fcf_yield_ttm": "%",
+    "roe_ttm": "%",
+    "roic_ttm": "%",
     "net_interest_margin": "%",
     "non_performing_loan": "元",
     "gross_loans": "元",
@@ -96,6 +100,8 @@ _METRIC_UNITS: dict[str, str] = {
     "float_market_cap": "元",
     "total_assets": "元",
     "total_liabilities": "元",
+    "bvps": "元",
+    "net_income_adj": "元",
 }
 
 
@@ -130,6 +136,8 @@ def _derived(
     description: str,
     group: ComputeGroup,
     inputs: set[str],
+    *,
+    in_seed: bool = True,
 ) -> MetricDef:
     return MetricDef(
         key=key,
@@ -141,6 +149,7 @@ def _derived(
         kind="derived",
         inputs=frozenset(inputs),
         compute_group=group,
+        in_seed=in_seed,
     )
 
 
@@ -279,12 +288,21 @@ _METRIC_LIST: tuple[MetricDef, ...] = (
         {"net_income"},
     ),
     _derived(
+        "pe_adj",
+        "市盈率(扣非TTM,倍)",
+        "valuation",
+        "总市值 / TTM 扣非归母净利润（扣非≤0 时无数据；数据源未接入，挂观察）",
+        "valuation",
+        {"net_income_adj"},
+        in_seed=False,
+    ),
+    _derived(
         "pb",
         "市净率(倍)",
         "valuation",
-        "总市值 / (总资产-总负债)",
+        "不复权收盘价 / 每股净资产（归母口径）",
         "valuation",
-        {"total_assets", "total_liabilities"},
+        {"bvps"},
     ),
     _derived(
         "ps", "市销率(年化,倍)", "valuation", "总市值 / 年化营业收入", "valuation", {"revenue"}
@@ -313,6 +331,24 @@ _METRIC_LIST: tuple[MetricDef, ...] = (
         "(TTM 净利润 - TTM 经营现金流) / 最新总资产 × 100（越低越好）",
         "quality",
         {"operating_cash_flow", "net_income", "total_assets"},
+    ),
+    _derived(
+        "roe_ttm",
+        "ROE(TTM)(%)",
+        "quality",
+        "TTM 归母净利 / 平均归母净资产 × 100（归母净资产 = 每股净资产 × 总股本）",
+        "quality",
+        {"net_income", "bvps", "eps"},
+        in_seed=False,
+    ),
+    _derived(
+        "roic_ttm",
+        "ROIC(TTM)(%)",
+        "quality",
+        "F10 ROIC 为报告期累计比率，按 上年年报+本期累计−上年同期 拼合（缺历史期回退年化）",
+        "quality",
+        {"roic"},
+        in_seed=False,
     ),
     # 因子深度（F10 主要指标直接提供）
     _raw(
@@ -386,6 +422,15 @@ _METRIC_LIST: tuple[MetricDef, ...] = (
         "FCFF / 总市值 × 100",
         "valuation",
         {"fcff"},
+    ),
+    _derived(
+        "fcf_yield_ttm",
+        "FCF收益率(TTM)(%)",
+        "valuation",
+        "TTM FCFF / 总市值 × 100",
+        "valuation",
+        {"fcff"},
+        in_seed=False,
     ),
     # 银行专属（F10）
     _raw(
@@ -488,6 +533,23 @@ _METRIC_LIST: tuple[MetricDef, ...] = (
         "资产负债表总负债",
         in_seed=False,
         ingest="bs_cf",
+    ),
+    _raw(
+        "bvps",
+        "每股净资产(元)",
+        "valuation",
+        "yjbb",
+        "归母净资产 / 总股本（yjbb 每股净资产，归母口径）",
+        in_seed=False,
+        ingest="yjbb",
+    ),
+    _raw(
+        "net_income_adj",
+        "扣非归母净利润(元)",
+        "profitability",
+        "financial_statement",
+        "扣除非经常性损益后的归母净利润（逐票拉取，未接入回测与规则）",
+        in_seed=False,
     ),
 )
 

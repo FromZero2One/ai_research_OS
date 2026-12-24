@@ -71,7 +71,9 @@ async def test_presets_mode_end_to_end(test_session: AsyncSession, screener_env,
     _, year, period = _latest_fiscal()
     for t in ("600519", "300750"):
         for metric, value in (
-            ("roe", 20.0),
+            # roe_ttm = TTM 归母净利 / 平均归母净资产：eps/bvps 反推总股本与归母净资产
+            ("eps", 5.0),
+            ("bvps", 30.0),
             ("roic", 15.0),
             ("net_margin", 30.0),
             # cfo_to_ni > 0.8：5e10 / 5e10 = 1.0
@@ -139,7 +141,9 @@ async def test_presets_mode_without_financial_data_fails_explicitly(
     done = await run_screener(test_session, run.id)
     assert done.status == "failed"
     assert "没有任何数据" in (done.error or "")
-    assert "roe" in (done.error or "")
+    # 报出的是缺失的底层指标（roe_ttm 依赖的 bvps/eps/roic 等）
+    assert "bvps" in (done.error or "")
+    assert "roic" in (done.error or "")
 
 
 async def test_quant_only_preset_skips_llm(test_session: AsyncSession, screener_env, monkeypatch):
@@ -150,7 +154,8 @@ async def test_quant_only_preset_skips_llm(test_session: AsyncSession, screener_
     _, year, period = _latest_fiscal()
     for t in ("600519", "300750"):
         for metric, value in (
-            ("roe", 20.0),
+            ("eps", 5.0),
+            ("bvps", 30.0),
             ("roic", 15.0),
             ("net_margin", 30.0),
             ("operating_cash_flow", 5e10),
@@ -207,12 +212,11 @@ async def test_presets_union_with_financials(test_session: AsyncSession, screene
     from screener.service import _latest_fiscal
 
     _, fiscal_year, fiscal_period = _latest_fiscal()
-    for t in ("600519", "300750"):
+    # 周期反转 pb<2.5：PB = 不复权收盘价 / 归母每股净资产（bvps）
+    for t, bvps in (("600519", 700.0), ("300750", 90.0)):
         for metric, value in (
             ("debt_to_equity", 30.0),
-            # 周期反转新增 pb<2.5：净资产 8e11 → PB 2.35 / 1.1
-            ("total_assets", 1e12),
-            ("total_liabilities", 2e11),
+            ("bvps", bvps),  # 1500/700=2.14、200/90=2.22，均 <2.5
         ):
             test_session.add(
                 FinancialMetric(
