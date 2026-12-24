@@ -65,6 +65,9 @@ function updateChart() {
   const ohlc = sorted.map((p) => [p.open, p.close, p.low, p.high])
   const ma5 = calcMA(sorted, 5)
   const ma20 = calcMA(sorted, 20)
+  // 默认只展示最近 120 根 bar（原写法 100-120 被截成 0，等于展示全部 520 根）
+  const ZOOM_BARS = 120
+  const zoomStart = dates.length > ZOOM_BARS ? 100 - (ZOOM_BARS / dates.length) * 100 : 0
 
   const option: EChartsOption = {
     backgroundColor: 'transparent',
@@ -80,7 +83,8 @@ function updateChart() {
       { scale: true, gridIndex: 1, splitLine: { show: false }, axisLabel: { show: false } },
     ],
     series: [
-      { name: 'K 线', type: 'candlestick', data: ohlc, itemStyle: { color: '#34d399', color0: '#f87171', borderColor: '#34d399', borderColor0: '#f87171' } },
+      // A 股惯例：红涨绿跌（color 为阳线/上涨，color0 为阴线/下跌）
+      { name: 'K 线', type: 'candlestick', data: ohlc, itemStyle: { color: '#f87171', color0: '#34d399', borderColor: '#f87171', borderColor0: '#34d399' } },
       { name: 'MA5', type: 'line', data: ma5, smooth: true, symbol: 'none', lineStyle: { width: 1, color: '#fbbf24' } },
       { name: 'MA20', type: 'line', data: ma20, smooth: true, symbol: 'none', lineStyle: { width: 1, color: '#4f8cff' } },
       ...(props.showVolume
@@ -91,14 +95,14 @@ function updateChart() {
             yAxisIndex: 1,
             data: sorted.map((p) => ({
               value: p.volume,
-              itemStyle: { color: p.close >= p.open ? '#34d399' : '#f87171' },
+              itemStyle: { color: p.close >= p.open ? '#f87171' : '#34d399' },
             })),
           } as any]
         : []),
     ],
     tooltip: { trigger: 'axis', axisPointer: { type: 'cross' }, backgroundColor: '#1a1d28', borderColor: '#2d3140', textStyle: { color: '#e8eaed', fontSize: 12 } },
     legend: { data: ['K 线', 'MA5', 'MA20'], textStyle: { color: '#9aa0a6', fontSize: 11 }, top: 0, right: 0 },
-    dataZoom: [{ type: 'inside', start: Math.max(0, 100 - 120), end: 100 }, { type: 'slider', start: Math.max(0, 100 - 120), end: 100, height: 20, bottom: 0 }],
+    dataZoom: [{ type: 'inside', start: zoomStart, end: 100 }, { type: 'slider', start: zoomStart, end: 100, height: 20, bottom: 0 }],
   }
 
   chart.setOption(option, true)

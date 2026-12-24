@@ -29,14 +29,28 @@ const activeName = computed(() => {
   return hit?.name || ''
 })
 const latestPrice = computed(() => prices.value.length > 0 ? prices.value[0].close : null)
+const latestDate = computed(() => prices.value.length > 0 ? prices.value[0].date : '')
 const prevClose = computed(() => prices.value.length > 1 ? prices.value[1].close : null)
-const change = computed(() => latestPrice.value != null && prevClose.value != null ? latestPrice.value - prevClose.value : null)
+// 上一根 bar 距最新 bar 超过 14 个自然日视为历史数据断档（正常周末/长假不会超过），
+// 此时不能用残缺的历史收盘价冒充「昨日收盘」计算涨跌幅。
+const prevIsAdjacent = computed(() => {
+  if (prices.value.length < 2) return false
+  const cur = new Date(prices.value[0].date).getTime()
+  const prev = new Date(prices.value[1].date).getTime()
+  if (Number.isNaN(cur) || Number.isNaN(prev)) return false
+  return (cur - prev) / 86400000 <= 14
+})
+const change = computed(() =>
+  prevIsAdjacent.value && latestPrice.value != null && prevClose.value != null
+    ? latestPrice.value - prevClose.value
+    : null,
+)
 const changePct = computed(() => change.value != null && prevClose.value != null ? (change.value / prevClose.value) * 100 : null)
 const revenueData = computed(() => financials.value.filter((m) => m.metric_name === 'revenue').reverse())
 const incomeData = computed(() => financials.value.filter((m) => m.metric_name === 'net_income').reverse())
 
 const summaryCards = computed(() => [
-  { label: '最新收盘', value: latestPrice.value, fmt: (v: number) => v.toFixed(2) },
+  { label: latestDate.value ? `最新收盘（${latestDate.value}）` : '最新收盘', value: latestPrice.value, fmt: (v: number) => v.toFixed(2) },
   { label: '最高', value: prices.value.length ? Math.max(...prices.value.map(p => p.high)) : null, fmt: (v: number) => v.toFixed(2) },
   { label: '最低', value: prices.value.length ? Math.min(...prices.value.map(p => p.low)) : null, fmt: (v: number) => v.toFixed(2) },
   { label: '均价', value: prices.value.length ? prices.value.reduce((s, p) => s + p.close, 0) / prices.value.length : null, fmt: (v: number) => v.toFixed(2) },
@@ -83,7 +97,10 @@ function onStockSelect(item: { symbol: string; name: string }) {
     <div v-if="prices.length > 0" class="space-y-3">
       <div class="flex items-baseline gap-3">
         <h2 class="text-xl font-bold" style="color:var(--text-primary)">{{ activeName || tickerRef }}<span v-if="activeName" class="text-secondary text-base font-normal ml-2">{{ tickerRef }}</span></h2>
-        <span v-if="change != null" :class="change >= 0 ? 'text-success' : 'text-danger'" class="text-lg font-semibold">{{ change >= 0 ? '+' : '' }}{{ change.toFixed(2) }} ({{ changePct?.toFixed(2) }}%)</span>
+        <span v-if="change != null" :class="change > 0 ? 'price-up' : change < 0 ? 'price-down' : 'price-flat'" class="text-lg font-semibold">{{ change > 0 ? '+' : '' }}{{ change.toFixed(2) }} ({{ changePct?.toFixed(2) }}%)</span>
+        <span v-else-if="prices.length > 1 && !prevIsAdjacent" class="text-xs text-secondary">
+          历史行情不连续（上一根 {{ prices[1].date }}），暂不计算涨跌幅
+        </span>
       </div>
       <el-row :gutter="12">
         <el-col v-for="s in summaryCards" :key="s.label" :span="6">
@@ -94,7 +111,7 @@ function onStockSelect(item: { symbol: string; name: string }) {
 
     <el-card shadow="never" class="chart-card">
       <div class="flex items-center justify-between mb-3">
-        <span class="text-sm text-secondary">{{ tickerRef }} · K 线图</span>
+        <span class="text-sm text-secondary">{{ tickerRef }} · K 线图<span v-if="latestDate"> · 最新 {{ latestDate }}</span></span>
         <div class="flex items-center gap-2">
           <span class="text-xs text-secondary">{{ isPending ? '加载中...' : chartPrices.length > 0 ? `${chartPrices.length}条 ✅` : '暂无数据' }}</span>
           <el-button size="small" :loading="isIngesting" @click="refreshPrices">刷新行情</el-button>
@@ -123,6 +140,8 @@ function onStockSelect(item: { symbol: string; name: string }) {
 .page { max-width: 1100px; margin: 0 auto; display: flex; flex-direction: column; gap: 24px; }
 .chart-card { padding: 16px; border-radius: 12px; }
 .chart-empty { display: flex; align-items: center; justify-content: center; height: 256px; color: var(--text-secondary); }
-.text-success { color: var(--success); }
-.text-danger { color: var(--danger); }
+/* A 股惯例：红涨绿跌 */
+.price-up { color: var(--danger); }
+.price-down { color: var(--success); }
+.price-flat { color: var(--text-secondary); }
 </style>
