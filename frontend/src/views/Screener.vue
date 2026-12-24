@@ -15,10 +15,12 @@ import {
   useScreenerRuns,
   useScreenerSchedule,
   useTriggerScreenerRunPresets,
-  type ScreenerJudgement,
-  type ScreenerPreset,
   type ScreenerRunSummary,
 } from '@/stores/api'
+import ScreenerTrigger from '@/components/screener/ScreenerTrigger.vue'
+import ScreenerRunTable from '@/components/screener/ScreenerRunTable.vue'
+import ScreenerCandidateDetail from '@/components/screener/ScreenerCandidateDetail.vue'
+import { formatLocalTime } from '@/components/screener/labels'
 
 // ── 触发 + 运行状态轮询 ──
 const qc = useQueryClient()
@@ -38,7 +40,7 @@ watch(activeStatus, (s) => {
 // 页面刷新/从别处触发后，自动接管仍在进行中的 run，否则不会轮询
 watch(runsData, (v) => {
   if (activeRunId.value) return
-  const active = (v?.runs || []).find((r) => ['pending', 'screening', 'judging'].includes(r.status))
+  const active = (v?.runs || []).find((r) => ['pending', 'screening'].includes(r.status))
   if (active) activeRunId.value = active.id
 }, { immediate: true })
 
@@ -63,8 +65,8 @@ watch(runsData, (v) => {
 }, { immediate: true })
 
 const running = computed(() =>
-  activeStatus.value === 'pending' || activeStatus.value === 'screening' || activeStatus.value === 'judging'
-  || (runsData.value?.runs || []).some((r) => ['pending', 'screening', 'judging'].includes(r.status)),
+  activeStatus.value === 'pending' || activeStatus.value === 'screening'
+  || (runsData.value?.runs || []).some((r) => ['pending', 'screening'].includes(r.status)),
 )
 
 watch(activeRun, (run) => {
@@ -113,34 +115,6 @@ watch(activePresets, (list) => {
   }
 }, { immediate: true })
 
-function formatThreshold(metric: string, value: number): string {
-  if (metric === 'market_cap') {
-    return `${(value / 100_000_000).toLocaleString('zh-CN', { maximumFractionDigits: 0 })}亿`
-  }
-  return value.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
-}
-
-function presetRuleSummary(p: ScreenerPreset): string {
-  const rules = p.quant_rules.map(
-    (r) => `${metricNames.value.get(r.metric) || r.metric} ${r.op} ${formatThreshold(r.metric, r.value)}`,
-  )
-  const shown = rules.slice(0, 4).join(' · ')
-  return rules.length > 4 ? `${shown} · +${rules.length - 4}` : shown
-}
-
-const _POOLS = [
-  { value: 'all', label: '全市场' },
-  { value: 'main', label: '主板' },
-  { value: 'chinext', label: '创业板' },
-  { value: 'star', label: '科创板' },
-]
-const styleLabels: Record<string, string> = {
-  core: '核心资产', growth: '高成长', value: '深度价值',
-  garp: 'GARP', cycle: '周期反转', financial: '金融价值',
-  bank: '银行价值', insurance: '保险价值',
-  custom: '自定义', quality: '质量',
-}
-
 function presetParams() {
   return {
     mode: 'presets' as const,
@@ -151,34 +125,6 @@ function presetParams() {
 }
 
 const triggerPresets = useTriggerScreenerRunPresets()
-
-function formatLocalTime(iso?: string | null): string {
-  if (!iso) return '-'
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return iso
-  return date.toLocaleString('zh-CN', {
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', hour12: false,
-  })
-}
-
-const statusLabel: Record<string, { label: string; type: string }> = {
-  pending: { label: '排队中', type: 'info' },
-  screening: { label: '初筛中', type: 'warning' },
-  judging: { label: '深判中', type: 'warning' },
-  cancelled: { label: '已取消', type: 'info' },
-  completed: { label: '已完成', type: 'success' },
-  failed: { label: '失败', type: 'danger' },
-}
-
-// 各状态对应的阶段描述，让用户在等待时知道当前在做什么
-const stageDesc: Record<string, string> = {
-  pending: '等待调度中，稍后开始初筛',
-  screening: '正在采集全市场快照并执行量化初筛',
-  judging: '历史运行：深判阶段（已退役）',
-  completed: '筛选完成，报告已生成',
-  failed: '筛选失败，请查看错误信息',
-}
 
 // ── 数据质量 ──
 const { data: dataQuality } = useScreenerDataQuality()
@@ -230,15 +176,9 @@ function backToLatest() {
   viewingRunId.value = null
 }
 
-// ── 运行明细 ──
+// ── 候选明细 ──
 const detailRunId = ref<string | null>(null)
 const { data: detailData } = useScreenerRun(detailRunId)
-const verdictLabel: Record<string, { label: string; type: string }> = {
-  recommend: { label: '推荐', type: 'success' },
-  reject: { label: '未通过', type: 'danger' },
-  insufficient: { label: '数据不足', type: 'warning' },
-  failed: { label: '深判失败', type: 'info' },
-}
 function viewDetail(run: ScreenerRunSummary) {
   detailRunId.value = run.id
 }
@@ -253,70 +193,16 @@ function viewDetail(run: ScreenerRunSummary) {
       </div>
     </div>
 
-    <!-- 触发栏 -->
-    <el-card>
-      <template #header>
-        <div class="card-header">
-          <span>开始筛选</span>
-          <el-button
-            type="primary" :loading="running" :disabled="running || selectedPresetIds.length === 0"
-            @click="handleTrigger"
-          >
-            {{ running ? '筛选进行中...' : '开始筛选' }}
-          </el-button>
-        </div>
-      </template>
-      <div class="trigger-bar">
-        <div class="trigger-field">
-          <span class="section-label">股票池</span>
-          <el-select v-model="pool" style="width: 140px">
-            <el-option v-for="p in _POOLS" :key="p.value" :value="p.value" :label="p.label" />
-          </el-select>
-        </div>
-        <div class="trigger-field trigger-presets">
-          <span class="section-label">
-            <span>选择预设（已选 {{ selectedPresetIds.length }}/{{ selectablePresets.length }}）</span>
-            <span class="section-actions">
-              <el-button size="small" link type="primary" @click="selectedPresetIds = selectablePresets.map((p) => p.id)">全选</el-button>
-              <el-button size="small" link @click="selectedPresetIds = []">清空</el-button>
-            </span>
-          </span>
-          <el-empty v-if="!activePresets.length" description="暂无预设" :image-size="48" />
-          <div class="preset-cards">
-            <div
-              v-for="p in activePresets"
-              :key="p.id"
-              class="preset-card"
-              :class="{ selected: selectedPresetIds.includes(p.id), disabled: !p.is_active }"
-              @click="p.is_active && (selectedPresetIds = selectedPresetIds.includes(p.id)
-                ? selectedPresetIds.filter((x) => x !== p.id)
-                : [...selectedPresetIds, p.id])"
-            >
-              <div class="preset-card-head">
-                <span class="preset-card-name">{{ p.name }}</span>
-                <span class="preset-card-tags">
-                  <el-tag v-if="p.is_builtin" size="small" type="warning">内置</el-tag>
-                  <el-tag v-if="!p.is_active" size="small" type="info" effect="dark">已证伪 · 不推荐</el-tag>
-                  <el-tag v-if="p.style_tag && styleLabels[p.style_tag] !== p.name" size="small">
-                    {{ styleLabels[p.style_tag] || p.style_tag }}
-                  </el-tag>
-                </span>
-              </div>
-              <div v-if="p.description" class="preset-card-desc">{{ p.description }}</div>
-              <div class="preset-card-rules">{{ presetRuleSummary(p) }}</div>
-            </div>
-          </div>
-        </div>
-      </div>
-      <div v-if="running && activeRun" class="run-status">
-        <el-tag :type="(statusLabel[activeRun.status]?.type as any) || 'info'">
-          {{ statusLabel[activeRun.status]?.label || activeRun.status }}
-        </el-tag>
-        <span class="text-secondary">{{ stageDesc[activeRun.status] || '' }}</span>
-        <span class="text-secondary">候选 {{ activeRun.candidate_count ?? '-' }} / 推荐 {{ activeRun.result_count ?? '-' }}</span>
-      </div>
-      <div v-if="activeRun?.error" class="run-error">{{ activeRun.error }}</div>
-    </el-card>
+    <ScreenerTrigger
+      v-model:pool="pool"
+      v-model:selected="selectedPresetIds"
+      :active-presets="activePresets"
+      :selectable-presets="selectablePresets"
+      :metric-names="metricNames"
+      :running="running"
+      :active-run="activeRun ?? null"
+      @trigger="handleTrigger"
+    />
 
     <!-- 数据质量 -->
     <el-card class="mt-3">
@@ -388,64 +274,20 @@ function viewDetail(run: ScreenerRunSummary) {
       </div>
     </el-card>
 
-    <!-- 历史运行 -->
-    <el-card class="mt-3">
-      <template #header>
-        <span>历史运行</span>
-      </template>
-      <el-table :data="runsData?.runs || []" size="small">
-        <el-table-column label="时间" width="160">
-          <template #default="{ row }">{{ formatLocalTime(row.created_at) }}</template>
-        </el-table-column>
-        <el-table-column label="状态" width="90">
-          <template #default="{ row }">
-            <el-tag size="small" :type="(statusLabel[row.status]?.type as any) || 'info'">
-              {{ statusLabel[row.status]?.label || row.status }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="候选" prop="candidate_count" width="70" />
-        <el-table-column label="推荐" prop="result_count" width="70" />
-        <el-table-column label="操作" width="130">
-          <template #default="{ row }">
-            <el-button v-if="row.report_path" size="small" link type="primary" @click="viewReport(row)">报告</el-button>
-            <el-button size="small" link @click="viewDetail(row)">明细</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-    </el-card>
+    <ScreenerRunTable
+      class="mt-3"
+      :runs="runsData?.runs || []"
+      @view-report="viewReport"
+      @view-detail="viewDetail"
+    />
 
-    <!-- 运行明细 -->
-    <el-card v-if="detailRunId" class="mt-3">
-      <template #header>
-        <div class="card-header">
-          <span>运行明细 {{ detailRunId.slice(0, 8) }}（{{ detailData?.judgements?.length || 0 }} 只）</span>
-          <el-button size="small" link @click="detailRunId = null">关闭</el-button>
-        </div>
-      </template>
-      <el-table :data="detailData?.judgements || []" size="small" max-height="380">
-        <el-table-column label="代码" prop="ticker" width="80" />
-        <el-table-column label="名称" prop="name" width="100" />
-        <el-table-column label="结论" width="90">
-          <template #default="{ row }">
-            <el-tag size="small" :type="(verdictLabel[row.verdict]?.type as any) || 'info'">
-              {{ verdictLabel[row.verdict]?.label || row.verdict || '-' }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="行业" width="90">
-          <template #default="{ row }">{{ row.snapshot?.industry || '-' }}</template>
-        </el-table-column>
-        <el-table-column label="现价" width="80">
-          <template #default="{ row }">{{ row.snapshot?.price ?? '-' }}</template>
-        </el-table-column>
-        <el-table-column label="理由/错误" min-width="180" show-overflow-tooltip>
-          <template #default="{ row }">
-            {{ row.error || (row.reasons || []).join('；') || '-' }}
-          </template>
-        </el-table-column>
-      </el-table>
-    </el-card>
+    <ScreenerCandidateDetail
+      v-if="detailRunId"
+      class="mt-3"
+      :detail-run-id="detailRunId"
+      :detail-data="detailData ?? null"
+      @close="detailRunId = null"
+    />
   </div>
 </template>
 
@@ -454,36 +296,5 @@ function viewDetail(run: ScreenerRunSummary) {
 .schedule-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; font-size: 13px; }
 .dq-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; font-size: 13px; }
 .dq-metrics { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.trigger-bar { display: flex; flex-direction: column; gap: 12px; }
-.trigger-field { display: flex; flex-direction: column; gap: 6px; }
-.trigger-presets { flex: 1; }
-.run-status { margin-top: 12px; display: flex; align-items: center; gap: 12px; }
 .run-error { margin-top: 8px; color: var(--danger); font-size: 13px; white-space: pre-wrap; }
-.section-label {
-  font-size: 13px; font-weight: 600; margin-bottom: 4px;
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-}
-.section-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
-.preset-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-.preset-card {
-  border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px;
-  cursor: pointer; display: flex; flex-direction: column; gap: 5px;
-  transition: border-color 0.15s, background 0.15s;
-}
-.preset-card:hover { border-color: var(--primary, #409eff); }
-.preset-card.selected { border-color: var(--primary, #409eff); background: rgba(64, 158, 255, 0.06); }
-.preset-card.disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-  filter: grayscale(0.8);
-}
-.preset-card.disabled:hover { border-color: var(--border); background: transparent; }
-.preset-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.preset-card-name { font-weight: 600; font-size: 13px; }
-.preset-card-tags { display: flex; gap: 4px; flex-shrink: 0; }
-.preset-card-desc {
-  font-size: 12px; color: var(--text-secondary, #909399);
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-}
-.preset-card-rules { font-size: 12px; color: var(--text-secondary, #909399); }
 </style>

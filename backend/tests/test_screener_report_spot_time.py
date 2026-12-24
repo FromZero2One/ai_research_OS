@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-pytestmark = pytest.mark.fast
-
 from screener.report import build_report
+
+pytestmark = pytest.mark.fast
 
 
 def _run() -> dict:
@@ -15,16 +15,20 @@ def _run() -> dict:
 
 def _judgement() -> dict:
     return {
-        "ticker": "600519", "name": "贵州茅台",
-        "recommend": True, "reasons": ["ok"], "criteria_hits": [],
-        "confidence": 0.8, "status": "ok",
+        "ticker": "600519",
+        "name": "贵州茅台",
+        "recommend": True,
+        "reasons": ["ok"],
+        "criteria_hits": [],
         "snapshot": {"price": 1500.0, "market_cap": 1.88e12},
     }
 
 
 class TestSpotTimestamp:
     def test_report_contains_spot_time_when_given(self):
-        report = build_report(_run(), [_judgement()], "标准", [], spot_taken_at="2026-10-23 09:30:00")
+        report = build_report(
+            _run(), [_judgement()], "标准", [], spot_taken_at="2026-10-23 09:30:00"
+        )
         assert "快照时间" in report
         assert "2026-10-23 09:30:00" in report
 

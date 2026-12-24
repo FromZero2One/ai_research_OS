@@ -1,7 +1,6 @@
 """Screener 编排 — 触发、状态机推进、结果落库、报告落盘。
 
 状态机：pending → screening → completed/failed（判定为确定性规则，零 LLM）。
-历史行可能仍含 judging 状态，状态枚举保留仅为兼容历史查询。
 """
 
 from __future__ import annotations
@@ -74,7 +73,7 @@ async def _reload_financials(
     return financials
 
 
-ACTIVE_STATUSES = ("pending", "screening", "judging")
+ACTIVE_STATUSES = ("pending", "screening")
 
 _SNAPSHOT_METRICS = snapshot_fields()
 _JUDGE_SNAPSHOT_FIELDS = (
@@ -434,7 +433,7 @@ async def trigger_run(db: AsyncSession, params: dict, enqueue: bool = True) -> S
     if missing:
         raise ValueError(f"预设不存在: {missing}")
 
-    # 保持用户选择顺序；深判无定性条目时会回退用 criteria_text，
+    # 保持用户选择顺序；判定无定性条目时会回退用 criteria_text，
     # 因此把预设描述一并带上，避免退化成「预设组合（核心资产）」这类空泛标签。
     by_id = {str(r.id): r for r in rows}
     ordered = [by_id[str(i)] for i in parsed_ids if str(i) in by_id]
@@ -617,7 +616,7 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
                 rules.get("candidate_limit", 50),
             )
         run.candidate_count = len(candidates)
-        # 中间提交：前端轮询在运行期间能看到 candidate_count（不再经过 judging 状态）
+        # 中间提交：前端轮询在运行期间能看到 candidate_count
         await db.flush()
         await db.commit()
 

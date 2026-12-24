@@ -38,7 +38,6 @@ async def test_judgement_cascade_delete(test_session: AsyncSession):
         recommend=True,
         reasons=["毛利率高"],
         criteria_hits=[{"criterion": "毛利率>50%", "hit": True}],
-        confidence=0.9,
         snapshot={"price": 1500.0},
     )
     test_session.add(j)
@@ -48,13 +47,19 @@ async def test_judgement_cascade_delete(test_session: AsyncSession):
     await test_session.flush()
 
     left = (
-        await test_session.execute(select(ScreenerJudgement).where(ScreenerJudgement.run_id == run.id))
-    ).scalars().all()
+        (
+            await test_session.execute(
+                select(ScreenerJudgement).where(ScreenerJudgement.run_id == run.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
     assert left == []
 
 
 async def test_judgement_failed_status(test_session: AsyncSession):
-    """深判失败的 judgement：status 默认 ok，可显式置 failed 并带 error。"""
+    """失败判定：status 默认 ok，可显式置 failed 并带 error。"""
     run = ScreenerRun(criteria_hash="h", criteria_text="t")
     test_session.add(run)
     await test_session.flush()

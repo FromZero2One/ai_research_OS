@@ -188,7 +188,7 @@ async def list_runs(container: Container = Depends(get_container)):
 
 @router.get("/runs/{run_id}")
 async def get_run(run_id: uuid.UUID, container: Container = Depends(get_container)):
-    """运行详情 + 深判结果列表。"""
+    """运行详情 + 候选判定结果列表。"""
     db = container.session
     run = (
         await db.execute(select(ScreenerRun).where(ScreenerRun.id == run_id))
@@ -225,7 +225,6 @@ async def get_run(run_id: uuid.UUID, container: Container = Depends(get_containe
                 "verdict": j.verdict,
                 "reasons": j.reasons,
                 "criteria_hits": j.criteria_hits,
-                "confidence": j.confidence,
                 "snapshot": j.snapshot,
                 "status": j.status,
                 "error": j.error,

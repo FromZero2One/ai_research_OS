@@ -35,7 +35,7 @@ Market（数字唯一事实源） → Screener（确定性筛选）
 预设是唯一运行入口（freeform 自由文本模式已删除，2026-11-25）。运行链路（`POST /screener/runs`，`mode` 固定 `presets`，零 LLM、单轮 ≤2 分钟）：
 ① 确定性初筛（全市场快照 + 股票池过滤 + 量化规则求值 + 行业隔离 + 排名截断）
 → ② **事实检查确定性判定**（`screener/fact_checks.py`，纯同步函数、零 IO，四项纯财务检查）：现金覆盖、应收增速背离、存货增速背离（二者带小基数占比护栏：应收默认 <5% / 存货默认 <10% 总资产时不判，阈值可由检查项 `ratio_floor` 覆盖，防同比失真误报）、商誉/净资产（东财商誉专题，无商誉公司按同报告期 zcfz 差集补 0）——缺指标返回 exempt（数据缺口，不判存疑）；任一 fail→reject、任一 not_found→insufficient；券商（证券 `financial_type`）等金融口径支持 `exempt_financial_type` 豁免，返回 exempt 而非 not_found，判定合成时 exempt 视同通过（2026-11-26 起）。审计意见/诉讼检查随知识库下线已移除（2026-12-22），质押检查随 S1 下线（2026-12-23）。
-→ ③ 确定性判定落 `ScreenerJudgement`（量化命中 + fact_checks 结果；历史运行明细仍可查；confidence 列保留恒空，判定不再写入）
+→ ③ 确定性判定落 `ScreenerJudgement`（量化命中 + fact_checks 结果；历史运行明细仍可查；`confidence` 列已删除）
 → ④ Markdown 三段报告落 `screener/reports/`：量化筛选（数值）→ 事实检查 → 不推荐/存疑原因（fact_checks not_found 项 + 缺数据项）；报告尾部附「较上一轮」轮次对比（新增/移出/连续推荐）与**历史前瞻命中率段**（2026-12-02 起，`run_outcomes` 按预设聚合近轮推荐 1/3/6 个月收益与超额），预设标注证据分层 grade 徽标（verified/neutral/failed）与回测证据行；「标准吻合度说明」纳入所有 `status=ok` 的判定（含 insufficient）。
 
 **前瞻跟踪闭环（2026-12-02，T1）**：每轮 run 的推荐落 `screener.run_outcomes`（run_id/criteria_hash/推荐价），`screener/outcomes.py` 的 `compute_outcome` 纯函数按 asof 计算 1/3/6 个月实际收益（本地 `market.stock_prices.adjusted_close`，与回测同源同口径；停牌 30 天容忍期内冻结、退市按真实价实记；基准 H00300 全收益）；`outcomes_backfill` 定时任务工作日 8:00（`OUTCOMES_BACKFILL_SCHEDULE`）回填到期 outcome，未到期不产行。报告与运行页据此展示历史命中率——用真实结果验证预设，替代已删除的表现快照模块。
@@ -115,7 +115,7 @@ Market（数字唯一事实源） → Screener（确定性筛选）
 
 **判定链路（现口径）**：`screen` → 事实检查确定性判定（`fact_checks.py`：现金覆盖/应收背离/存货背离/商誉四项财务计算）→ 确定性结论落 `ScreenerJudgement`。深判逐条检索与证据守卫已随退役删除；「事实性/合规性标准不应交给 LLM 判」的历史教训是本轮深判整体退役的直接动因。
 
-**置信度语义（已退役，2026-11-26）**：`confidence` 原为 LLM 自评（0–1），**未校准、非概率**。深判退役后由确定性判定生成（历史恒 1.0）；2026-11-26 起判定不再写 confidence，报告与前端删「置信度」列，ORM 列保留恒空（无迁移）。
+**置信度语义（已退役，2026-11-26）**：`confidence` 原为 LLM 自评（0–1），**未校准、非概率**。深判退役后由确定性判定生成（历史恒 1.0）；2026-11-26 起判定不再写 confidence，报告与前端删「置信度」列；ORM 列与数据库列已于 2026-12-24 删除（迁移 `d5c1a9b3e7f2`），`judging` 退役状态同步移出活跃状态与部分唯一索引。
 
 ### 数据分工原则（2026-12-22 起）
 

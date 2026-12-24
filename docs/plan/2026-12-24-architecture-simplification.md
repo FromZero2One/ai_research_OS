@@ -262,12 +262,13 @@ CLI tools：只保留运维必需脚本
 - 记录：2026-12-24 完成；后端改动文件 ruff check + format --check 通过；`cd frontend && npm run build` 通过（25.94s）；`python -c "import api.app, pipeline.*, market.price_history, market.price_snapshot, screener.backtest_data"` 导入通过；按约定未跑 pytest 与回测。
 
 ### 批次 3：清历史业务模型与接口（删/并需确认迁移）
-- [ ] `ScreenerJudgement`：删 `confidence`、`judging` 状态、前端「深判」展示；统一为「候选结果」；如需迁移先确认后执行。
-- [ ] `ScreenerRun`：收敛固定字段（`mode`、`combine_mode`、`pool_override` 等），保留兼容读。
-- [ ] `/presets` `include_inactive` 默认语义修正，删除不可达分支。
-- [ ] `outcomes`：保留后台数据与报告段落，不扩张；移除依赖工具（随批次 1 归档）。
-- [ ] 前端 `Screener.vue` 拆分为触发 / 列表 / 明细三个子组件（纯结构移动，行为不变）。
-- [ ] `api.ts` 类型与后端返回值对齐、修正 `headers` 合并顺序（纯修正，不加新能力）。
+- [x] `ScreenerJudgement`：删 `confidence`、`judging` 状态、前端「深判」展示；统一为「候选结果」；迁移 `d5c1a9b3e7f2` 已确认并执行（drop confidence 列 + `uq_screener_runs_active` 谓词收敛为 pending/screening），`alembic current/heads` 均为 `d5c1a9b3e7f2`；保留 `recommend`/`verdict`（报告与轮次对比依赖），前端类型补 `recommend`。
+- [x] `ScreenerRun`：评估后保留 `mode`/`preset_ids`/`combine_mode`/`pool_override`（当前运行逻辑与 v1 兼容测试依赖，非死字段；不做删列）。
+- [x] `/presets` `include_inactive`：评估后保留路由默认 `True`（v4-T5 要求已证伪预设灰态可见），不删过滤分支。
+- [x] `outcomes`：保留后台数据与报告段落，不扩张；`verify_outcomes_e2e.py` 已随批次 1 删除。
+- [x] 前端 `Screener.vue` 拆分为 `components/screener/`：`ScreenerTrigger.vue` / `ScreenerRunTable.vue` / `ScreenerCandidateDetail.vue` / `labels.ts`（纯结构移动，行为不变）。
+- [x] `api.ts` 类型与后端返回值对齐（去 `confidence`、补 `recommend`）、修正 `headers` 合并顺序（`Headers` 合并，options 不再覆盖 Content-Type）。
+- 记录：2026-12-24 完成；后端改动文件 ruff check + format --check 通过；导入冒烟通过；`cd frontend && npm run build` 通过（22.60s）；按约定未跑 pytest 与回测。
 
 ### 批次 4：优化靠后（可靠性/安全/性能/文档）
 - [ ] 安全边界：`main.py` 默认 `127.0.0.1`、compose 端口绑 `127.0.0.1`。

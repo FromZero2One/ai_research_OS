@@ -118,7 +118,7 @@ async def test_presets_mode_end_to_end(test_session: AsyncSession, screener_env,
         .scalars()
         .all()
     )
-    # 财务数据齐备 → 两只票同时命中 core/garp → 2 候选、2 条深判
+    # 财务数据齐备 → 两只票同时命中 core/garp → 2 候选、2 条判定
     assert done.candidate_count == 2
     assert len(judgements) == 2
     for j in judgements:
@@ -195,11 +195,10 @@ async def test_quant_only_preset_skips_llm(test_session: AsyncSession, screener_
     )
     assert all(j.recommend is True for j in judgements)
     assert all(j.verdict == "recommend" for j in judgements)
-    assert all(j.confidence is None for j in judgements)  # confidence 已退役
 
 
 async def test_presets_union_with_financials(test_session: AsyncSession, screener_env, monkeypatch):
-    """灌入财务数据后 union 初筛：候选带 hits/presets（深判 snapshot 透出）。"""
+    """灌入财务数据后 union 初筛：候选带 hits/presets（判定 snapshot 透出）。"""
     from market.models import FinancialMetric
 
     # union 模式会做全市场 bs/cf 灌库（真实 akshare 子进程）— 测试中 mock 掉

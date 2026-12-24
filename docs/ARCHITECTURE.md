@@ -125,7 +125,7 @@ POST /api/v1/screener/runs（mode 必须为 presets）
   │               缺指标返回 exempt（数据缺口）；cash_coverage 支持 exempt_financial_type 豁免——券商/金融股口径不适用返回
   │               exempt（视同通过），不再集体 insufficient
   │               verdict：任一 fail→reject；任一 not_found→insufficient；exempt/pass→recommend
-  ├─⑤ 判定落库     _auto_pass_judgement 确定性生成 ScreenerJudgement（confidence 已退役不写，逐只幂等落库）
+  ├─⑤ 判定落库     _auto_pass_judgement 确定性生成 ScreenerJudgement（无置信度列，逐只幂等落库）
   └─⑥ 三段报告     Markdown 落 screener/reports/：量化筛选（数值）→ 事实检查（exempt 显示
                   「不适用（已豁免）」）→ 不推荐/存疑原因；尾部「较上一轮」对比（同口径上一轮 completed
                   run 的推荐集：新增/移出/连续推荐）；预设标注回测证据 grade 徽标

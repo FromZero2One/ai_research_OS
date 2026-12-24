@@ -28,7 +28,6 @@ J = {
     "recommend": True,
     "reasons": ["ROE 高"],
     "criteria_hits": [{"criterion": "盈利具有持续性", "hit": True, "evidence": "ROE 30.2"}],
-    "confidence": 0.9,
     "snapshot": {
         "price": 1500.0,
         "market_cap": 1.88e12,
@@ -109,7 +108,7 @@ def test_insufficient_judgement_counted_in_matching_stats():
     }
     report = build_report(RUN_PRESETS, [j_ins], RUN_PRESETS["criteria_text"], [])
     assert "- **现金充裕**：命中 1 只（如 平安银行 — 缺现金数据）" in report
-    assert "本次深判未返回标准命中明细" not in report
+    assert "本次判定未返回标准命中明细" not in report
 
 
 def test_financial_presets_evidence_not_misleading():

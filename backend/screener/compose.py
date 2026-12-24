@@ -58,7 +58,7 @@ def compose_rules(presets: list[Any], pool: str) -> dict:
                 continue
             if q not in seen_qual:
                 seen_qual.add(q)
-                # union 深判 criteria_hits 标注来源预设（spec 组合语义节）
+                # union 候选判定 criteria_hits 标注来源预设（spec 组合语义节）
                 qualitative.append(f"[{preset.name}] {q}")
 
     return {

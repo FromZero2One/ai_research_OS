@@ -12,7 +12,7 @@ from core.base import Base, TimestampMixin, UUIDMixin
 
 
 class ScreenerRun(Base, UUIDMixin, TimestampMixin):
-    """一次选股运行的完整记录（状态机 pending → screening → judging → completed/failed）。"""
+    """一次选股运行的完整记录（状态机 pending → screening → completed/failed）。"""
 
     __tablename__ = "screener_runs"
     __table_args__ = (
@@ -21,7 +21,7 @@ class ScreenerRun(Base, UUIDMixin, TimestampMixin):
             "uq_screener_runs_active",
             "status",
             unique=True,
-            postgresql_where=text("status IN ('pending', 'screening', 'judging')"),
+            postgresql_where=text("status IN ('pending', 'screening')"),
         ),
         {"schema": "screener"},
     )
@@ -91,7 +91,6 @@ class ScreenerJudgement(Base, UUIDMixin, TimestampMixin):
     verdict: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
     reasons: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     criteria_hits: Mapped[list | None] = mapped_column(JSONB, nullable=True)
-    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     snapshot: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     # ok | failed — 单只判定失败不拖垮整次运行
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="ok")

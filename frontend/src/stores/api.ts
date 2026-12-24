@@ -29,9 +29,12 @@ export function installQueryErrorToast(client: ReturnType<typeof useQueryClient>
 }
 
 async function fetchApi<T>(path: string, options?: RequestInit): Promise<T> {
+  const { headers, ...rest } = options || {}
+  const mergedHeaders = new Headers(headers)
+  if (!mergedHeaders.has('Content-Type')) mergedHeaders.set('Content-Type', 'application/json')
   const res = await fetch(`${API_BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...options?.headers },
-    ...options,
+    ...rest,
+    headers: mergedHeaders,
   })
   if (!res.ok) {
     const errorBody = await res.json().catch(() => ({ detail: res.statusText }))
@@ -159,10 +162,11 @@ export interface ScreenerRunSummary {
 }
 export interface ScreenerJudgement {
   ticker: string; name: string
+  recommend: boolean | null
   /** 确定性三态判定（后端 verdict）：recommend/reject/insufficient/failed */
   verdict: string | null
   reasons: string[]; criteria_hits: { criterion: string; hit: boolean; evidence?: string }[]
-  confidence: number | null; snapshot: Record<string, any> | null
+  snapshot: Record<string, any> | null
   status: string; error: string | null
 }
 export interface ScreenerRunDetail extends ScreenerRunSummary {

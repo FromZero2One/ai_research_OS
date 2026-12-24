@@ -191,7 +191,7 @@ def build_report(
     lines.append("")
     lines.append(
         f"- 候选数：{run.get('candidate_count', 0)} ｜ 推荐数：{len(recommended)} ｜ "
-        f"数据不足：{len(insufficient)} ｜ 深判失败：{len(failed)}"
+        f"数据不足：{len(insufficient)} ｜ 判定失败：{len(failed)}"
     )
     if financial_asof:
         lines.append(f"- 财务数据截至：{financial_asof}")
@@ -298,7 +298,7 @@ def build_report(
     ok_judgements = [j for j in judgements if j.get("status") == "ok"]
     if preset_mode:
         # 预设模式的 criteria_text 是组合标签/投资逻辑，不是逐条标准；
-        # 直接按深判返回的 criteria_hits 统计，避免文本匹配落空。
+        # 直接按确定性判定的 criteria_hits 统计，避免文本匹配落空。
         order: list[str] = []
         stats: dict[str, dict] = {}
         for j in ok_judgements:
@@ -318,7 +318,7 @@ def build_report(
                 else:
                     stats[criterion]["misses"] += 1
         if not order:
-            lines.append("- 本次深判未返回标准命中明细")
+            lines.append("- 本次判定未返回标准命中明细")
         for criterion in order:
             s = stats[criterion]
             if s["hits"]:
@@ -388,7 +388,7 @@ def build_report(
     lines.append("")
 
     if failed:
-        lines.append("## 附：深判失败")
+        lines.append("## 附：判定失败")
         lines.append("")
         for j in failed:
             lines.append(f"- {j['name']}（{j['ticker']}）：{j.get('error', '未知原因')}")
