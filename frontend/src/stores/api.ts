@@ -132,14 +132,6 @@ export function useSchedulerStatus() {
   })
 }
 
-export function useHealth(path: string) {
-  return useQuery<unknown>({
-    queryKey: ['health', path],
-    queryFn: () => fetchApi(path),
-    retry: 0,
-  })
-}
-
 // ── Screener（智能选股）──
 export interface ScreenerRunSummary {
   id: string; status: string; criteria_hash: string

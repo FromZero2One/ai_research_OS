@@ -188,7 +188,6 @@ class TestSchedule:
         assert resp.status_code == 200
         data = resp.json()
         assert "financial" in data and "prices" in data
-        assert "knowledge" not in data
         assert isinstance(data["warnings"], list)
         # 测试库被清空 → 财务库为空，应给出告警
         assert data["financial"]["period"] is None

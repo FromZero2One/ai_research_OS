@@ -80,7 +80,6 @@ def _ensure_test_db() -> None:
             "market",
             "screener",
             "core",
-            "akshare",
         ):
             conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"'))
     Base.metadata.create_all(test_engine)

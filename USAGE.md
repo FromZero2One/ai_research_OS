@@ -260,7 +260,6 @@ GET /api/v1/market/financials/600519   # 财务指标(EPS/营收/ROE等；缓存
 |------|------|
 | StockSearch.vue | 可复用股票搜索下拉 (v-model, 300ms防抖, 键盘导航) |
 | StockChart.vue | ECharts K 线图 (MA5/MA20/成交量/dataZoom) |
-| CommandPalette.vue | ⌘K 全局命令面板 |
 | Sidebar.vue | 侧边栏导航 |
 
 ### 类型系统

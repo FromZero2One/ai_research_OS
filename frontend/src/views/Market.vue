@@ -40,7 +40,6 @@ const change = computed(() => latestPrice.value != null && prevClose.value != nu
 const changePct = computed(() => change.value != null && prevClose.value != null ? (change.value / prevClose.value) * 100 : null)
 const revenueData = computed(() => financials.value.filter((m) => m.metric_name === 'revenue').reverse())
 const incomeData = computed(() => financials.value.filter((m) => m.metric_name === 'net_income').reverse())
-const marginData = computed(() => financials.value.filter((m) => m.metric_name === 'operating_margin').reverse())
 
 const summaryCards = computed(() => [
   { label: '最新收盘', value: latestPrice.value, fmt: (v: number) => v.toFixed(2) },
@@ -106,19 +105,14 @@ function onStockSelect(item: { symbol: string; name: string }) {
     </el-card>
 
     <el-row :gutter="16">
-      <el-col v-if="revenueData.length" :span="8">
+      <el-col v-if="revenueData.length" :span="12">
         <el-card shadow="never"><template #header>营收趋势</template>
           <FinancialBars :data="revenueData" color="#4f8cff" />
         </el-card>
       </el-col>
-      <el-col v-if="incomeData.length" :span="8">
+      <el-col v-if="incomeData.length" :span="12">
         <el-card shadow="never"><template #header>净利润趋势</template>
           <FinancialBars :data="incomeData" color="#34d399" />
-        </el-card>
-      </el-col>
-      <el-col v-if="marginData.length" :span="8">
-        <el-card shadow="never"><template #header>运营利润率</template>
-          <FinancialBars :data="marginData" color="#fbbf24" format="pct" />
         </el-card>
       </el-col>
     </el-row>

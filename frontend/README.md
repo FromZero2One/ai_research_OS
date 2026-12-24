@@ -61,7 +61,6 @@ npm run dev            # http://localhost:5173
 |------|------|
 | `StockSearch.vue` | 股票搜索下拉（v-model, 300ms 防抖, 键盘导航） |
 | `StockChart.vue` | ECharts K 线图（MA5/MA20/成交量/dataZoom） |
-| `CommandPalette.vue` | ⌘K 全局命令面板 |
 | `Sidebar.vue` | 侧边栏导航 |
 
 ## 类型生成（已移除）

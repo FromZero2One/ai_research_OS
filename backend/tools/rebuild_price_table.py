@@ -42,11 +42,59 @@ from core.proxy_cleanup import clean_proxy_env  # noqa: E402
 
 clean_proxy_env()
 
-import pull_daily_sina as pds  # noqa: E402  复用票池解析与进度条
 from _db import connect  # noqa: E402  backend/tools/_db.py
+from sqlalchemy import distinct, select  # noqa: E402
 
+from core.database import managed_session  # noqa: E402
+from market.models import StockPrice  # noqa: E402
 from screener import backtest_data as bd  # noqa: E402
 from screener import price_staging as ps  # noqa: E402
+from screener.pool import board_of  # noqa: E402
+
+
+def _bar(done: int, total: int, width: int = 28) -> str:
+    filled = int(width * done / total) if total else 0
+    return f"[{'#' * filled}{'-' * (width - filled)}] {done}/{total}"
+
+
+def _board_filter(tickers: list[str]) -> list[str]:
+    kept = [t for t in tickers if board_of(t) is not None]
+    dropped = [t for t in tickers if board_of(t) is None]
+    print(
+        f"板块过滤：保留 {len(kept)} 只，剔除 {len(dropped)} 只非 A 股代码"
+        f"（例：{','.join(dropped[:8])}）",
+        flush=True,
+    )
+    return kept
+
+
+async def _from_pg() -> list[str]:
+    async with managed_session() as db:
+        rows = (
+            (await db.execute(select(distinct(StockPrice.ticker)).order_by(StockPrice.ticker)))
+            .scalars()
+            .all()
+        )
+    print(f"票池来源 本地价表 DISTINCT：{len(rows)} 只", flush=True)
+    return list(rows)
+
+
+async def _from_akshare() -> list[str]:
+    from screener.ingest import _AKSHARE_PROLOGUE, _run_child
+
+    code = (
+        _AKSHARE_PROLOGUE
+        + "import akshare as ak, json\n"
+        + "df = ak.stock_info_a_code_name()\n"
+        + 'print("__R__:" + json.dumps(df.to_dict(orient="records"), '
+        "ensure_ascii=False, default=str))\n"
+    )
+    rows = await asyncio.to_thread(_run_child, code, 300)
+    if not rows:
+        raise RuntimeError("akshare 全市场代码表拉取失败")
+    out = [str(r.get("code", "")).strip().zfill(6) for r in rows]
+    print(f"票池来源 akshare 全市场代码表：{len(out)} 只", flush=True)
+    return [t for t in out if t]
 
 
 async def _resolve_tickers(a: argparse.Namespace) -> list[str]:
@@ -66,11 +114,11 @@ async def _resolve_tickers(a: argparse.Namespace) -> list[str]:
         tickers = [ln.strip().zfill(6) for ln in lines if ln.strip() and not ln.startswith("#")]
         print(f"票池来源 文件 {a.file}：{len(tickers)} 只", flush=True)
     elif a.source == "akshare":
-        tickers = await pds._from_akshare()
+        tickers = await _from_akshare()
     elif a.source == "pg":
-        tickers = await pds._from_pg()
+        tickers = await _from_pg()
     else:
-        pg_part, ak_part = await pds._from_pg(), await pds._from_akshare()
+        pg_part, ak_part = await _from_pg(), await _from_akshare()
         tickers = sorted(set(pg_part) | set(ak_part))
         print(
             f"票池来源 union：pg {len(set(pg_part))} ∪ akshare {len(set(ak_part))} "
@@ -78,7 +126,7 @@ async def _resolve_tickers(a: argparse.Namespace) -> list[str]:
             flush=True,
         )
     if not a.no_board_filter:
-        tickers = pds._board_filter(tickers)
+        tickers = _board_filter(tickers)
     return sorted(set(tickers))
 
 
@@ -108,7 +156,7 @@ async def _cmd_pull(conn, a: argparse.Namespace) -> None:
         elapsed = time.time() - t0
         eta = elapsed / max(state["done"], 1) * (len(tickers) - state["done"])
         print(
-            f"{pds._bar(state['done'], len(tickers))} 批 {batch_idx}/{total_batches} "
+            f"{_bar(state['done'], len(tickers))} 批 {batch_idx}/{total_batches} "
             f"本批 {n_tickers} 只 | 已用 {elapsed / 60:.1f}min 预计剩余 {eta / 60:.1f}min",
             flush=True,
         )

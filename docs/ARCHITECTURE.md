@@ -196,7 +196,7 @@ POST /api/v1/screener/runs（mode 必须为 presets）
 src/
 ├── router/            # 4 条路由；/ 重定向 /screener
 ├── views/             # 3 页面：Screener(首页)/Market/System
-├── components/        # StockSearch / StockChart / FinancialBars / CommandPalette / Sidebar
+├── components/        # StockSearch / StockChart / FinancialBars / Sidebar
 ├── stores/api.ts      # 唯一数据层：fetch + TanStack Query 泛型 hooks（视图不直接 fetch）
 └── styles/
 ```

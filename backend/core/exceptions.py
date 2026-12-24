@@ -47,20 +47,12 @@ class ValidationError(AIResearchOSError):
     """Input validation failed."""
 
 
-class ConfigurationError(AIResearchOSError):
-    """System configuration is invalid."""
-
-
 class ExternalServiceError(AIResearchOSError):
     """An external service (market data, vector store) returned an error."""
 
     def __init__(self, service: str, detail: str) -> None:
         self.service = service
         super().__init__(f"{service} error: {detail}")
-
-
-class DocumentParsingError(AIResearchOSError):
-    """Failed to parse a document."""
 
 
 class AuthenticationError(AIResearchOSError):
