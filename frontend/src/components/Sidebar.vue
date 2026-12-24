@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { TrendCharts, Monitor, DataAnalysis } from '@element-plus/icons-vue'
+import { TrendCharts, Monitor, DataAnalysis, Download } from '@element-plus/icons-vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -9,6 +9,7 @@ const router = useRouter()
 const navItems = [
   { label: '智能选股', route: '/screener', icon: DataAnalysis },
   { label: '行情', route: '/market', icon: TrendCharts },
+  { label: '数据采集', route: '/collect', icon: Download },
   { label: '系统状态', route: '/system', icon: Monitor },
 ]
 

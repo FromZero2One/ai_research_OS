@@ -31,6 +31,7 @@ from sqlalchemy import text
 # complete. Keep the explicit list in sync with alembic/env.py.
 import market.models  # noqa: F401
 import screener.models  # noqa: F401
+from collect.routes import router as collect_router
 from core.config import settings
 from core.exceptions import (
     AIResearchOSError,
@@ -254,6 +255,7 @@ def create_app() -> FastAPI:
     app.include_router(market_search_router, prefix="/api/v1")
     app.include_router(market_freshness_router, prefix="/api/v1")
     app.include_router(scheduler_router, prefix="/api/v1")
+    app.include_router(collect_router, prefix="/api/v1")
     app.include_router(system_router, prefix="/api/v1")
     app.include_router(screener_router, prefix="/api/v1")
 

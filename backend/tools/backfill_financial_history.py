@@ -33,8 +33,8 @@ from sqlalchemy import func, select  # noqa: E402
 from core.database import managed_session  # noqa: E402
 from core.logging import logger  # noqa: E402  # noqa: E402
 from market.models import FinancialMetric  # noqa: E402
-from screener.backtest_data import _missing_periods  # noqa: E402
 from screener import ingest  # noqa: E402
+from screener.backtest_data import _missing_periods  # noqa: E402
 
 START_YEAR = 2005
 REPORT_PATH = (
@@ -77,12 +77,14 @@ async def existing_periods() -> set[str]:
                 ).group_by(FinancialMetric.fiscal_year, FinancialMetric.fiscal_period)
             )
         ).all()
+        periods = {(y, p) for y, p, n in rows if n and n > 0}
+        # 必须在 session 上下文内查询：放到 with 外会复用已关闭的 session，
+        # 触发 SAWarning「non-checked-in connection」并泄漏连接。
+        missing = await _missing_periods(db, sorted(periods))
     period_rank = {
         "Q1": "0331", "Q2": "0630", "Q3": "0930",
         "Q4": "1231", "Annual": "1231", "Semi": "0630",
     }
-    periods = {(y, p) for y, p, n in rows if n and n > 0}
-    missing = await _missing_periods(db, sorted(periods))
     return {
         f"{y}{period_rank.get(p, '1231')}"
         for y, p in periods - missing

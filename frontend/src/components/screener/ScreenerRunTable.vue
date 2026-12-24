@@ -2,11 +2,24 @@
 import type { ScreenerRunSummary } from '@/stores/api'
 import { formatLocalTime, STATUS_LABEL } from './labels'
 
-defineProps<{ runs: ScreenerRunSummary[] }>()
+defineProps<{
+  runs: ScreenerRunSummary[]
+  total: number
+  page: number
+  pageSize: number
+  loading?: boolean
+}>()
 const emit = defineEmits<{
   (e: 'view-report', run: ScreenerRunSummary): void
   (e: 'view-detail', run: ScreenerRunSummary): void
+  (e: 'update:page', page: number): void
+  (e: 'update:page-size', size: number): void
 }>()
+
+function handleSizeChange(size: number) {
+  emit('update:page-size', size)
+  emit('update:page', 1)
+}
 </script>
 
 <template>
@@ -14,7 +27,7 @@ const emit = defineEmits<{
     <template #header>
       <span>历史运行</span>
     </template>
-    <el-table :data="runs" size="small">
+    <el-table :data="runs" size="small" v-loading="loading">
       <el-table-column label="时间" width="160">
         <template #default="{ row }">{{ formatLocalTime(row.created_at) }}</template>
       </el-table-column>
@@ -34,5 +47,22 @@ const emit = defineEmits<{
         </template>
       </el-table-column>
     </el-table>
+    <div class="pagination-row">
+      <el-pagination
+        :current-page="page"
+        :page-size="pageSize"
+        :total="total"
+        :page-sizes="[10, 20, 50]"
+        layout="total, sizes, prev, pager, next"
+        size="small"
+        background
+        @current-change="(p: number) => emit('update:page', p)"
+        @size-change="handleSizeChange"
+      />
+    </div>
   </el-card>
 </template>
+
+<style scoped>
+.pagination-row { display: flex; justify-content: flex-end; margin-top: 12px; }
+</style>

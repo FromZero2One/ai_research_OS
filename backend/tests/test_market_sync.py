@@ -163,6 +163,56 @@ async def test_future_dirty_bar_on_an_a_share_does_not_skip(test_session, monkey
     assert fake.snapshot_calls >= 1
 
 
+async def test_bulk_upsert_chunks_large_snapshot(test_session):
+    """全市场快照（>3276 行 × 10 参数）必须分批 upsert，避免超出 asyncpg 32767 参数上限。"""
+    target = dt.date(2026, 11, 30)
+    payload = [
+        {
+            "ticker": f"{600000 + i:06d}",
+            "date": target,
+            "open": 10.0,
+            "high": 11.0,
+            "low": 9.5,
+            "close": 10.5,
+            "volume": 1000.0,
+            "adjusted_close": None,
+            "outstanding_share": 1_000_000.0,
+        }
+        for i in range(4000)
+    ]
+    written = await ms._upsert_price_batches(test_session, payload)
+    await test_session.commit()
+    assert written == 4000
+    count = (
+        await test_session.execute(
+            select(StockPrice).where(StockPrice.date == target)
+        )
+    ).scalars().all()
+    assert len(count) == 4000
+
+    # 同日重跑幂等（不产生重复行，更新字段）
+    payload[0]["close"] = 10.8
+    await ms._upsert_price_batches(test_session, payload)
+    await test_session.commit()
+    test_session.expire_all()
+    row_count = len(
+        (
+            await test_session.execute(
+                select(StockPrice.id).where(StockPrice.date == target)
+            )
+        ).all()
+    )
+    assert row_count == 4000
+    updated_close = (
+        await test_session.execute(
+            select(StockPrice.close).where(
+                StockPrice.date == target, StockPrice.ticker == "600000"
+            )
+        )
+    ).scalar_one()
+    assert updated_close == 10.8
+
+
 async def test_idempotent_same_day_rerun(test_session, monkeypatch):
     """同日重跑不产生重复行；target==latest 时重新抓快照并 upsert 纠错。"""
     await _seed_stale_normal_bars(test_session)

@@ -1,16 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { useQueryClient } from '@tanstack/vue-query'
 import { ElMessage } from 'element-plus'
-import DOMPurify from 'dompurify'
-import { marked } from 'marked'
 import {
   useScreenerDataQuality,
   useScreenerLatestReport,
   useScreenerMetrics,
   useScreenerPresets,
   useScreenerRun,
-  useScreenerRunReport,
   useRunScreenerSchedule,
   useScreenerRuns,
   useScreenerSchedule,
@@ -19,13 +17,26 @@ import {
 } from '@/stores/api'
 import ScreenerTrigger from '@/components/screener/ScreenerTrigger.vue'
 import ScreenerRunTable from '@/components/screener/ScreenerRunTable.vue'
-import ScreenerCandidateDetail from '@/components/screener/ScreenerCandidateDetail.vue'
 import { formatLocalTime } from '@/components/screener/labels'
+
+const router = useRouter()
 
 // ── 触发 + 运行状态轮询 ──
 const qc = useQueryClient()
 const activeRunId = ref<string | null>(null)
-const { data: runsData, refetch: refetchRuns } = useScreenerRuns()
+// 历史运行分页：表格当前页 + 最新 20 条（用于接管进行中的 run、失败提醒与最新报告摘要）
+const page = ref(1)
+const pageSize = ref(10)
+const runsOffset = computed(() => (page.value - 1) * pageSize.value)
+const { data: runsData } = useScreenerRuns(pageSize, runsOffset)
+const { data: headRunsData } = useScreenerRuns(20, 0)
+const runsTotal = computed(() => runsData.value?.total ?? 0)
+// 只在当前页数据已返回时校正页码（切换查询的过渡期 total 为 0，不能据此重置）
+watch([runsTotal, pageSize], () => {
+  if (!runsData.value) return
+  const maxPage = Math.max(1, Math.ceil(runsData.value.total / pageSize.value))
+  if (page.value > maxPage) page.value = maxPage
+})
 
 const activeStatus = computed(() => activeRun.value?.status)
 // 进行中的运行每 3s 轮询详情
@@ -38,7 +49,7 @@ watch(activeStatus, (s) => {
 })
 
 // 页面刷新/从别处触发后，自动接管仍在进行中的 run，否则不会轮询
-watch(runsData, (v) => {
+watch(headRunsData, (v) => {
   if (activeRunId.value) return
   const active = (v?.runs || []).find((r) => ['pending', 'screening'].includes(r.status))
   if (active) activeRunId.value = active.id
@@ -48,7 +59,7 @@ watch(runsData, (v) => {
 // 首次加载只建立基线：历史里已有的失败记录不再刷屏，之后只提示新增失败。
 const _notifiedFailedRuns = new Set<string>()
 let _failedBaselineReady = false
-watch(runsData, (v) => {
+watch(headRunsData, (v) => {
   if (!v) return
   const failed = (v.runs || []).filter((r) => r.status === 'failed')
   if (!_failedBaselineReady) {
@@ -66,12 +77,12 @@ watch(runsData, (v) => {
 
 const running = computed(() =>
   activeStatus.value === 'pending' || activeStatus.value === 'screening'
-  || (runsData.value?.runs || []).some((r) => ['pending', 'screening'].includes(r.status)),
+  || (headRunsData.value?.runs || []).some((r) => ['pending', 'screening'].includes(r.status)),
 )
 
 watch(activeRun, (run) => {
   if (run && (run.status === 'completed' || run.status === 'failed')) {
-    refetchRuns()
+    qc.invalidateQueries({ queryKey: ['screener-runs'] })
     qc.invalidateQueries({ queryKey: ['screener-latest-report'] })
     qc.invalidateQueries({ queryKey: ['screener-report', run.id] })
     qc.invalidateQueries({ queryKey: ['screener-data-quality'] })
@@ -82,6 +93,7 @@ async function handleTrigger() {
   try {
     const run = await triggerPresets.mutateAsync(presetParams())
     activeRunId.value = run.id
+    page.value = 1
     ElMessage.info('筛选已启动（预设模式），预计 1-2 分钟完成...')
   } catch (e: any) { ElMessage.error(e.message || '触发失败') }
 }
@@ -143,44 +155,31 @@ const nextScheduleRun = computed(() => {
 async function runScheduleNow() {
   try {
     await runScheduleMutation.mutateAsync()
+    page.value = 1
     ElMessage.success('定时选股已加入后台队列，完成后可在历史运行查看')
   } catch (e: any) {
     ElMessage.error(e.message || '触发失败')
   }
 }
 
-// ── 报告查看：默认最新报告，点击历史运行切换 ──
-const viewingRunId = ref<string | null>(null)
+// ── 报告入口：首页只保留最新报告入口；报告正文与候选「明细」均在独立页面展示 ──
 const { data: latestReportData } = useScreenerLatestReport()
-const { data: reportData } = useScreenerRunReport(viewingRunId)
-const reportMarkdown = computed(() =>
-  viewingRunId.value ? (reportData.value?.report ?? '') : (latestReportData.value?.report ?? ''),
+const latestReportRun = computed(() =>
+  (headRunsData.value?.runs || []).find((r) => r.id === latestReportData.value?.run_id),
 )
-const reportSource = computed(() =>
-  viewingRunId.value
-    ? `运行 ${viewingRunId.value.slice(0, 8)} · ${formatLocalTime(
-      (runsData.value?.runs || []).find((r) => r.id === viewingRunId.value)?.created_at,
-    )}`
-    : '最新报告',
-)
-const reportHtml = computed(() => {
-  if (!reportMarkdown.value) return ''
-  return DOMPurify.sanitize(marked.parse(reportMarkdown.value, { async: false }) as string)
-})
 
+function openLatestReport() {
+  if (latestReportData.value?.run_id) router.push(`/screener/runs/${latestReportData.value.run_id}/report`)
+}
 function viewReport(run: ScreenerRunSummary) {
-  viewingRunId.value = run.report_path ? run.id : null
-  if (!run.report_path) ElMessage.info('该运行尚无报告')
+  if (!run.report_path) {
+    ElMessage.info('该运行尚无报告')
+    return
+  }
+  router.push(`/screener/runs/${run.id}/report`)
 }
-function backToLatest() {
-  viewingRunId.value = null
-}
-
-// ── 候选明细 ──
-const detailRunId = ref<string | null>(null)
-const { data: detailData } = useScreenerRun(detailRunId)
 function viewDetail(run: ScreenerRunSummary) {
-  detailRunId.value = run.id
+  router.push(`/screener/runs/${run.id}`)
 }
 </script>
 
@@ -236,17 +235,29 @@ function viewDetail(run: ScreenerRunSummary) {
       <el-empty v-else description="加载中..." :image-size="40" />
     </el-card>
 
-    <!-- 报告 -->
+    <!-- 最新报告入口（报告正文在独立页面展示） -->
     <el-card class="mt-3">
-      <template #header>
-        <div class="card-header">
-          <span>推荐报告 · {{ reportSource }}</span>
-          <el-button v-if="viewingRunId" size="small" link type="primary" @click="backToLatest">回到最新报告</el-button>
+      <div class="latest-report-row">
+        <div class="latest-report-info">
+          <span class="latest-report-title">推荐报告 · 最新报告</span>
+          <template v-if="latestReportData?.run_id">
+            <span class="text-secondary">
+              运行 {{ latestReportData.run_id.slice(0, 8) }}
+              <template v-if="latestReportRun"> · {{ formatLocalTime(latestReportRun.created_at) }}</template>
+              <template v-if="latestReportRun">
+                · 候选 {{ latestReportRun.candidate_count ?? '-' }} 只 / 推荐 {{ latestReportRun.result_count ?? '-' }} 只
+              </template>
+            </span>
+          </template>
+          <span v-else-if="running" class="text-secondary">筛选进行中，完成后生成报告...</span>
+          <span v-else class="text-secondary">暂无报告</span>
         </div>
-      </template>
-      <div v-if="reportHtml" class="report-md" v-html="reportHtml" />
-      <el-empty v-else-if="!running" description="暂无报告" :image-size="60" />
-      <el-empty v-else description="筛选进行中，完成后生成报告..." :image-size="60" />
+        <el-button
+          v-if="latestReportData?.run_id"
+          size="small" type="primary" plain
+          @click="openLatestReport"
+        >查看最新报告</el-button>
+      </div>
     </el-card>
 
     <!-- 定时任务 -->
@@ -276,23 +287,22 @@ function viewDetail(run: ScreenerRunSummary) {
 
     <ScreenerRunTable
       class="mt-3"
+      v-model:page="page"
+      v-model:page-size="pageSize"
       :runs="runsData?.runs || []"
+      :total="runsTotal"
+      :loading="!runsData"
       @view-report="viewReport"
       @view-detail="viewDetail"
-    />
-
-    <ScreenerCandidateDetail
-      v-if="detailRunId"
-      class="mt-3"
-      :detail-run-id="detailRunId"
-      :detail-data="detailData ?? null"
-      @close="detailRunId = null"
     />
   </div>
 </template>
 
 <style scoped>
 .card-header { display: flex; justify-content: space-between; align-items: center; }
+.latest-report-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.latest-report-info { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font-size: 13px; }
+.latest-report-title { font-weight: 600; }
 .schedule-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; font-size: 13px; }
 .dq-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; font-size: 13px; }
 .dq-metrics { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }

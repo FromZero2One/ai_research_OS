@@ -78,6 +78,7 @@ core（地基，无业务语义）
 |---|---|---|
 | `market` | 行情、财务三表、行业分类（含历史）、上市/退市日期、数据保鲜（`stock_pledge` 表保留不再刷新）——**数字唯一事实源**；股票检索查 `stock_listing` | `service/` + `routes/` 子目录 + akshare_executor |
 | `screener` | 价值筛选全链：量化初筛、财务事实检查、三段报告、回测、前瞻跟踪、价表重建（见 §4） | compose / screening / fact_checks / report / backtest |
+| `collect` | 数据采集统一入口：登记全部采集脚本与日更任务，后台运行、实时日志、取消（`/api/v1/collect/*`，前端 `/collect`） | registry / runner / routes |
 | `core` | 配置、DB、调度、事件审计、Redis 缓存适配 | 见下 |
 
 ### 3.1 core/ 基础设施

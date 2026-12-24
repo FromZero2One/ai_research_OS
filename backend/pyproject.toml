@@ -48,7 +48,7 @@ target-version = "py312"
 select = ["E", "F", "I", "W", "UP"]
 
 [tool.setuptools.packages.find]
-include = ["ai*", "api*", "core*", "market*", "screener*", "alembic*", "scripts*"]
+include = ["ai*", "api*", "collect*", "core*", "market*", "screener*", "alembic*", "scripts*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

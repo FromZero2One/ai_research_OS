@@ -1,5 +1,5 @@
 import { ElMessage } from 'element-plus'
-import { useQuery, useMutation, useQueryClient, type UseQueryOptions } from '@tanstack/vue-query'
+import { keepPreviousData, useQuery, useMutation, useQueryClient, type UseQueryOptions } from '@tanstack/vue-query'
 import { computed, toValue, type MaybeRefOrGetter } from 'vue'
 
 const API_BASE = '/api'
@@ -174,8 +174,19 @@ export interface ScreenerRunDetail extends ScreenerRunSummary {
   judgements: ScreenerJudgement[]
 }
 
-export function useScreenerRuns() {
-  return useGet<{ runs: ScreenerRunSummary[] }>(['screener-runs'], '/screener/runs')
+export interface ScreenerRunsResponse {
+  total: number; limit: number; offset: number; runs: ScreenerRunSummary[]
+}
+export function useScreenerRuns(
+  limit: MaybeRefOrGetter<number> = 50,
+  offset: MaybeRefOrGetter<number> = 0,
+) {
+  return useGet<ScreenerRunsResponse>(
+    computed(() => ['screener-runs', toValue(limit), toValue(offset)]),
+    computed(() => `/screener/runs?limit=${toValue(limit)}&offset=${toValue(offset)}`),
+    // 翻页时保留上一页数据，避免 total 短暂为 0 导致分页器把页码夹回第 1 页
+    { placeholderData: keepPreviousData },
+  )
 }
 export function useScreenerRun(id: MaybeRefOrGetter<string | null>, opts?: { poll?: MaybeRefOrGetter<boolean> }) {
   return useGet<ScreenerRunDetail>(
@@ -276,4 +287,59 @@ export function useTriggerScreenerRunPresets(invalidateKeys: string[][] = [['scr
   return useCreate<{ id: string; status: string; mode: string | null; combine: string | null }>(
     '/screener/runs', invalidateKeys,
   )
+}
+
+// ── 数据采集 ──
+export type CollectRunStatus = 'running' | 'success' | 'failed' | 'cancelled'
+export interface CollectRunSummary {
+  id: string; task_id: string; task_name: string; kind: string
+  status: CollectRunStatus
+  started_at: string; finished_at: string | null; duration_ms: number | null
+  exit_code: number | null; error: string | null
+}
+export interface CollectRunDetail extends CollectRunSummary {
+  output: string[]; output_truncated: boolean
+}
+export interface CollectTask {
+  id: string; name: string; category: string; description: string
+  kind: 'job' | 'script' | 'manual'; target: string; args: string[]; table: string
+  long_running: boolean; manual_commands: string[]
+  latest_run: CollectRunSummary | null; running: boolean; next_run: string | null
+}
+export function useCollectTasks() {
+  return useGet<{ categories: Record<string, string>; tasks: CollectTask[] }>(
+    ['collect-tasks'], '/collect/tasks', { refetchInterval: 3_000 },
+  )
+}
+export function useCollectRuns(limit: number = 20) {
+  return useGet<{ runs: CollectRunSummary[] }>(
+    ['collect-runs', limit], `/collect/runs?limit=${limit}`, { refetchInterval: 5_000 },
+  )
+}
+export function useCollectRun(id: MaybeRefOrGetter<string | null>, poll: MaybeRefOrGetter<boolean>) {
+  return useGet<CollectRunDetail>(
+    computed(() => ['collect-run', toValue(id) ?? '']),
+    computed(() => (toValue(id) ? `/collect/runs/${toValue(id)}` : '')),
+    { refetchInterval: computed(() => (toValue(poll) ? 1_500 : false)) },
+  )
+}
+export function useRunCollectTask() {
+  const qc = useQueryClient()
+  return useMutation<CollectRunSummary, Error, string>({
+    mutationFn: (taskId) => fetchApi(`/collect/tasks/${taskId}/run`, { method: 'POST' }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['collect-tasks'] })
+      qc.invalidateQueries({ queryKey: ['collect-runs'] })
+    },
+  })
+}
+export function useCancelCollectRun() {
+  const qc = useQueryClient()
+  return useMutation<CollectRunSummary, Error, string>({
+    mutationFn: (runId) => fetchApi(`/collect/runs/${runId}/cancel`, { method: 'POST' }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['collect-tasks'] })
+      qc.invalidateQueries({ queryKey: ['collect-runs'] })
+    },
+  })
 }

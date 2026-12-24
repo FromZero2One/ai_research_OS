@@ -16,8 +16,8 @@ Vue 3 前端。完整使用手册见根目录 [`USAGE.md`](../USAGE.md)。
 src/
 ├── main.ts            # 应用入口
 ├── App.vue            # 根组件
-├── router/            # Vue Router 路由（4 条，懒加载）
-├── views/             # 页面视图（3 个）
+├── router/            # Vue Router 路由（7 条，懒加载）
+├── views/             # 页面视图（6 个）
 ├── components/        # 共享组件
 ├── stores/api.ts      # 数据层：fetch + TanStack Query 泛型 hooks
 ├── types/             # OpenAPI 生成类型（`npm run gen` 后生成 api.ts，默认空）
@@ -42,7 +42,10 @@ npm run dev            # http://localhost:5173
 |------|------|------|
 | `/` | — | 重定向到 `/screener` |
 | `/screener` | Screener | 智能选股（首页，价值推荐清单视图） |
+| `/screener/runs/:runId` | ScreenerRunDetail | 历史运行候选明细独立页（未结束时 3s 轮询） |
+| `/screener/runs/:runId/report` | ScreenerReport | 历史运行推荐报告独立页 |
 | `/market` | Market | 市场中心 |
+| `/collect` | Collect | 数据采集（采集脚本与日更任务清单、运行、实时日志） |
 | `/system` | System | 系统/调度状态 |
 
 > 2026-11-24 瘦身：Dashboard、Research×4、Portfolio、AICenter 视图已删除。

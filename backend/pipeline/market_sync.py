@@ -25,6 +25,33 @@ from market.price_snapshot import (
 )
 from market.service.shared import MARKET_FRESHNESS_TICKER, record_freshness
 
+# asyncpg 单条语句绑定参数上限为 32767；StockPrice 批量 upsert 每行 10 个参数
+# （含默认 uuid 主键），全市场 ~5,500 行拼成一条 multi-values INSERT 会超限
+# （InterfaceError: the number of query arguments cannot exceed 32767）。
+# 按每批 1000 行（10,000 参数）分批执行，留足余量。
+_INSERT_BATCH_ROWS = 1000
+
+
+async def _upsert_price_batches(session, payload: list[dict]) -> int:
+    """分批 upsert 当日行情（ON CONFLICT (ticker, date) DO UPDATE），返回写入行数。"""
+    for start in range(0, len(payload), _INSERT_BATCH_ROWS):
+        batch = payload[start : start + _INSERT_BATCH_ROWS]
+        stmt = pg_insert(StockPrice).values(batch)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["ticker", "date"],
+            set_={
+                "open": stmt.excluded.open,
+                "high": stmt.excluded.high,
+                "low": stmt.excluded.low,
+                "close": stmt.excluded.close,
+                "volume": stmt.excluded.volume,
+                "outstanding_share": stmt.excluded.outstanding_share,
+                "adjusted_close": None,  # 重算：交给下方回填
+            },
+        )
+        await session.execute(stmt)
+    return len(payload)
+
 
 async def _record_market_freshness(
     status: str, *, record_count: int | None = None, error_message: str | None = None
@@ -103,20 +130,7 @@ async def market_data_update() -> dict:
         settlements = {row["ticker"]: row.pop("_settlement", None) for row in rows}
         payload = [{**row, "date": target, "adjusted_close": None} for row in rows]
         async with managed_session() as session:
-            stmt = pg_insert(StockPrice).values(payload)
-            stmt = stmt.on_conflict_do_update(
-                index_elements=["ticker", "date"],
-                set_={
-                    "open": stmt.excluded.open,
-                    "high": stmt.excluded.high,
-                    "low": stmt.excluded.low,
-                    "close": stmt.excluded.close,
-                    "volume": stmt.excluded.volume,
-                    "outstanding_share": stmt.excluded.outstanding_share,
-                    "adjusted_close": None,  # 重算：交给下方回填
-                },
-            )
-            await session.execute(stmt)
+            await _upsert_price_batches(session, payload)
             filled = await _backfill_adjusted_close(session, target, settlements)
             await record_freshness(
                 session,

@@ -204,6 +204,8 @@ PYTHONPATH=. alembic current / history                 # 查看
 
 APScheduler 定时任务（`core/scheduler.py`）：仅 2 个 cron——`daily_pipeline`（工作日 18:00，`DAILY_PIPELINE_SCHEDULE`，统一日更管道：行情日更 → 财务刷新 → 写市场级 `data_freshness` → 定时选股；替代原 `MARKET_DATA_SCHEDULE` / `FINANCIAL_DATA_SCHEDULE` / `SCREENER_SCHEDULE` 三个独立 cron）、`outcomes_backfill`（工作日 8:00，`OUTCOMES_BACKFILL_SCHEDULE`，前瞻跟踪 outcome 回填）。子步骤 `market_data_update` / `financial_data_update` / `screener_schedule` 仍注册为手动任务（`POST /api/v1/scheduler/run/{job_name}`）。状态见 `GET /api/v1/scheduler/status`。
 
+数据采集模块（`collect/`）：`registry.py` 集中登记全部采集脚本与日更任务（`job` / `script` / `manual` 三类，白名单固定命令与参数）；`runner.py` 为内存态运行器——`job` 任务复用 `core.scheduler.run_job`，`script` 任务用 `subprocess.Popen` 启动后端 venv Python 子进程并由线程读取合并日志（Windows 下 `uvicorn --reload` 使用 SelectorEventLoop，不能使用 `asyncio` 子进程 API），支持取消与最近 400 行日志缓存；路由 `/api/v1/collect/*` 提供任务清单、启动、运行记录、日志与取消。
+
 ## 测试
 
 ```bash
