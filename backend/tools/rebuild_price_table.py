@@ -46,8 +46,8 @@ from _db import connect  # noqa: E402  backend/tools/_db.py
 from sqlalchemy import distinct, select  # noqa: E402
 
 from core.database import managed_session  # noqa: E402
+from market import price_history as ph  # noqa: E402
 from market.models import StockPrice  # noqa: E402
-from screener import backtest_data as bd  # noqa: E402
 from screener import price_staging as ps  # noqa: E402
 from screener.pool import board_of  # noqa: E402
 
@@ -163,7 +163,7 @@ async def _cmd_pull(conn, a: argparse.Namespace) -> None:
 
     sink = ps.StagingSink(conn, min_rows=a.min_rows)
     pre_done = await sink.already_loaded()  # 续传跳过的票，与真正失败的票要分开报
-    result = await bd.fetch_daily_from_sina(
+    result = await ph.fetch_daily_from_sina(
         None,
         tickers,
         a.start,

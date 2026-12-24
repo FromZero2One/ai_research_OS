@@ -11,15 +11,13 @@
     .venv\\Scripts\\python tools\\run_backtest_queue.py --start 2010-01-01 --end 2024-12-31
     .venv\\Scripts\\python tools\\run_backtest_queue.py --start 2010-01-01 --tag v6main
         # 报告文件名带 tag，避免多窗口回测互相覆盖
-    .venv\\Scripts\\python tools\\run_backtest_queue.py --pull-daily
-        # 允许从外部 MySQL 补拉日线（前复权口径，与本地新表不同，慎用）
     .venv\\Scripts\\python tools\\run_backtest_queue.py --start 2010-09-01 --tag v6main
         # 最早可用起点（新浪日线只回溯到 2010-08 附近，更早窗口拒绝计算）
 前置：
 - docker 依赖栈运行中（docker compose -f docker/docker-compose.yml up -d）
-- 日线与票池默认只读本地 market.stock_prices（close 不复权 / adjusted_close
+- 日线与票池只读本地 market.stock_prices（close 不复权 / adjusted_close
   后复权 / outstanding_share 流通股本；票池 = 本地 DISTINCT ticker + board_of 过滤），
-  BACKTEST_MYSQL_URL 未配置也能跑；只有 --pull-daily 才会用到外部库
+  缺失时用 tools\\rebuild_price_table.py 从新浪补建
 - 可用 BACKTEST_YEARS 覆盖回测年数（默认 3）
 """
 
@@ -62,7 +60,6 @@ ARGS_START: dt.date | None = None
 ARGS_END: dt.date | None = None
 ARGS_TAG: str = ""
 ARGS_SKIP_FINANCIAL: bool = False
-ARGS_PULL_DAILY: bool = False
 
 
 def parse_args() -> None:
@@ -78,11 +75,6 @@ def parse_args() -> None:
         action="store_true",
         help="跳过历史财务补拉（缺数据期直接进入回测，候选按 missing_data_policy 处理）",
     )
-    ap.add_argument(
-        "--pull-daily",
-        action="store_true",
-        help="允许从外部 MySQL 补拉日线（前复权口径，同票先删后插，仅在本地确缺时手动开）",
-    )
     a = ap.parse_args()
     global ARGS_YEARS, ARGS_START, ARGS_END, ARGS_TAG
     if a.years is not None:
@@ -92,9 +84,8 @@ def parse_args() -> None:
     if a.end:
         ARGS_END = dt.date.fromisoformat(a.end)
     ARGS_TAG = a.tag
-    global ARGS_SKIP_FINANCIAL, ARGS_PULL_DAILY
+    global ARGS_SKIP_FINANCIAL
     ARGS_SKIP_FINANCIAL = a.skip_financial
-    ARGS_PULL_DAILY = a.pull_daily
 
 
 class SharedData:
@@ -232,7 +223,6 @@ async def prepare_shared_data(
     start: dt.date,
     end: dt.date,
     skip_financial: bool = False,
-    pull_daily: bool = False,
     metric_names: list[str] | None = None,
 ) -> SharedData:
     """票池/日线补漏/调仓日/行情/财务/股本/行业/基准 —— 一次预取。"""
@@ -249,13 +239,6 @@ async def prepare_shared_data(
     tickers = sorted(await backtest_data.fetch_all_tickers(start, end, db=db))
     logger.info("票池=全市场本地价表票池：%d 只", len(tickers))
 
-    # 默认只读本地表：外部 MySQL 是前复权口径（close 即复权价、无流通股本），
-    # 落库走「同票先删再插」，对已按新口径重灌的票会直接毁掉它的历史序列。
-    # 确实缺数时才手动带 --pull-daily，且拉完须把那几只按新口径重灌。
-    if pull_daily:
-        synced_tickers = await backtest_data.fetch_daily_from_mysql(db, tickers, start, end)
-        await db.flush()
-        logger.info("回测日线本次从外部库落库 %d 只", synced_tickers)
     if not await backtest_data._price_dates_from_pg(db, start, end):
         raise ValueError(
             f"本地 market.stock_prices 在 {start} ~ {end} 无价格日历："
@@ -715,7 +698,6 @@ async def main() -> None:
             start,
             end,
             skip_financial=ARGS_SKIP_FINANCIAL,
-            pull_daily=ARGS_PULL_DAILY,
             metric_names=metric_names,
         )
         print("共享数据预取完成，开始逐预设计算", flush=True)

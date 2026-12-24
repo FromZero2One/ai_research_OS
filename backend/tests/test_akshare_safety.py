@@ -50,7 +50,6 @@ class TestCodeTemplatesUseEnv:
         "code",
         [
             price_service._AKSHARE_PRICE_CODE_HK,
-            price_service._AKSHARE_PRICE_CODE_A,
         ],
     )
     def test_reads_ticker_from_env(self, code: str) -> None:
@@ -60,7 +59,6 @@ class TestCodeTemplatesUseEnv:
         "code",
         [
             price_service._AKSHARE_PRICE_CODE_HK,
-            price_service._AKSHARE_PRICE_CODE_A,
         ],
     )
     def test_no_symbol_interpolation_in_source(self, code: str) -> None:

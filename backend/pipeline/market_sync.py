@@ -1,0 +1,141 @@
+"""Scheduled job: daily market data synchronization (market-wide A-share snapshot).
+
+每天一次全市场快照（新浪 Market_Center，~5,400 只）→ 批量 upsert 当日 OHLCV。
+快照采集与复权回填在 market/price_snapshot.py；本模块只做管道编排与 freshness 记录。
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+
+import httpx
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from core.database import managed_session
+from core.logging import logger
+from market.models import StockPrice
+from market.price_snapshot import (
+    _HEADERS,
+    _MIN_SNAPSHOT_ROWS,
+    _a_share_ticker_filter,
+    _backfill_adjusted_close,
+    _fetch_snapshot,
+    _latest_trading_date,
+)
+from market.service.shared import MARKET_FRESHNESS_TICKER, record_freshness
+
+
+async def _record_market_freshness(
+    status: str, *, record_count: int | None = None, error_message: str | None = None
+) -> None:
+    """写市场级 freshness（ticker=__MARKET__，data_type=prices）；写入失败只告警。"""
+    try:
+        async with managed_session() as session:
+            await record_freshness(
+                session,
+                MARKET_FRESHNESS_TICKER,
+                "prices",
+                record_count=record_count,
+                status=status,
+                error_message=error_message,
+            )
+    except Exception as e:  # noqa: BLE001 — freshness 写入失败不掩盖主流程
+        logger.warning("Market data update: 写入 freshness 失败: %s", e)
+
+
+async def market_data_update() -> dict:
+    """全市场 A 股日更：一次快照 → 批量 upsert 最近交易日的 OHLCV。
+
+    幂等：(ticker, date) 唯一约束 + ON CONFLICT DO UPDATE（同日重跑可纠正旧值）。
+    非交易日/数据已最新（target < latest）→ 直接跳过，不制造假 bar；
+    target == latest 时仍重抓快照，以便同日重跑修正错误 bar。
+    完成后写市场级 ``data_freshness``（``__MARKET__`` / ``prices``）：
+    成功 ``ok`` + 行数，已最新 ``ok`` + 0，跳过/异常 ``error`` + 原因。
+
+    「已最新」判断只看 A 股票、且只看 <= 目标日的 bar：库里可能有
+    非A股历史票（如遗留美股）或外部灌入的未来日期脏 bar（如 2099），
+    全表 max(date) 会被它们顶掉导致日更永远跳过（历史故障根因）。
+    """
+    try:
+        async with managed_session() as session:
+            today = dt.date.today()
+            latest = (
+                await session.execute(
+                    select(func.max(StockPrice.date)).where(
+                        _a_share_ticker_filter(),
+                        StockPrice.date <= today,
+                    )
+                )
+            ).scalar()
+
+        async with httpx.AsyncClient(headers=_HEADERS, timeout=20, trust_env=False) as client:
+            target = await _latest_trading_date(client)
+            if target is None:
+                logger.warning("Market data update: 无法获取最近交易日，跳过")
+                await _record_market_freshness("error", error_message="no_trading_date")
+                return {"status": "skipped", "reason": "no_trading_date"}
+            if latest is not None and target < latest:
+                logger.info(
+                    "Market data update: 最近交易日 %s 已覆盖（本地最新 %s），跳过",
+                    target,
+                    latest,
+                )
+                await _record_market_freshness("ok", record_count=0)
+                return {"status": "up_to_date", "date": str(target), "rows": 0}
+            rows = await _fetch_snapshot(client)
+
+        if not rows:
+            logger.warning("Market data update: 快照为空，跳过")
+            await _record_market_freshness("error", error_message="empty_snapshot")
+            return {"status": "skipped", "reason": "empty_snapshot", "date": str(target)}
+        if len(rows) < _MIN_SNAPSHOT_ROWS:
+            reason = f"incomplete_snapshot: {len(rows)} rows"
+            logger.warning("Market data update: 快照行数异常（%s），跳过", reason)
+            await _record_market_freshness("error", error_message=reason)
+            return {
+                "status": "skipped",
+                "reason": "incomplete_snapshot",
+                "date": str(target),
+                "rows": len(rows),
+            }
+
+        settlements = {row["ticker"]: row.pop("_settlement", None) for row in rows}
+        payload = [{**row, "date": target, "adjusted_close": None} for row in rows]
+        async with managed_session() as session:
+            stmt = pg_insert(StockPrice).values(payload)
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["ticker", "date"],
+                set_={
+                    "open": stmt.excluded.open,
+                    "high": stmt.excluded.high,
+                    "low": stmt.excluded.low,
+                    "close": stmt.excluded.close,
+                    "volume": stmt.excluded.volume,
+                    "outstanding_share": stmt.excluded.outstanding_share,
+                    "adjusted_close": None,  # 重算：交给下方回填
+                },
+            )
+            await session.execute(stmt)
+            filled = await _backfill_adjusted_close(session, target, settlements)
+            await record_freshness(
+                session,
+                MARKET_FRESHNESS_TICKER,
+                "prices",
+                record_count=len(payload),
+                status="ok",
+            )
+            await session.commit()
+
+        logger.info(
+            "Market data update: %s 批量写入 %d 只（复权回填 %d 只）", target, len(payload), filled
+        )
+        return {
+            "status": "ok",
+            "date": str(target),
+            "rows": len(payload),
+            "adjusted_filled": filled,
+        }
+    except Exception as e:
+        await _record_market_freshness("error", error_message=str(e)[:300])
+        raise

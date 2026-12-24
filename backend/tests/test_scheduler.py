@@ -80,7 +80,7 @@ def test_add_job_sets_single_instance():
 @pytest.mark.asyncio
 async def test_daily_pipeline_runs_stages_in_order(monkeypatch):
     """统一管道顺序：行情日更 → 财务刷新 → 选股。"""
-    from core import data_pipeline
+    from pipeline import data_pipeline
 
     order: list[str] = []
 
@@ -111,7 +111,7 @@ async def test_daily_pipeline_runs_stages_in_order(monkeypatch):
 @pytest.mark.asyncio
 async def test_daily_pipeline_aborts_on_market_failure(monkeypatch):
     """行情日更抛异常（已写 freshness error）→ 不跑财务/选股，异常交调度审计。"""
-    from core import data_pipeline
+    from pipeline import data_pipeline
 
     called: list[str] = []
 
@@ -140,7 +140,7 @@ async def test_daily_pipeline_aborts_on_market_failure(monkeypatch):
 @pytest.mark.asyncio
 async def test_daily_pipeline_aborts_when_market_skipped(monkeypatch):
     """行情日更跳过（空快照/无交易日）→ 中止管道并抛错，选股不跑在旧数据上。"""
-    from core import data_pipeline
+    from pipeline import data_pipeline
 
     called: list[str] = []
 
@@ -169,7 +169,7 @@ async def test_daily_pipeline_aborts_when_market_skipped(monkeypatch):
 @pytest.mark.asyncio
 async def test_daily_pipeline_screens_after_partial_financial_failure(monkeypatch):
     """财务单族失败已隔离（不抛异常、freshness 记 error），行情成功后选股照常跑。"""
-    from core import data_pipeline
+    from pipeline import data_pipeline
 
     called: list[str] = []
 

@@ -93,7 +93,7 @@ class TestScreenerScheduleFailure:
         from sqlalchemy import delete
 
         from core.database import managed_session
-        from core.screener_schedule import scheduled_screener_update
+        from pipeline.screener_schedule import scheduled_screener_update
         from screener.models import ScreenerRun
 
         # 清掉测试库里残留的进行中 run，避免调度被跳过
@@ -120,7 +120,7 @@ class TestScreenerScheduleFailure:
         """v4-T5 联动：调度配置引用已禁用预设 → skipped（非 failed）。"""
         import contextlib
 
-        from core.screener_schedule import scheduled_screener_update
+        from pipeline.screener_schedule import scheduled_screener_update
 
         # scheduled_screener_update 内部自开 managed_session（会连开发库+
         # 跨事件循环）——绑定到 test engine 的 session，与 market_sync 测试同模式
@@ -129,7 +129,7 @@ class TestScreenerScheduleFailure:
             yield test_session
             await test_session.commit()
 
-        import core.screener_schedule as schedule_mod
+        import pipeline.screener_schedule as schedule_mod
 
         monkeypatch.setattr(schedule_mod, "managed_session", _test_managed_session)
         # 注意：测试库有 test_screener_api 建的 core tag 自建预设（active），
@@ -144,7 +144,7 @@ class TestScreenerScheduleFailure:
     def test_schedule_module_has_no_notify_dependency(self):
         from pathlib import Path
 
-        import core.screener_schedule
+        import pipeline.screener_schedule
 
-        source = Path(core.screener_schedule.__file__).read_text(encoding="utf-8")
+        source = Path(pipeline.screener_schedule.__file__).read_text(encoding="utf-8")
         assert "notify" not in source and "webhook" not in source.lower()

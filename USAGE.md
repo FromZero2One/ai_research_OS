@@ -174,7 +174,7 @@ powershell -ExecutionPolicy Bypass -File backend\tools\backup_pg.ps1 -Action Res
 **迁移后必做**：
 
 1. `cd backend && PYTHONPATH=. alembic upgrade head` —— 校准迁移版本
-2. 检查 `backend/.env` 中机器相关路径（`AKSHARE_MCP_DIR`、`BACKTEST_MYSQL_URL` 等；`BACKTEST_MYSQL_URL` 仅 `--pull-daily` 可选），按新机器实际情况修改
+2. 检查 `backend/.env` 中机器相关路径（`AKSHARE_MCP_DIR` 等），按新机器实际情况修改
 3. 启动后端（Windows 注意加代理清理前缀或直接用 `start-dev.cmd`）
 
 **迁移到新机器还需（非 PG 数据）**：
@@ -231,9 +231,9 @@ GET /api/v1/market/search?query=茅台    # 搜索股票（market.stock_listing�
 GET /api/v1/market/financials/600519   # 财务指标(EPS/营收/ROE等；缓存未命中立即返回并在后台补采)
 ```
 
-> 行情/财务采集链：PG 缓存优先，未命中走 akshare 子进程（Tencent/Sina/Eastmoney），可配云端 MCP 兜底（`AKSHARE_CLOUD_MCP_URL`）。
+> 行情/财务采集链：PG 缓存优先，未命中走 akshare 子进程（新浪/Eastmoney；A 股历史日线统一走 `market/price_history.py`），可配云端 MCP 兜底（`AKSHARE_CLOUD_MCP_URL`）。
 > 行情/财务接口缓存未命中时立即返回空，由后台协程补采（财务接口带 24h 负缓存，无数据票不会反复触发子进程），稍后重查即可看到入库数据。
-> 数据新鲜度 `GET /api/v1/market/freshness?status=` 按响应 `health`（`ok|warn|stale|error`）过滤；当日更采集失败时记为 `error`，无任何记录时 summary `all_fresh=false`。
+> 数据新鲜度摘要见 `GET /api/v1/market/freshness/dashboard` 与系统聚合 `GET /api/v1/system/status`（调度 + 选股调度 + 新鲜度）；当日更采集失败时记为 `error`。
 > 比率与估值分位端点、`/market/info`、`/market/profile/*` 已随七次简化删除（2026-11-26）；数据覆盖矩阵 `/market/freshness/coverage` 已随 2026-12-22 下线删除。
 
 ---
@@ -450,7 +450,7 @@ docker pull pgvector/pgvector:pg16
 1. 「数据质量」卡片确认行情/财务覆盖无告警
 2. 预设模式：勾选预设（如 金融价值/深度价值）→ union → 触发运行
 3. 等待 ≤2 分钟（快照 + 财务补采 + 事实检查确定性判定，无 LLM 调用），查看报告与逐只结论
-4. 回测验证用脚本 `backend/tools/run_backtest_queue.py`（默认只读本地 PG，结果落 JSON；仅 `--pull-daily` 才需 `BACKTEST_MYSQL_URL`）
+4. 回测验证用脚本 `backend/tools/run_backtest_queue.py`（只读本地 PG，结果落 JSON；历史日线缺失用 `backend/tools/rebuild_price_table.py` 从新浪补建）
 
 ### Step 4 — 跟踪与行动
 

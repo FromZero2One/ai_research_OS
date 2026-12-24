@@ -1,4 +1,4 @@
-"""Tests for core.market_sync — the daily full-market A-share snapshot job."""
+"""Tests for pipeline.market_sync — the daily full-market A-share snapshot job."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ import types
 import pytest
 from sqlalchemy import select
 
-import core.market_sync as ms
-from core.market_sync import market_data_update
+import pipeline.market_sync as ms
 from market.models import DataFreshness, StockPrice
+from pipeline.market_sync import market_data_update
 
 # The snapshot fetch + index-date fetch hit Sina over HTTP — never in tests.
 pytestmark = pytest.mark.asyncio
@@ -93,7 +93,7 @@ async def _run_update(
     import contextlib
 
     fake = _FakeClient(f"{'x' * 10} 2026-11-30 {'y' * 10}")
-    # Patch the httpx name inside core.market_sync's namespace (not the
+    # Patch the httpx name inside pipeline.market_sync's namespace (not the
     # global httpx module) so no real HTTP can ever be attempted.
     monkeypatch.setattr(ms, "httpx", types.SimpleNamespace(AsyncClient=lambda **kwargs: fake))
     # 测试快照只有 1 行，默认最小行数阈值（生产 ~5000 只）放开到 1
@@ -578,7 +578,7 @@ async def test_snapshot_http_error_raises_after_retries(monkeypatch):
     async def _no_sleep(_):
         return None
 
-    monkeypatch.setattr(ms.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr("asyncio.sleep", _no_sleep)
     with pytest.raises(RuntimeError, match="failed after retries"):
         await ms._fetch_snapshot(_Client())
 

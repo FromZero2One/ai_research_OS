@@ -252,13 +252,14 @@ CLI tools：只保留运维必需脚本
 - 记录：2026-12-24 已完成；`rebuild_price_table.py` 因原来复用 `pull_daily_sina`，已内联票池解析/进度条函数避免悬空依赖；改动后端文件 ruff check + format --check 通过；`cd frontend && npm run build` 通过。
 
 ### 批次 2：合并重复入口（行为保持，中等风险）
-- [ ] **价格采集合并（最大项）**：在 `market` 下新增统一价格采集模块（新浪 raw + hfq + 流通股本），`price_service` 与 `market_sync` 改为调用同一实现；`backtest_data` 复用其取数解析；价格重建/同步脚本合并为 1 个入口。
-- [ ] **待确认**：删除旧外部 MySQL 链路（`BACKTEST_MYSQL_URL`、`pymysql`、`fetch_daily_from_mysql`、`parallel_daily_pull.py`、`pull_daily_verbose.py` 等）。
-- [ ] **Market 自动补采去重**：删除前端 `autoIngested` + `useIngestPrices` 自动调用，改为显式「刷新」按钮（后端 GET 已后台补采）。
-- [ ] **System 状态聚合**：后端新增 `GET /api/v1/system/status`（调度 + 选股调度 + 数据摘要），前端 System 单次请求；删去 `useHealth` 拼接用法。
-- [ ] **编排模块搬迁**：`core/{market_sync,financial_sync,screener_schedule,data_pipeline}.py` → `backend/pipeline/`，更新 `api/app.py` 与工具引用；`core` 只留基础设施。
-- [ ] **DI 收口**：删除 `core/interfaces.py` 单实现 Protocol，保留 `Container` 并统一路由获取方式（或反之，二选一）。
-- [ ] **freshness 收敛**：只保留 1 个摘要端点（供 System/状态使用），其余删除；service 内部方法按需精简。
+- [x] **价格采集合并（最大项）**：新增 `market/price_history.py`（新浪 raw + hfq + 流通股本唯一采集/解析/落库入口；`fetch_ticker_history` 供实时单票补采、`fetch_daily_from_sina` 供批量/重建）与 `market/price_snapshot.py`（日更快照采集与复权回填）；`price_service` 切到共享实现（并补 `PriceRepository.upsert` 写入 `outstanding_share`），`pipeline/market_sync` 只做编排，`backtest_data` 复用并 re-export，`rebuild_price_table` 直接调用共享入口；腾讯 A 股取数模板删除。
+- [x] **删除旧外部 MySQL 链路**（用户确认）：移除 `BACKTEST_MYSQL_URL`、`pymysql` 依赖（pyproject / uv.lock / .env.example）、`fetch_daily_from_mysql` / `_fetch_daily_sync` / URL 解析、`run_backtest_queue --pull-daily`；同步文档与测试（删除 MySQL 用例）。
+- [x] **Market 自动补采去重**：删除前端 `autoIngested` + 自动调用 `useIngestPrices`，改为 K 线图区显式「刷新行情」按钮（loading/可重试；后端 GET 仍后台补采）。
+- [x] **System 状态聚合**：新增 `core/system_routes.py` → `GET /api/v1/system/status`（调度 + 选股调度 + 数据新鲜度），前端 `useSystemStatus` 单次请求；删除 `useSchedulerStatus` 与 `useHealth` 残留；System 页展示调度/定时预设/新鲜度摘要。
+- [x] **编排模块搬迁**：`core/{market_sync,financial_sync,screener_schedule,data_pipeline}.py` → `backend/pipeline/`（git mv 保留历史）；更新 `api/app.py`、路由、工具与测试引用；`core` 只留基础设施。
+- [x] **DI 收口**：删除 `core/interfaces.py` 单实现 Protocol；`Container` 改用具体 service 类型，`screener/routes/runs.py` 与 `presets.py` 统一改走 `Depends(get_container)` + `container.session`。
+- [x] **freshness 收敛**：只保留 `/market/freshness/dashboard` 摘要端点（批次 1 已删其余端点）；service 内部查询方法保留（dashboard 依赖）。
+- 记录：2026-12-24 完成；后端改动文件 ruff check + format --check 通过；`cd frontend && npm run build` 通过（25.94s）；`python -c "import api.app, pipeline.*, market.price_history, market.price_snapshot, screener.backtest_data"` 导入通过；按约定未跑 pytest 与回测。
 
 ### 批次 3：清历史业务模型与接口（删/并需确认迁移）
 - [ ] `ScreenerJudgement`：删 `confidence`、`judging` 状态、前端「深判」展示；统一为「候选结果」；如需迁移先确认后执行。

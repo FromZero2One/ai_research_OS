@@ -9,10 +9,9 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.container import Container
-from core.database import get_container, get_db
+from core.database import get_container
 from core.exceptions import NotFoundError
 from screener.models import ScreenerJudgement, ScreenerRun
 from screener.periods import period_key
@@ -32,12 +31,14 @@ class TriggerParams(BaseModel):
 
 
 @router.get("/data-quality")
-async def data_quality(db: AsyncSession = Depends(get_db)):
+async def data_quality(container: Container = Depends(get_container)):
     """选股前置数据质量：最新财务期/指标覆盖、行情覆盖与告警。"""
     from sqlalchemy import func
     from sqlalchemy import select as sa_select
 
     from market.models import FinancialMetric, StockListing, StockPrice
+
+    db = container.session
 
     periods = (
         await db.execute(
@@ -159,8 +160,9 @@ async def trigger_run(
 
 
 @router.get("/runs")
-async def list_runs(db: AsyncSession = Depends(get_db)):
+async def list_runs(container: Container = Depends(get_container)):
     """运行历史（最新在前）。"""
+    db = container.session
     runs = (
         (await db.execute(select(ScreenerRun).order_by(ScreenerRun.created_at.desc()).limit(50)))
         .scalars()
@@ -185,8 +187,9 @@ async def list_runs(db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/runs/{run_id}")
-async def get_run(run_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
+async def get_run(run_id: uuid.UUID, container: Container = Depends(get_container)):
     """运行详情 + 深判结果列表。"""
+    db = container.session
     run = (
         await db.execute(select(ScreenerRun).where(ScreenerRun.id == run_id))
     ).scalar_one_or_none()
@@ -258,11 +261,12 @@ async def get_schedule():
 
 
 @router.post("/schedule/run", status_code=202)
-async def run_schedule_now(db: AsyncSession = Depends(get_db)):
+async def run_schedule_now(container: Container = Depends(get_container)):
     """立即运行定时选股：后台协程直跑（task_manager 退役）。已有进行中的运行 → 409。"""
     from core import background
-    from core.screener_schedule import scheduled_screener_update
+    from pipeline.screener_schedule import scheduled_screener_update
 
+    db = container.session
     active = (
         await db.execute(
             select(ScreenerRun).where(ScreenerRun.status.in_(ACTIVE_STATUSES)).limit(1)
@@ -275,10 +279,11 @@ async def run_schedule_now(db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/latest-report")
-async def get_latest_report(db: AsyncSession = Depends(get_db)):
+async def get_latest_report(container: Container = Depends(get_container)):
     """最近一次 completed run 的报告 markdown（前端直载；无则 404）。"""
     from pathlib import Path
 
+    db = container.session
     run = (
         await db.execute(
             select(ScreenerRun)
@@ -296,10 +301,11 @@ async def get_latest_report(db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/runs/{run_id}/report")
-async def get_report(run_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
+async def get_report(run_id: uuid.UUID, container: Container = Depends(get_container)):
     """报告 markdown 原文。"""
     from pathlib import Path
 
+    db = container.session
     run = (
         await db.execute(select(ScreenerRun).where(ScreenerRun.id == run_id))
     ).scalar_one_or_none()

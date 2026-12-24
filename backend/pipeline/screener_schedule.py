@@ -1,6 +1,6 @@
 """Scheduled screener run (daily pipeline stage / manual trigger).
 
-Default runs by the unified daily pipeline (core/data_pipeline.py, weekdays
+Default runs by the unified daily pipeline (pipeline/data_pipeline.py, weekdays
 18:00 after close, DAILY_PIPELINE_SCHEDULE) once market sync + financial
 refresh finish; it can also be called standalone or via the manual trigger
 POST /api/v1/scheduler/run/screener_schedule. Configure with:

@@ -1,29 +1,31 @@
-"""回测数据准备 — 日线灌库（新浪不复权价 + 后复权因子 + 流通股本）+ 财务按期补拉 + 基准指数。
+"""回测数据准备 — 财务按期补拉 + 基准指数 + 行情装载（历史日线采集见 market.price_history）。
 
 数据守则（spec 2026-10-23；2026-12-14 WP-C 改复权与股本口径）：
 - 新浪口径：close = 不复权真实成交价（估值/市值口径），adjusted_close = close ×
   当日生效 hfq 因子（收益口径），outstanding_share = 流通股本（流通 A 股口径）
-- 旧外部 MySQL 口径（qfq：close 即前复权价、无流通股本）为历史遗留，逐票重灌替换；
-  两种口径不可混用于同一轮回测，重灌须走 sync_daily_to_pg(purge_history=True)
-- 外部库有同票同日重复行 → 拉取侧去重
-- 本地灌库幂等（先删同 ticker 日期范围再插）
+- 历史日线采集/解析/落库统一在 market.price_history；本模块只负责回测侧装载与财务补拉
 - 历史财务按报告期调 ingest 的市场级拉取（SAVEPOINT 隔离单期失败）
-- 外部 MySQL 凭据仅存 settings.BACKTEST_MYSQL_URL；to_thread + connect_timeout
 """
 
 from __future__ import annotations
 
 import asyncio
 import datetime as dt
-from bisect import bisect_right
 from collections import defaultdict
-from collections.abc import Callable
-from typing import NamedTuple, Protocol
+from typing import NamedTuple
 
-from sqlalchemy import delete, insert, select, tuple_
+from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.logging import logger
+from market.price_history import (  # noqa: F401 — re-export for backtest callers/tests
+    PriceSink,
+    _as_float,
+    build_price_rows,
+    fetch_daily_from_sina,
+    sina_symbol,
+    sync_daily_to_pg,
+)
 from screener import backtest
 
 # 报告期 → (报告期截止日字符串, 披露完成截止日)
@@ -40,147 +42,6 @@ def _period_date_str(year: int, period: str) -> str:
     return f"{year}{_PERIOD_END[period]}"
 
 
-# ── 外部 MySQL 日线 ──────────────────────────────────────────────
-
-
-def _fetch_daily_sync(url: str, tickers: list[str], start: dt.date, end: dt.date) -> list[tuple]:
-    """同步拉取（线程池中执行）。SELECT 侧按日期范围过滤；重复行留待上层去重。"""
-    import pymysql
-
-    conn = pymysql.connect(
-        host=_parse_host(url),
-        user=_parse_user(url),
-        password=_parse_password(url),
-        database=_parse_db(url),
-        port=_parse_port(url),
-        connect_timeout=10,
-        read_timeout=120,
-    )
-    try:
-        with conn.cursor() as cur:
-            placeholders = ",".join(["%s"] * len(tickers))
-            cur.execute(
-                "SELECT symbol, date, open, close, high, low, volume "
-                f"FROM akshare.stock_history_daily_info_entity "
-                f"WHERE symbol IN ({placeholders}) AND date BETWEEN %s AND %s AND adjust = 'qfq'",
-                (*tickers, start, end),
-            )
-            return cur.fetchall()
-    finally:
-        conn.close()
-
-
-def _parse_component(url: str, pattern: str, default: str) -> str:
-    import re
-
-    m = re.search(pattern, url)
-    return m.group(1) if m else default
-
-
-def _parse_host(url: str) -> str:
-    return _parse_component(url, r"@([^:/?]+)", "127.0.0.1")
-
-
-def _parse_user(url: str) -> str:
-    return _parse_component(url, r"//([^:]+)", "root")
-
-
-def _parse_password(url: str) -> str:
-    return _parse_component(url, r":([^:@]+)@", "")
-
-
-def _parse_db(url: str) -> str:
-    return _parse_component(url, r"/(\w+)(\?|$)", "akshare")
-
-
-def _parse_port(url: str) -> int:
-    return int(_parse_component(url, r":(\d+)/", "3306"))
-
-
-async def fetch_daily_from_mysql(
-    db: AsyncSession, tickers: list[str], start: dt.date, end: dt.date
-) -> int:
-    """外部 MySQL 前复权日线 → 批量拉取并落库（500 只/批）。
-
-    内存占用：单批 ~500 票 × ~1200 行 ≈ 60 万行，可接受；本地表行数即
-    真实进度，中断可续（已落库的票跳过）。同票同日重复行去重；date 升序。
-    返回本次新落库的票数。BACKTEST_MYSQL_URL 为空 → raise RuntimeError。
-    """
-    from core.config import settings
-
-    if not settings.BACKTEST_MYSQL_URL:
-        raise RuntimeError("BACKTEST_MYSQL_URL 未配置，无法拉取历史日线")
-
-    # 断点续传：本地已有 5 年数据的票跳过
-    from sqlalchemy import func, select
-
-    from market.models import StockPrice
-
-    done = set(
-        (
-            await db.execute(
-                select(StockPrice.ticker)
-                .where(StockPrice.date >= start, StockPrice.date <= end)
-                .group_by(StockPrice.ticker)
-                .having(func.count() >= 200)  # 5 年 ~1200 交易日；<200 视为不完整重拉
-            )
-        )
-        .scalars()
-        .all()
-    )
-    pending = [t for t in tickers if t not in done]
-    logger.info(
-        "回测日线：共 %d 只，本地已有 %d 只，待拉取 %d 只", len(tickers), len(done), len(pending)
-    )
-
-    synced = 0
-    # 批量拉取：500 只/批，每批一个外部 MySQL 连接、一条 IN 查询
-    # （逐只拉取在 5000 只票池上是 5000 次连接+查询，外部公共库扛不住）。
-    # 落库仍按票分组去重灌入，每批提交一次：本地库即进度，崩溃不丢已完成批次。
-    batch_size = 500
-    total_batches = (len(pending) + batch_size - 1) // batch_size
-    for batch_idx in range(total_batches):
-        batch = pending[batch_idx * batch_size : (batch_idx + 1) * batch_size]
-        rows: list[tuple] = []
-        for attempt in range(3):
-            try:
-                rows = await asyncio.to_thread(
-                    _fetch_daily_sync, settings.BACKTEST_MYSQL_URL, batch, start, end
-                )
-                break
-            except Exception as e:  # noqa: BLE001 — 网络抖动重试（单批失败不应毁掉整个 run）
-                if attempt == 2:
-                    raise
-                logger.warning(
-                    "回测日线拉取重试 %d/3 批 %d: %s", attempt + 1, batch_idx + 1, str(e)[:120]
-                )
-                await asyncio.sleep(2 * (attempt + 1))
-        if rows:
-            by_ticker: dict[str, dict[dt.date, dict]] = {}
-            for symbol, date, open_, close, high, low, volume in rows:
-                bars = by_ticker.setdefault(symbol, {})
-                bars[date] = {
-                    "date": date,
-                    "open": open_,
-                    "close": close,
-                    "high": high,
-                    "low": low,
-                    "volume": volume,
-                }
-            daily = {t: [bars[d] for d in sorted(bars)] for t, bars in by_ticker.items() if bars}
-            await sync_daily_to_pg(db, daily)
-            synced += len(daily)
-        await db.commit()  # 每批立即提交：本地库即进度，崩溃不丢已完成部分
-        logger.info(
-            "回测日线批量拉取 批 %d/%d（%d 只，累计落库 %d 只）",
-            batch_idx + 1,
-            total_batches,
-            len(batch),
-            synced,
-        )
-    return synced
-
-
 _all_tickers_cache: list[str] | None = None
 
 
@@ -190,9 +51,9 @@ async def fetch_all_tickers(
     """全市场票池：本地 market.stock_prices 的 DISTINCT ticker，再按 pool.board_of 只留 A 股。
 
     2026-12-15 票池本地化：新价表（5222 只 / 2010 起）本身就是全市场全集，
-    DISTINCT 走 ticker 索引秒级返回；外部库 stock_name_entity 票池链路整体退役，
-    BACKTEST_MYSQL_URL 不再是回测的硬依赖。board_of 过滤与实盘同一套前缀口径，
-    北交所/新三板等非 A 前缀直接排除。start/end 仅为兼容旧调用方保留（不再用于取数）。
+    DISTINCT 走 ticker 索引秒级返回；历史日线统一由 market.price_history 采集。
+    board_of 过滤与实盘同一套前缀口径，北交所/新三板等非 A 前缀直接排除。
+    start/end 仅为兼容旧调用方保留（不再用于取数）。
     结果进程内缓存，避免每次回测重复查询。
     """
     from market.models import StockPrice
@@ -223,293 +84,6 @@ async def fetch_all_tickers(
         )
     logger.info("全市场票池：%d 只（本地价表 DISTINCT + board_of）", len(_all_tickers_cache))
     return _all_tickers_cache
-
-
-_INSERT_CHUNK = 1500  # asyncpg 单条语句最多 32767 个绑定参数，本表 10 列 → 每批不超过 1500 行
-
-
-async def sync_daily_to_pg(
-    db: AsyncSession, daily: dict[str, list[dict]], *, purge_history: bool = False
-) -> int:
-    """灌 market.stock_prices（幂等：同 ticker 先删再插）。返回写入行数。
-
-    用 Core 批量 INSERT 而不是逐个 ORM 对象：实测 ORM add_all + flush 会退化成「一行
-    一条 INSERT…RETURNING」，28k 行要十几分钟，全市场量级根本不可用。
-    默认只删本批日期区间内的行；purge_history=True 时删该票全部历史行——旧数据是
-    外部库前复权口径（close 即前复权价、无流通股本），与新浪口径（close 不复权 +
-    adjusted_close 后复权）语义不同，重灌时必须整票清掉，否则两种口径混存。
-    """
-    from uuid import uuid4
-
-    from market.models import StockPrice
-
-    total = 0
-    for ticker, bars in daily.items():
-        if not bars:
-            continue
-        stmt = delete(StockPrice).where(StockPrice.ticker == ticker)
-        if not purge_history:
-            dates = [b["date"] for b in bars]
-            stmt = stmt.where(StockPrice.date >= min(dates), StockPrice.date <= max(dates))
-        await db.execute(stmt)
-        payload = [
-            {
-                "id": uuid4(),  # 显式给主键：批量 INSERT 不走 ORM 的 Python 侧默认值
-                "ticker": ticker,
-                "date": b["date"],
-                "open": b.get("open"),
-                "high": b.get("high"),
-                "low": b.get("low"),
-                "close": b["close"],
-                "volume": b.get("volume"),
-                "adjusted_close": b.get("adjusted_close"),
-                "outstanding_share": b.get("outstanding_share"),
-            }
-            for b in bars
-        ]
-        for i in range(0, len(payload), _INSERT_CHUNK):
-            await db.execute(insert(StockPrice).values(payload[i : i + _INSERT_CHUNK]))
-        total += len(bars)
-    return total
-
-
-# ── 新浪日线（不复权价 + 后复权因子 + 流通股本）─────────────────────
-
-
-def sina_symbol(ticker: str) -> str:
-    """新浪代码：6 开头沪市加 sh，其余（0/3 开头的深市主板与创业板）加 sz。"""
-    return ("sh" if ticker.startswith("6") else "sz") + ticker
-
-
-def _as_date(value: object) -> dt.date | None:
-    """新浪日期是字符串（日线 'YYYY-MM-DD'、因子表带 00:00:00）→ date。"""
-    try:
-        return dt.date.fromisoformat(str(value)[:10])
-    except (TypeError, ValueError):
-        return None
-
-
-def _as_float(value: object) -> float | None:
-    """日线字段是 float64（缺失为 NaN）、因子字段是字符串 → float，NaN/非法值 None。"""
-    try:
-        f = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
-    return None if f != f else f
-
-
-def build_price_rows(raw_rows: list[dict], factor_rows: list[dict]) -> list[dict]:
-    """新浪不复权日线 + 后复权因子表 → 待灌库行（按日期升序）。
-
-    close 保留不复权真实成交价（估值口径），adjusted_close = close × 当日生效因子
-    （收益口径）。因子表按除权日给值且**除权日当日生效**（与 akshare 自带 hfq 序列
-    逐日比对：当日生效误差仅两位小数舍入 9.9e-4，次日生效差 7%），故取「因子日 ≤
-    当日」的最后一条前向填充；早于首个除权日一律用 1.0（新浪以 1900-01-01→1.0 行
-    作上市基准因子）。
-    丢弃日期不可解析、close 缺失或 ≤0、同票同日重复的行（非正价在下游不可用）。
-    """
-    factors: list[tuple[dt.date, float]] = []
-    for r in factor_rows:
-        fd = _as_date(r.get("date"))
-        f = _as_float(r.get("hfq_factor"))
-        if fd is not None and f is not None and f > 0:
-            factors.append((fd, f))
-    factors.sort()
-    factor_dates = [d for d, _ in factors]
-    seen: set[dt.date] = set()
-    rows: list[dict] = []
-    for r in raw_rows:
-        day = _as_date(r.get("date"))
-        close = _as_float(r.get("close"))
-        if day is None or close is None or close <= 0 or day in seen:
-            continue
-        seen.add(day)
-        idx = bisect_right(factor_dates, day) - 1
-        factor = factors[idx][1] if idx >= 0 else 1.0
-        rows.append(
-            {
-                "date": day,
-                "open": _as_float(r.get("open")),
-                "high": _as_float(r.get("high")),
-                "low": _as_float(r.get("low")),
-                "close": close,
-                "volume": _as_float(r.get("volume")),
-                "adjusted_close": round(close * factor, 6),
-                "outstanding_share": _as_float(r.get("outstanding_share")),
-            }
-        )
-    rows.sort(key=lambda row: row["date"])
-    return rows
-
-
-def _sina_child_code(symbols: list[str], start: dt.date, end: dt.date) -> str:
-    """拼子进程代码：批内串行取不复权日线 + 后复权因子，单票失败只记该票错误。
-
-    因子表接口不按请求日期过滤、整张返回，故它的 start 固定 1990 年以保证覆盖上市首日。
-    """
-    from market.akshare_executor import AKSHARE_PROLOGUE as _AKSHARE_PROLOGUE
-
-    start_str, end_str = format(start, "%Y%m%d"), format(end, "%Y%m%d")
-    return _AKSHARE_PROLOGUE + (
-        "import json\n"
-        "import akshare as ak\n"
-        f"SYMS = {symbols!r}\n"
-        f"START, END = {start_str!r}, {end_str!r}\n"
-        "out = {}\n"
-        "for sym in SYMS:\n"
-        "    try:\n"
-        "        raw = ak.stock_zh_a_daily(symbol=sym, start_date=START, end_date=END,\n"
-        "                                  adjust='')\n"
-        "        fac = ak.stock_zh_a_daily(symbol=sym, start_date='19900101',\n"
-        "                                  end_date=END, adjust='hfq-factor')\n"
-        "        out[sym] = {'bars': raw.to_dict('records'),\n"
-        "                    'factors': fac.to_dict('records')}\n"
-        "    except Exception as e:\n"
-        "        out[sym] = {'err': str(e)[:150]}\n"
-        "print('__R__:' + json.dumps(out, ensure_ascii=False, default=str))\n"
-    )
-
-
-def _fetch_sina_batch_sync(
-    symbols: list[str], start: dt.date, end: dt.date, timeout: int = 1800
-) -> dict[str, dict]:
-    """一个子进程串行拉一批票（进程启动 ~2s 摊到整批；backend venv 内无 akshare）。"""
-    from market.akshare_executor import run_akshare_payload
-
-    res = run_akshare_payload(_sina_child_code(symbols, start, end), timeout=timeout)
-    if not isinstance(res, dict):
-        raise RuntimeError(f"新浪日线子进程无有效返回：{str(res)[:150]}")
-    return res
-
-
-class PriceSink(Protocol):
-    """落库出口的最小契约；staging 版由 screener/price_staging.StagingSink 实现。
-
-    抽这个契约是因为整表重建要在一张没有索引的空表上用 COPY 灌数，落库方式与生产路径
-    （AsyncSession + 先删后插）完全不同，而取数、复权、重试、进度这些逻辑两边一模一样。
-    """
-
-    async def already_loaded(self) -> set[str]: ...
-
-    async def write_batch(self, daily: dict[str, list[dict]]) -> int: ...
-
-    async def commit(self) -> None: ...
-
-
-async def _pg_done_tickers(db: AsyncSession, start: dt.date, end: dt.date) -> set[str]:
-    """生产表的断点续传判据：区间内已有 ≥200 根**带 adjusted_close** 的票视为已完成。
-
-    旧外部库灌的行该列为空，因此不会被误判为已完成。
-    """
-    from sqlalchemy import func
-
-    from market.models import StockPrice
-
-    return set(
-        (
-            await db.execute(
-                select(StockPrice.ticker)
-                .where(
-                    StockPrice.date >= start,
-                    StockPrice.date <= end,
-                    StockPrice.adjusted_close.isnot(None),
-                )
-                .group_by(StockPrice.ticker)
-                .having(func.count() >= 200)
-            )
-        )
-        .scalars()
-        .all()
-    )
-
-
-async def fetch_daily_from_sina(
-    db: AsyncSession | None,
-    tickers: list[str],
-    start: dt.date,
-    end: dt.date,
-    *,
-    batch_size: int = 25,
-    child_timeout: int = 1800,
-    purge_history: bool = False,
-    on_progress: Callable[[int, int, int], None] | None = None,
-    sink: PriceSink | None = None,
-) -> dict[str, int]:
-    """新浪日线 → market.stock_prices（close 不复权 / adjusted_close 后复权 / 流通股本）。
-
-    断点续传：区间内已有 ≥200 根**带 adjusted_close** 的票跳过——旧外部库灌的行该列
-    为空，不会被误判为已完成。每批一个子进程、一次提交（本地库即进度，崩溃不丢已完成批次）。
-    purge_history=True 时按票清空全部历史行再插：旧行是前复权口径，与本次的不复权口径
-    不能混存。返回 {ticker: 落库行数}，失败或区间内无数据的票不在返回中。
-
-    传 sink 时落库与断点续传判据全部交给 sink（整表重建走 staging 空表 + COPY），
-    此时 db 可以不给；不传 sink 时行为与原来完全一致（db 必给）。
-    """
-    if sink is not None:
-        done = await sink.already_loaded()
-    else:
-        if db is None:
-            raise RuntimeError("落生产表要传 db，落 staging 要传 sink，二者必给其一")
-        done = await _pg_done_tickers(db, start, end)
-    pending = [t for t in tickers if t not in done]
-    logger.info(
-        "新浪日线：共 %d 只，已完成 %d 只，待拉取 %d 只", len(tickers), len(done), len(pending)
-    )
-
-    out: dict[str, int] = {}
-    total_batches = (len(pending) + batch_size - 1) // batch_size
-    for batch_idx in range(total_batches):
-        batch = pending[batch_idx * batch_size : (batch_idx + 1) * batch_size]
-        sym_of = {sina_symbol(t): t for t in batch}
-        payload: dict[str, dict] | None = None
-        for attempt in range(3):
-            try:
-                payload = await asyncio.to_thread(
-                    _fetch_sina_batch_sync, list(sym_of), start, end, child_timeout
-                )
-                break
-            except Exception as e:  # noqa: BLE001 — 网络抖动重试（单批失败不应毁掉整轮）
-                if attempt == 2:
-                    logger.error(
-                        "新浪日线批 %d/%d 失败放弃: %s", batch_idx + 1, total_batches, str(e)[:150]
-                    )
-                else:
-                    logger.warning(
-                        "新浪日线重试 %d/3 批 %d: %s", attempt + 1, batch_idx + 1, str(e)[:150]
-                    )
-                    await asyncio.sleep(2 * (attempt + 1))
-        if not payload:
-            continue
-        daily: dict[str, list[dict]] = {}
-        for sym, res in payload.items():
-            ticker = sym_of.get(sym, sym[2:])
-            if res.get("err"):
-                logger.warning("新浪日线 %s 拉取失败跳过: %s", ticker, res["err"])
-                continue
-            bars = build_price_rows(res.get("bars") or [], res.get("factors") or [])
-            if bars:
-                daily[ticker] = bars
-            else:
-                logger.info("新浪日线 %s 区间内无可用数据", ticker)
-        if sink is not None:
-            n_rows = await sink.write_batch(daily)
-            await sink.commit()
-        else:
-            n_rows = await sync_daily_to_pg(db, daily, purge_history=purge_history)
-            await db.commit()
-        for ticker, bars in daily.items():
-            out[ticker] = len(bars)
-        if on_progress:
-            on_progress(batch_idx + 1, total_batches, len(daily))
-        logger.info(
-            "新浪日线 批 %d/%d（本批 %d 只 / %d 行，累计落库 %d 只）",
-            batch_idx + 1,
-            total_batches,
-            len(daily),
-            n_rows,
-            len(out),
-        )
-    return out
 
 
 # ── 历史财务按期补拉 ─────────────────────────────────────────────
@@ -775,7 +349,6 @@ async def fetch_index_daily(start: dt.date, end: dt.date) -> list[dict]:
     H00300 = 价格指数 + 成分股分红再投资，是"若持有该指数基金"的正确对照。
     回测与 outcomes 前瞻跟踪共用本函数，一并受益。
     """
-    import asyncio
 
     from market.akshare_executor import AKSHARE_PROLOGUE, run_akshare_payload
 

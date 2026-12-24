@@ -19,20 +19,16 @@ from typing import TYPE_CHECKING
 from sqlalchemy.ext.asyncio import AsyncSession
 
 if TYPE_CHECKING:
+    from market.service.financial_service import FinancialService
     from market.service.freshness_service import FreshnessService
+    from market.service.price_service import PriceService
+    from market.service.search_service import SearchService
+    from screener.service import ScreenerService
 
-from core.interfaces import (
-    FinancialService as FinancialServiceProtocol,
-)
-from core.interfaces import (
-    PriceService as PriceServiceProtocol,
-)
-from core.interfaces import (
-    ScreenerService as ScreenerServiceProtocol,
-)
-from core.interfaces import (
-    SearchService as SearchServiceProtocol,
-)
+    PriceServiceProtocol = PriceService
+    FinancialServiceProtocol = FinancialService
+    SearchServiceProtocol = SearchService
+    ScreenerServiceProtocol = ScreenerService
 
 
 class Container:

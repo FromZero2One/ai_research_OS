@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed } from 'vue'
 import { useFinancialMetrics, useIngestPrices, useMarketPrices, useStockSearch } from '@/stores/api'
 import FinancialBars from '@/components/FinancialBars.vue'
 import StockChart from '@/components/StockChart.vue'
@@ -8,7 +8,6 @@ import StockSearch from '@/components/StockSearch.vue'
 const tickerRef = ref('000002')
 const period = ref<'daily' | 'weekly' | 'monthly'>('daily')
 const tickerNames = ref<Record<string, string>>({})
-const autoIngested = ref<Set<string>>(new Set())
 const ingestPrices = useIngestPrices()
 const { data: nameData } = useStockSearch(computed(() => tickerRef.value))
 
@@ -17,16 +16,11 @@ const { data: finData } = useFinancialMetrics(tickerRef)
 
 const prices = computed(() => priceData.value?.prices || [])
 const financials = computed(() => finData.value?.metrics || [])
+const isIngesting = computed(() => ingestPrices.isPending.value)
 
-const dataLoaded = computed(() => !isPending.value && priceData.value !== undefined)
-
-watch([dataLoaded, tickerRef], () => {
-  if (!dataLoaded.value || !tickerRef.value || autoIngested.value.has(tickerRef.value)) return
-  if (prices.value.length === 0) {
-    autoIngested.value = new Set(autoIngested.value).add(tickerRef.value)
-    ingestPrices.mutate(tickerRef.value)
-  }
-})
+function refreshPrices() {
+  if (tickerRef.value) ingestPrices.mutate(tickerRef.value)
+}
 
 const activeName = computed(() => {
   const known = tickerNames.value[tickerRef.value]
@@ -99,9 +93,15 @@ function onStockSelect(item: { symbol: string; name: string }) {
     </div>
 
     <el-card shadow="never" class="chart-card">
-      <div class="flex items-center justify-between mb-3"><span class="text-sm text-secondary">{{ tickerRef }} · K 线图</span><span class="text-xs text-secondary">{{ isPending ? '加载中...' : chartPrices.length > 0 ? `${chartPrices.length}条 ✅` : '暂无数据' }}</span></div>
+      <div class="flex items-center justify-between mb-3">
+        <span class="text-sm text-secondary">{{ tickerRef }} · K 线图</span>
+        <div class="flex items-center gap-2">
+          <span class="text-xs text-secondary">{{ isPending ? '加载中...' : chartPrices.length > 0 ? `${chartPrices.length}条 ✅` : '暂无数据' }}</span>
+          <el-button size="small" :loading="isIngesting" @click="refreshPrices">刷新行情</el-button>
+        </div>
+      </div>
       <StockChart v-if="chartPrices.length > 0" :key="`${tickerRef}-${period}`" :prices="chartPrices" :height="420" :show-volume="true" />
-      <div v-else class="chart-empty"><div v-if="isPending">加载中...</div><div v-else>暂无数据 — 请尝试点公司页的「↻ 刷新」拉取行情</div></div>
+      <div v-else class="chart-empty"><div v-if="isPending">加载中...</div><div v-else>暂无数据 — 点击「刷新行情」拉取</div></div>
     </el-card>
 
     <el-row :gutter="16">

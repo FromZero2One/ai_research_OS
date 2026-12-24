@@ -9,6 +9,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core.market_sync import market_data_update  # noqa: E402
+from pipeline.market_sync import market_data_update  # noqa: E402
 
 print(json.dumps(asyncio.run(market_data_update()), ensure_ascii=False))

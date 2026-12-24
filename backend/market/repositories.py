@@ -58,6 +58,7 @@ class PriceRepository(DomainRepository[StockPrice]):
                 "close": e.close,
                 "volume": e.volume,
                 "adjusted_close": e.adjusted_close,
+                "outstanding_share": e.outstanding_share,
             }
             for e in by_date.values()
         ]

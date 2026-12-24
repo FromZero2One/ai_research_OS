@@ -2,7 +2,8 @@
 
 Data sources (2-layer fallback):
   1. PostgreSQL cache (already ingested data)
-  2. Local akshare subprocess (Tencent/Sina)
+  2. Local akshare subprocess (A-shares: market.price_history 新浪 raw+hfq+流通股本；
+     HK: sina hk daily)
   3. Cloud MCP (configurable via AKSHARE_CLOUD_MCP_URL)
 """
 
@@ -57,26 +58,6 @@ _AKSHARE_PRICE_CODE_HK = (
     '                "low": float(row["low"]) if row["low"] == row["low"] else None,\n'
     '                "close": float(row["close"]) if row["close"] == row["close"] else None,\n'
     '                "volume": float(row.get("volume", 0) or 0)})\n'
-    '        print("__R__:" + json.dumps(rows, ensure_ascii=False))\n'
-    "except Exception as e:\n"
-    '    print("__E__:" + str(e), file=sys.stderr)\n'
-)
-
-
-_AKSHARE_PRICE_CODE_A = (
-    "import json, os, sys\nimport akshare as ak\ntry:\n"
-    '    ticker = os.environ["AKSHARE_TICKER"]\n'
-    '    symbol = ("sh" if ticker.startswith("6") else "sz") + ticker\n'
-    '    df = ak.stock_zh_a_hist_tx(symbol=symbol, start_date="19000101", end_date="20500101")\n'
-    '    if df is None or df.empty:\n        print("__R__:[]")\n'
-    "    else:\n        rows = []\n"
-    "        for _, row in df.iterrows():\n"
-    '            rows.append({"date": str(row["date"])[:10],\n'
-    '                "open": float(row["open"]) if row["open"] == row["open"] else None,\n'
-    '                "high": float(row["high"]) if row["high"] == row["high"] else None,\n'
-    '                "low": float(row["low"]) if row["low"] == row["low"] else None,\n'
-    '                "close": float(row["close"]) if row["close"] == row["close"] else None,\n'
-    '                "volume": float(row.get("amount", 0) or 0)})\n'
     '        print("__R__:" + json.dumps(rows, ensure_ascii=False))\n'
     "except Exception as e:\n"
     '    print("__E__:" + str(e), file=sys.stderr)\n'
@@ -205,9 +186,9 @@ class PriceService:
                     ticker,
                 )
                 return rows_local, []
-            warnings.append("Layer 1 (Tencent/Sina): returned no data")
+            warnings.append("Layer 1 (Sina): returned no data")
         except Exception as e:
-            msg = f"Layer 1 (Tencent/Sina): {e}"
+            msg = f"Layer 1 (Sina): {e}"
             warnings.append(msg)
             logger.warning("  [akshare] %s", msg)
 
@@ -231,18 +212,22 @@ class PriceService:
         return [], warnings
 
     async def _fetch_akshare_local(self, ticker: str) -> list[dict]:
-        """Layer 1: run akshare locally via Tencent (A) or Sina (HK) data source."""
+        """Layer 1: local akshare — A-shares 共用 market.price_history（新浪 raw+hfq+流通股本），
+        HK 走新浪港股日线。返回行含 date/open/high/low/close/volume（A 股另含复权价与流通股本）。
+        """
         import asyncio as _asyncio
         import json as _json
 
         is_hk = ticker.strip().isdigit() and len(ticker.strip()) in (4, 5)
 
-        if is_hk:
-            code = _AKSHARE_PRICE_CODE_HK
-        else:
-            code = _AKSHARE_PRICE_CODE_A
+        if not is_hk:
+            from market.price_history import fetch_ticker_history
 
-        stdout = await _asyncio.to_thread(run_akshare, code, build_akshare_env(ticker))
+            return await fetch_ticker_history(ticker)
+
+        stdout = await _asyncio.to_thread(
+            run_akshare, _AKSHARE_PRICE_CODE_HK, build_akshare_env(ticker)
+        )
         if not stdout:
             return []
         for line in stdout.splitlines():

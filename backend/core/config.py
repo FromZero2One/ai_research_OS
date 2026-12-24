@@ -35,9 +35,7 @@ class Settings(BaseSettings):
     AKSHARE_MCP_DIR: str = "/home/wsm/codes/akshare_mcp"
     # Optional cloud MCP endpoint (fallback layer). Empty disables the layer.
     AKSHARE_CLOUD_MCP_URL: str = ""
-    # Backtest: external read-only MySQL for historical qfq daily bars
-    # (mysql+pymysql://user:pass@host:3306/db). Empty disables the source.
-    BACKTEST_MYSQL_URL: str = ""
+    # Backtest: 交易成本与无风险利率（费率/年化）
     BACKTEST_COMMISSION_RATE: float = 0.0003  # 单边佣金 万三
     BACKTEST_STAMP_DUTY_RATE: float = 0.0005  # 卖出印花税 0.05%
     BACKTEST_SLIPPAGE_RATE: float = 0.001  # 单边滑点 0.1%

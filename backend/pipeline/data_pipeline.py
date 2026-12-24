@@ -10,9 +10,9 @@ data_type=``prices`` / ``financials``）：成功 ``ok`` + record_count，
 
 from __future__ import annotations
 
-from core.financial_sync import financial_data_update
-from core.market_sync import market_data_update
-from core.screener_schedule import scheduled_screener_update
+from pipeline.financial_sync import financial_data_update
+from pipeline.market_sync import market_data_update
+from pipeline.screener_schedule import scheduled_screener_update
 
 
 async def run_daily_pipeline() -> dict:

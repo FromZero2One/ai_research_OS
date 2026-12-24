@@ -56,7 +56,7 @@ flowchart TD
 | 后端 | Python 3.14（pyproject ≥3.12）+ FastAPI + SQLAlchemy 2.0 (async) + Pydantic v2 + Alembic |
 | 前端 | Vue 3.5 + Vite + TypeScript + Element Plus + TanStack Vue Query + ECharts |
 | 存储 | PostgreSQL 16（多 schema）+ Redis :6380（缓存） |
-| 数据源 | akshare 子进程直连（A股：Sina 日线/快照、Eastmoney 财务/分红、Tencent 退市票重建）；回测默认只读本地 PG，`--pull-daily` 才用外部 MySQL |
+| 数据源 | akshare 子进程直连（A股：新浪日线/快照、Eastmoney 财务/分红；历史日线统一入口 `market/price_history.py`）；回测只读本地 PG |
 | AI | **无 LLM、无 embedding、无向量库（已全部退役）** |
 
 ### 2.2 依赖规则
@@ -91,11 +91,10 @@ core（地基，无业务语义）
 | `background.py` | 进程内后台协程 `spawn_bg`（fire-and-forget，强引用防 GC）——选股触发与财务接口缓存 miss 补采的统一后台执行路径 |
 | `event_log.py` | `core.event_log` 只写审计（never update/delete），记录 screener.triggered/completed/failed |
 | `event_service.py` | EventLogger 写入（查询/清理 API 已随七次简化删除） |
-| `data_pipeline.py` | 统一日更管道：行情日更 → 财务刷新 → freshness → 定时选股（行情失败/跳过则中止，异常交调度审计） |
-| `financial_sync.py` / `market_sync.py` | 定时数据采集（SAVEPOINT 隔离）；写市场级 `data_freshness`（`__MARKET__` / `prices`、`financials`）；行情日更含快照清洗、最小行数校验、同日重跑 ON CONFLICT 纠错，ticker 前缀过滤走索引 |
-| `screener_schedule.py` | 定时选股（管道阶段/可独立调用，默认跑 financial,value；失败仅 logger.error，无推送） |
 | `adapters/` | cache（Redis）；embedding / reranker / vector_store / pdf_parser 已随三模块下线删除（2026-12-22） |
 | `proxy_cleanup.py` | 启动前剥离代理环境变量（否则 httpx 打不通本地服务） |
+
+> 应用编排层已从 `core/` 拆出到 `pipeline/`：`data_pipeline.py`（统一日更管道：行情→财务→freshness→定时选股，行情失败/跳过中止，异常交调度审计）、`financial_sync.py` / `market_sync.py`（定时采集 + 市场级 freshness + 快照清洗/最小行数/同日纠错）、`screener_schedule.py`（定时选股，默认 financial,value）。`market/price_history.py` 是历史日线（新浪 raw+hfq+流通股本）唯一采集/解析/落库入口，`price_service`、`backtest_data`、`rebuild_price_table` 共用。
 
 ## 4. Screener 模块（核心）
 
@@ -136,7 +135,7 @@ POST /api/v1/screener/runs（mode 必须为 presets）
 ### 4.2 回测（脚本化，非链路）
 
 - `tools/run_backtest_queue.py` 直调 `backtest.py` 纯函数，结果落 `screener/reports/backtest-{preset}-{date}.json`
-- 数据默认只读本地 PG（`market.stock_prices`：`close` 不复权 / `adjusted_close` 后复权 / `outstanding_share` 流通股本；13.8M 行 / 5,279 只，含 57 只退市票）；`--pull-daily` 才可选外部 MySQL
+- 数据只读本地 PG（`market.stock_prices`：`close` 不复权 / `adjusted_close` 后复权 / `outstanding_share` 流通股本；13.8M 行 / 5,279 只，含 57 只退市票）；缺失时用 `tools/rebuild_price_table.py` 从新浪补建
 - 口径（2026-12-14~16 修复）：调仓日 = 法定披露截止日后首个交易日（无未来函数）；估值用不复权价、收益结算用后复权价；总市值 = 收盘 × 总股本（由当期 `net_income/eps` 反推，PIT 无前视），流通市值 = 收盘 × 当日流通股本；基准 H00300 全收益
 - 选股前卫生过滤（与实盘同口径）：停牌 / 低换手(<0.05%) / 小市值(<10亿) / 上市不满 1 年 / 已退市；行业按申万历史分类（`stock_industry_history`，按调仓日取当时行业）
 - 起始日闸门 2010-09-01（新浪日线仅近 16 年）；复权覆盖率闸门 90%；已计佣金/印花税/滑点
@@ -180,11 +179,11 @@ POST /api/v1/screener/runs（mode 必须为 presets）
 
 - 全市场快照：新浪 `Market_Center` 分页（东财风控应对）；日更写 OHLCV + 用 `settlement` 精确回填 `adjusted_close` + 从 `nmc/trade` 反推 `outstanding_share`；请求 `raise_for_status()`、字段 `_as_float` 清洗、最小行数校验（<1000 行判 `incomplete_snapshot` 跳过并记 freshness error）、同日重跑 `ON CONFLICT DO UPDATE` 纠正旧 bar 后重算复权
 - 批量写：财务/行情入库走 `INSERT ... ON CONFLICT DO UPDATE`（依赖 2026-12-23 S3 唯一约束），回测财务按 `(fiscal_year, fiscal_period)` 批量查询、`outcomes_backfill` 批量删写；报告期口径统一 `backtest.pick_financial_period`（4-30 平票取年报），`FinancialRepository.get_for_ticker` 按逻辑期间顺序排序
-- 历史日线：新浪 `stock_zh_a_daily`（不复权 + hfq 因子 + 流通股本），整表重建走 `screener/price_staging.py` + `tools/rebuild_price_table.py`；57 只退市票用腾讯 `stock_zh_a_hist_tx` 重建；`price_staging.py` 索引清单与迁移同步
+- 历史日线：统一入口 `market/price_history.py`（新浪 `stock_zh_a_daily`：不复权 + hfq 因子 + 流通股本；实时单票补采/批量补漏/整表重建共用）；整表重建走 `screener/price_staging.py` + `tools/rebuild_price_table.py`
 - 财务三表：业绩/资产负债/现金流（市场级一次调用，~5000 只/期）
 - 指标元数据、依赖与分类统一由 `screener/registry.py` 注册（种子、快照字段、派生集合、数据质量覆盖均从它派生）
 - 采集执行器：全仓唯一 akshare 子进程入口 `market/akshare_executor.py`（`run_akshare` 返回 stdout/None，`run_akshare_payload` 解析 `__R__:` JSON 并失败抛 `RuntimeError`；`AKSHARE_PROLOGUE` 反风控头），`screener/ingest.py` 与 `backtest_data.py` 共用，不再有第二套 `subprocess.run`
-- 数据保鲜：全市场日更/财务刷新写 `data_freshness`（`ticker=__MARKET__`，`data_type=prices|financials`；成功 `ok` + record_count，失败 `error` + error_message）；查询接口 `status` 过滤按响应 `health`（`ok|warn|stale|error`），看板不截断并统计 `error`，无记录时 `all_fresh=false`
+- 数据保鲜：全市场日更/财务刷新写 `data_freshness`（`ticker=__MARKET__`，`data_type=prices|financials`；成功 `ok` + record_count，失败 `error` + error_message）；摘要查询 `GET /api/v1/market/freshness/dashboard` 与系统聚合 `GET /api/v1/system/status`（调度+选股+新鲜度一次返回）
 - 财务单只补采：接口缓存 miss 经 `spawn_bg` 后台补采（独立 session，24h 负缓存防重复触发），请求立即返回空并记 freshness `error`（失败时）
 - 行业：申万一级为主 + `stock_industry_history`（申万分类历史，按计入日期）；新浪补缺
 - 上市/退市日期：沪深交易所名录（`stock_listing`）

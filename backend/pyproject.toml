@@ -16,7 +16,6 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0",
     "asyncpg>=0.29",
     "psycopg2-binary>=2.9",  # price_staging / scripts 同步写库
-    "pymysql>=1.1",  # backtest_data 外部 MySQL 只读源
     "alembic>=1.13",
 
     # Scheduling

@@ -1,211 +1,23 @@
-"""backtest_data 单测 — 外部 MySQL 拉取去重、新浪复权口径合成与新列灌库、财务按期补拉。"""
+"""backtest_data 单测 — 新浪复权口径合成与新列灌库、财务按期补拉。"""
 
 from __future__ import annotations
 
 import datetime as dt
-from typing import Any
 
 import pytest
 from sqlalchemy import delete as sqla_delete
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from market import price_history as ph
 from market.models import FinancialMetric, StockPrice
 from screener import backtest_data as bd
 from screener.backtest_data import (
     build_price_rows,
     ensure_financial_periods,
-    fetch_daily_from_mysql,
     fetch_daily_from_sina,
     sync_daily_to_pg,
 )
-
-
-class FakeCursor:
-    """预置行查询 fake（含同票同日重复行）。"""
-
-    def __init__(self, rows: list[tuple]):
-        self.rows = rows
-        self.executed: list[tuple] = []
-
-    def execute(self, sql: str, params: tuple | None = None) -> None:
-        self.executed.append((sql, params))
-
-    def fetchall(self) -> list[tuple]:
-        return self.rows
-
-    def close(self) -> None:
-        pass
-
-    def __enter__(self) -> FakeCursor:
-        return self
-
-    def __exit__(self, *exc: Any) -> None:
-        self.close()
-
-
-class FakeConn:
-    def __init__(self, cursor: FakeCursor):
-        self._cursor = cursor
-
-    def cursor(self, **kw: Any) -> FakeCursor:
-        return self._cursor
-
-    def close(self) -> None:
-        pass
-
-
-async def _noop_sleep(seconds: float) -> None:
-    return None
-
-
-SPOT_ROWS = [
-    # symbol, date, open, close, high, low, volume — 含一条重复行
-    ("600519", dt.date(2021, 1, 4), 1800.0, 1806.75, 1810.0, 1795.0, 406318.0),
-    ("600519", dt.date(2021, 1, 4), 1800.0, 1806.75, 1810.0, 1795.0, 406318.0),  # 重复
-    ("600519", dt.date(2021, 1, 5), 1860.0, 1869.2, 1875.0, 1855.0, 129647.0),
-    ("300750", dt.date(2021, 1, 4), 350.0, 355.0, 360.0, 348.0, 90000.0),
-]
-
-
-def _patch_pymysql(monkeypatch, rows: list[tuple]) -> FakeCursor:
-    cursor = FakeCursor(rows)
-    fake_mod = type("M", (), {})()
-    fake_mod.connect = lambda **kw: FakeConn(cursor)
-    monkeypatch.setitem(__import__("sys").modules, "pymysql", fake_mod)
-    return cursor
-
-
-class TestFetchDailyFromMysql:
-    async def test_fetch_one_sync_one(self, test_session: AsyncSession, monkeypatch):
-        """批量拉取：一批票一次查询、复用一个连接，拉完即灌，返回落库票数。"""
-        from sqlalchemy import select
-
-        import screener.backtest_data as bd
-        from core.config import settings
-        from market.models import StockPrice
-
-        monkeypatch.setattr(
-            settings, "BACKTEST_MYSQL_URL", "mysql+pymysql://u:p@fakehost:3306/akshare"
-        )
-        calls: list[list[str]] = []
-
-        def _fake_sync(url, tickers, start, end):
-            calls.append(list(tickers))
-            rows = []
-            for t in tickers:
-                if t == "600519":
-                    rows.append(("600519", dt.date(2021, 1, 4), 1.0, 2.0, 3.0, 0.5, 10.0))
-            return rows
-
-        monkeypatch.setattr(bd, "_fetch_daily_sync", _fake_sync)
-        n = await fetch_daily_from_mysql(
-            test_session, ["600519", "300750", "000001"], dt.date(2021, 1, 1), dt.date(2021, 1, 31)
-        )
-        # 一批（<500 只）只调用一次，且传入的是整批票
-        assert calls == [["600519", "300750", "000001"]]
-        assert n == 1
-        rows = (
-            (await test_session.execute(select(StockPrice).where(StockPrice.ticker == "600519")))
-            .scalars()
-            .all()
-        )
-        assert len(rows) == 1 and rows[0].close == 2.0
-
-    async def test_batching_over_500(self, test_session: AsyncSession, monkeypatch):
-        """超 500 只按 500 一批分批查询。"""
-        import screener.backtest_data as bd
-        from core.config import settings
-
-        monkeypatch.setattr(
-            settings, "BACKTEST_MYSQL_URL", "mysql+pymysql://u:p@fakehost:3306/akshare"
-        )
-        calls: list[list[str]] = []
-
-        def _fake_sync(url, tickers, start, end):
-            calls.append(list(tickers))
-            return []
-
-        monkeypatch.setattr(bd, "_fetch_daily_sync", _fake_sync)
-        tickers = [f"{600000 + i:06d}" for i in range(1201)]
-        n = await fetch_daily_from_mysql(
-            test_session, tickers, dt.date(2021, 1, 1), dt.date(2021, 1, 31)
-        )
-        assert len(calls) == 3  # 500 + 500 + 201
-        assert len(calls[0]) == 500 and len(calls[2]) == 201
-        assert n == 0
-
-    async def test_resumes_skipping_synced_tickers(self, test_session: AsyncSession, monkeypatch):
-        """断点续传：本地已有完整数据（≥200 根）的票不再拉取。"""
-        import screener.backtest_data as bd
-        from core.config import settings
-        from market.models import StockPrice
-
-        start = dt.date(2021, 1, 1)
-        end = dt.date(2021, 12, 31)
-        monkeypatch.setattr(
-            settings, "BACKTEST_MYSQL_URL", "mysql+pymysql://u:p@fakehost:3306/akshare"
-        )
-        # 预置 600519 窗口内 210 个不同交易日（视为完整）
-        test_session.add_all(
-            StockPrice(
-                ticker="600519",
-                date=start + dt.timedelta(days=i),
-                open=1,
-                close=1,
-                high=1,
-                low=1,
-                volume=1,
-            )
-            for i in range(210)
-        )
-        await test_session.flush()
-        calls: list[list[str]] = []
-
-        def _fake_sync(url, tickers, start, end):
-            calls.append(list(tickers))
-            return []
-
-        monkeypatch.setattr(bd, "_fetch_daily_sync", _fake_sync)
-        n = await fetch_daily_from_mysql(test_session, ["600519", "300750"], start, end)
-        assert calls == [["300750"]]  # 600519 被跳过
-        assert n == 0
-
-    async def test_retry_on_transient_failure(self, test_session: AsyncSession, monkeypatch):
-        """网络抖动重试：前两次抛错、第三次成功 → 最终拿到数据。"""
-        import screener.backtest_data as bd
-        from core.config import settings
-
-        monkeypatch.setattr(
-            settings, "BACKTEST_MYSQL_URL", "mysql+pymysql://u:p@fakehost:3306/akshare"
-        )
-        calls = {"n": 0}
-
-        def _flaky(url, tickers, start, end):
-            calls["n"] += 1
-            if calls["n"] < 3:
-                raise RuntimeError("(2003, timed out)")
-            return [("600519", dt.date(2021, 1, 4), 1.0, 2.0, 3.0, 0.5, 10.0)]
-
-        monkeypatch.setattr(bd, "_fetch_daily_sync", _flaky)
-        monkeypatch.setattr(bd.asyncio, "sleep", _noop_sleep)
-        n = await fetch_daily_from_mysql(
-            test_session, ["600519"], dt.date(2021, 1, 1), dt.date(2021, 1, 31)
-        )
-        assert calls["n"] == 3
-        assert n == 1
-
-    async def test_empty_result(self, test_session: AsyncSession, monkeypatch):
-        from core.config import settings
-
-        monkeypatch.setattr(
-            settings, "BACKTEST_MYSQL_URL", "mysql+pymysql://u:p@fakehost:3306/akshare"
-        )
-        _patch_pymysql(monkeypatch, [])
-        n = await fetch_daily_from_mysql(
-            test_session, ["600519"], dt.date(2021, 1, 1), dt.date(2021, 1, 31)
-        )
-        assert n == 0
 
 
 class TestSyncDailyToPg:
@@ -655,7 +467,7 @@ class TestFetchDailyFromSina:
             calls.append(list(symbols))
             return {k: v for k, v in payload.items() if k in symbols}
 
-        monkeypatch.setattr(bd, "_fetch_sina_batch_sync", _fake)
+        monkeypatch.setattr(ph, "_fetch_sina_batch_sync", _fake)
         out = await fetch_daily_from_sina(
             test_session,
             ["601288", "601988"],
@@ -704,7 +516,7 @@ class TestFetchDailyFromSina:
             called.extend(symbols)
             return {}
 
-        monkeypatch.setattr(bd, "_fetch_sina_batch_sync", _fake)
+        monkeypatch.setattr(ph, "_fetch_sina_batch_sync", _fake)
         await fetch_daily_from_sina(
             test_session,
             ["600000", "600001", "600002"],

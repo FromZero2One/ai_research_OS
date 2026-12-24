@@ -124,10 +124,28 @@ export function useIngestPrices() {
 }
 
 // ── System ──
-export function useSchedulerStatus() {
-  return useQuery<{ running?: boolean; jobs?: any[] }>({
-    queryKey: ['scheduler-status'],
-    queryFn: () => fetchApi('/scheduler/status'),
+export interface SystemStatus {
+  scheduler: {
+    running?: boolean
+    jobs?: { id: string; next_run: string | null; trigger: string }[]
+    last_results?: Record<string, any>
+  }
+  screener: {
+    schedule: string
+    presets: string[]
+    job: { id: string; next_run: string | null; trigger: string } | null
+  }
+  freshness: Record<string, {
+    count: number
+    newest_checked_at: string | null
+    newest_age_hours: number | null
+    oldest_age_hours: number | null
+  }>
+}
+export function useSystemStatus() {
+  return useQuery<SystemStatus>({
+    queryKey: ['system-status'],
+    queryFn: () => fetchApi('/system/status'),
     refetchInterval: 30_000,
   })
 }
@@ -182,11 +200,11 @@ export function useScreenerSchedule() {
 }
 export function useRunScreenerSchedule() {
   const qc = useQueryClient()
-  return useMutation<{ status: string; task_id: string; task_key: string }, Error, void>({
+  return useMutation<{ status: string }, Error, void>({
     mutationFn: () => fetchApi('/screener/schedule/run', { method: 'POST' }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['screener-runs'] })
-      qc.invalidateQueries({ queryKey: ['scheduler-status'] })
+      qc.invalidateQueries({ queryKey: ['system-status'] })
     },
   })
 }

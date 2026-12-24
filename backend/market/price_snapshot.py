@@ -1,9 +1,6 @@
-"""Scheduled job: daily market data synchronization (market-wide A-share snapshot).
+"""全市场 A 股日快照采集与复权回填（market 层，供日更管道调用）。
 
-每天一次全市场快照（新浪 Market_Center，~5,400 只）→ 批量 upsert 当日 OHLCV。
-不再逐只拉全历史（那样 5,000 只会跑十几小时），也不依赖 Company.is_active
-（之前只刷新 8 只种子美股，导致 A 股行情永不更新）。
-
+每天一次全市场快照（新浪 Market_Center，~5,400 只）→ 当日 OHLCV 数据与复权回填。
 快照只给不复权收盘价，写完必须回填 adjusted_close：全表复权口径是 2026-12-14
 整表重灌换来的，右端只要几天没复权值，回测结算价就无处取数（见 _backfill_adjusted_close）。
 """
@@ -15,13 +12,10 @@ import datetime as dt
 import re
 
 import httpx
-from sqlalchemy import and_, func, or_, select, text
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy import and_, or_, text
 
-from core.database import managed_session
 from core.logging import logger
 from market.models import StockPrice
-from market.service.shared import MARKET_FRESHNESS_TICKER, record_freshness
 
 _HEADERS = {
     "User-Agent": (
@@ -43,6 +37,11 @@ _MIN_SNAPSHOT_ROWS = 1000
 # 科创板/创业板的日常涨跌幅上限是 ±20%，超过 21% 基本只可能是除权除息。
 # 阈值以内的普通波动照补因子，阈值以外的宁缺毋错留 NULL。
 _EX_EVENT_TOL = 0.21
+
+# 除息日精确复权的 settlement 差异阈值：新浪昨收保留 3 位小数、日线收盘 2 位，
+# 非除权日两者可能有 ±0.005 的舍入差；差异小于 0.5% 视为舍入噪声，不走精确公式，
+# 避免每天累积 0.05% 的因子漂移。真实分红/送转除权日的差异远大于 0.5%。
+_SETTLEMENT_EPS = 0.005
 
 # 当日复权收盘 = 当日不复权收盘 × 该票最近一个已知的复权比值（adjusted_close / close）。
 # 后复权因子只在除权除息日变，非除权日这个外推就是精确解；阈值内的行照补，超阈值的
@@ -170,12 +169,6 @@ def _as_float(value) -> float | None:
     return None if f != f else f
 
 
-# 除息日精确复权的 settlement 差异阈值：新浪昨收保留 3 位小数、日线收盘 2 位，
-# 非除权日两者可能有 ±0.005 的舍入差；差异小于 0.5% 视为舍入噪声，不走精确公式，
-# 避免每天累积 0.05% 的因子漂移。真实分红/送转除权日的差异远大于 0.5%。
-_SETTLEMENT_EPS = 0.005
-
-
 async def _backfill_adjusted_close(
     session, target: dt.date, settlements: dict[str, float | None] | None = None
 ) -> int:
@@ -263,118 +256,3 @@ async def _backfill_adjusted_close(
             ", ".join(sample),
         )
     return filled
-
-
-async def _record_market_freshness(
-    status: str, *, record_count: int | None = None, error_message: str | None = None
-) -> None:
-    """写市场级 freshness（ticker=__MARKET__，data_type=prices）；写入失败只告警。"""
-    try:
-        async with managed_session() as session:
-            await record_freshness(
-                session,
-                MARKET_FRESHNESS_TICKER,
-                "prices",
-                record_count=record_count,
-                status=status,
-                error_message=error_message,
-            )
-    except Exception as e:  # noqa: BLE001 — freshness 写入失败不掩盖主流程
-        logger.warning("Market data update: 写入 freshness 失败: %s", e)
-
-
-async def market_data_update() -> dict:
-    """全市场 A 股日更：一次快照 → 批量 upsert 最近交易日的 OHLCV。
-
-    幂等：(ticker, date) 唯一约束 + ON CONFLICT DO UPDATE（同日重跑可纠正旧值）。
-    非交易日/数据已最新（target < latest）→ 直接跳过，不制造假 bar；
-    target == latest 时仍重抓快照，以便同日重跑修正错误 bar。
-    完成后写市场级 ``data_freshness``（``__MARKET__`` / ``prices``）：
-    成功 ``ok`` + 行数，已最新 ``ok`` + 0，跳过/异常 ``error`` + 原因。
-
-    「已最新」判断只看 A 股票、且只看 <= 目标日的 bar：库里可能有
-    非A股历史票（如遗留美股）或外部灌入的未来日期脏 bar（如 2099），
-    全表 max(date) 会被它们顶掉导致日更永远跳过（历史故障根因）。
-    """
-    try:
-        async with managed_session() as session:
-            today = dt.date.today()
-            latest = (
-                await session.execute(
-                    select(func.max(StockPrice.date)).where(
-                        _a_share_ticker_filter(),
-                        StockPrice.date <= today,
-                    )
-                )
-            ).scalar()
-
-        async with httpx.AsyncClient(headers=_HEADERS, timeout=20, trust_env=False) as client:
-            target = await _latest_trading_date(client)
-            if target is None:
-                logger.warning("Market data update: 无法获取最近交易日，跳过")
-                await _record_market_freshness("error", error_message="no_trading_date")
-                return {"status": "skipped", "reason": "no_trading_date"}
-            if latest is not None and target < latest:
-                logger.info(
-                    "Market data update: 最近交易日 %s 已覆盖（本地最新 %s），跳过",
-                    target,
-                    latest,
-                )
-                await _record_market_freshness("ok", record_count=0)
-                return {"status": "up_to_date", "date": str(target), "rows": 0}
-            rows = await _fetch_snapshot(client)
-
-        if not rows:
-            logger.warning("Market data update: 快照为空，跳过")
-            await _record_market_freshness("error", error_message="empty_snapshot")
-            return {"status": "skipped", "reason": "empty_snapshot", "date": str(target)}
-        if len(rows) < _MIN_SNAPSHOT_ROWS:
-            reason = f"incomplete_snapshot: {len(rows)} rows"
-            logger.warning("Market data update: 快照行数异常（%s），跳过", reason)
-            await _record_market_freshness("error", error_message=reason)
-            return {
-                "status": "skipped",
-                "reason": "incomplete_snapshot",
-                "date": str(target),
-                "rows": len(rows),
-            }
-
-        settlements = {row["ticker"]: row.pop("_settlement", None) for row in rows}
-        payload = [{**row, "date": target, "adjusted_close": None} for row in rows]
-        async with managed_session() as session:
-            stmt = pg_insert(StockPrice).values(payload)
-            stmt = stmt.on_conflict_do_update(
-                index_elements=["ticker", "date"],
-                set_={
-                    "open": stmt.excluded.open,
-                    "high": stmt.excluded.high,
-                    "low": stmt.excluded.low,
-                    "close": stmt.excluded.close,
-                    "volume": stmt.excluded.volume,
-                    "outstanding_share": stmt.excluded.outstanding_share,
-                    "adjusted_close": None,  # 重算：交给下方回填
-                },
-            )
-            await session.execute(stmt)
-            filled = await _backfill_adjusted_close(session, target, settlements)
-            await record_freshness(
-                session,
-                MARKET_FRESHNESS_TICKER,
-                "prices",
-                record_count=len(payload),
-                status="ok",
-            )
-            await session.commit()
-
-        logger.info(
-            "Market data update: %s 批量写入 %d 只（复权回填 %d 只）", target, len(payload), filled
-        )
-        return {
-            "status": "ok",
-            "date": str(target),
-            "rows": len(payload),
-            "adjusted_filled": filled,
-        }
-    except Exception as e:
-        await _record_market_freshness("error", error_message=str(e)[:300])
-        raise

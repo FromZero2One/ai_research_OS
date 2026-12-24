@@ -42,6 +42,7 @@ from core.exceptions import (
 )
 from core.logging import configure_logging, logger
 from core.scheduler_routes import router as scheduler_router
+from core.system_routes import router as system_router
 from market.routes.financial_routes import router as market_financial_router
 from market.routes.freshness_routes import router as market_freshness_router
 from market.routes.price_routes import router as market_price_router
@@ -75,11 +76,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
 
     # Start scheduler
     if settings.SCHEDULER_ENABLED:
-        from core.data_pipeline import run_daily_pipeline
-        from core.financial_sync import financial_data_update
-        from core.market_sync import market_data_update
         from core.scheduler import register_job, start_scheduler
-        from core.screener_schedule import scheduled_screener_update
+        from pipeline.data_pipeline import run_daily_pipeline
+        from pipeline.financial_sync import financial_data_update
+        from pipeline.market_sync import market_data_update
+        from pipeline.screener_schedule import scheduled_screener_update
 
         register_job("daily_pipeline", run_daily_pipeline)
         # 子步骤保留手动入口：POST /api/v1/scheduler/run/{job_name}
@@ -215,6 +216,7 @@ def create_app() -> FastAPI:
     app.include_router(market_search_router, prefix="/api/v1")
     app.include_router(market_freshness_router, prefix="/api/v1")
     app.include_router(scheduler_router, prefix="/api/v1")
+    app.include_router(system_router, prefix="/api/v1")
     app.include_router(screener_router, prefix="/api/v1")
 
     return app

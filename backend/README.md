@@ -44,7 +44,7 @@ Market（数字唯一事实源） → Screener（确定性筛选）
 
 估值与质量指标由 `screener/valuation.py` 即时派生：PE/PS 优先 TTM（上年年报 + 本期累计 − 上年同期；历史期缺失回退单期年化；0.0 为有效值不当缺失），PB = 市值 / (总资产−总负债)；盈利质量 = TTM 经营现金流/净利润、TTM 经营现金流/营收、应计比率；PEG = PE / 净利同比，FCF 收益率 = FCFF / 总市值。F10 主要指标另提供 ROIC、利息保障倍数、现金比率、FCFF、现金流/营业利润、实际税率、有息负债率。历史期可用 `tools/backfill_financial_periods.py` 回补。报告期口径统一到 `backtest.pick_financial_period`（含 4-30 平票取年报）：实时补采的 `_latest_report_date` 与回测同口径，`FinancialRepository.get_for_ticker` 按逻辑期间顺序（Q1→Q2/半年度→Q3→Q4→年报）而非字符串排序。回测财务加载按 `(fiscal_year, fiscal_period)` 批量查询分组，缺失期一次聚合查询；`outcomes_backfill` 基准指数按最早 finished 一次拉取、到期 outcome 批量删除 + 批量写入。
 
-行情日更（`core/market_sync.py`）与财务刷新（`core/financial_sync.py`）由统一日更管道 `core/data_pipeline.py` 在工作日 18:00（`DAILY_PIPELINE_SCHEDULE`）按序执行，各自写市场级 `data_freshness`（`ticker=__MARKET__`，`data_type=prices` / `financials`；成功 `ok` + 条数，失败 `error` + 原因）。行情日更健壮性（2026-12-23 S3）：行情/指数请求 `raise_for_status()`，快照字段统一 `_as_float` 清洗并跳过非法/非正收盘，空快照或行数低于 `_MIN_SNAPSHOT_ROWS`（1000）判 `incomplete_snapshot` 并写 freshness `error`；`target == latest` 时仍重抓（同日重跑用 `ON CONFLICT DO UPDATE` 纠正旧 bar，`adjusted_close` 置空后重算回填）；A 股 ticker 过滤改为可走 btree 索引的 `0/3/6` 前缀区间。财务接口缓存 miss 改为经 `spawn_bg` 后台补采并立即返回空（独立 `managed_session`；无数据/失败记 24h 负缓存，异常落 freshness `error`），不再在 HTTP 请求内阻塞等待 akshare 子进程。数据新鲜度 `GET /market/freshness?status=` 按响应 `health`（`ok|warn|stale|error`；库内 `status=error` 归 `error`）过滤，`limit=None` 不截断（看板/陈旧清单用），看板 counts 含 `error` 并在无记录时 `all_fresh=false`。
+行情日更（`pipeline/market_sync.py`）与财务刷新（`pipeline/financial_sync.py`）由统一日更管道 `pipeline/data_pipeline.py` 在工作日 18:00（`DAILY_PIPELINE_SCHEDULE`）按序执行，各自写市场级 `data_freshness`（`ticker=__MARKET__`，`data_type=prices` / `financials`；成功 `ok` + 条数，失败 `error` + 原因）。行情日更健壮性（2026-12-23 S3）：行情/指数请求 `raise_for_status()`，快照字段统一 `_as_float` 清洗并跳过非法/非正收盘，空快照或行数低于 `_MIN_SNAPSHOT_ROWS`（1000）判 `incomplete_snapshot` 并写 freshness `error`；`target == latest` 时仍重抓（同日重跑用 `ON CONFLICT DO UPDATE` 纠正旧 bar，`adjusted_close` 置空后重算回填）；A 股 ticker 过滤改为可走 btree 索引的 `0/3/6` 前缀区间。财务接口缓存 miss 改为经 `spawn_bg` 后台补采并立即返回空（独立 `managed_session`；无数据/失败记 24h 负缓存，异常落 freshness `error`），不再在 HTTP 请求内阻塞等待 akshare 子进程。数据新鲜度查询仅保留 `GET /market/freshness/dashboard` 摘要端点（其余端点已收敛），系统页通过 `GET /system/status` 一次获取调度/选股/新鲜度摘要。
 
 股票池入口统一做风险卫生过滤：ST/*ST/退市、停牌/无行情、换手率低于 `SCREENER_MIN_TURNOVER`、总市值低于 `SCREENER_MIN_MARKET_CAP`；报告附「股票池卫生过滤」统计。
 
@@ -60,13 +60,13 @@ Market（数字唯一事实源） → Screener（确定性筛选）
 
 ### 预设回测（脚本直调纯函数，落 JSON）
 
-2026-11-25 回测去框架化：`backtest_service.py`（状态机+任务队列）、`backtest_report.py` 已删除，无 API/UI/任务；运行入口为脚本 `tools/run_backtest_queue.py`——直调 `screener/backtest.py` 纯函数 + `screener/backtest_data.py` 拉数，结果写 `screener/reports/backtest-{preset}-{date}.json`（summary/yearly/holdings 字段），不再创建 task/run 行。默认只读本地 PG（`--pull-daily` 才可选外部 MySQL）。2026-12-14~16 口径修复：不复权估值/后复权结算、总市值=收盘×总股本（`net_income/eps` 反推）、流通市值=收盘×流通股本、基准 H00300 全收益、起始日闸门 2010-09-01、覆盖率闸门 90%、选股前卫生过滤（停牌/低换手/小市值/次新/退市）、行业按申万历史分类取当时行业。口径与数据层说明见 `screener/backtest.py` 与报告免责声明。**2026-12-02 起加权口径为封顶等权**（`capped_equal_weights`：单票 ≤10%，票数 <10 时超限部分以现金持有）；结果 JSON 附 `meta`（权重口径、往返成本约 +0.28%、年限局限、幸存者偏差）。
+2026-11-25 回测去框架化：`backtest_service.py`（状态机+任务队列）、`backtest_report.py` 已删除，无 API/UI/任务；运行入口为脚本 `tools/run_backtest_queue.py`——直调 `screener/backtest.py` 纯函数 + `screener/backtest_data.py` 拉数（历史日线采集统一在 `market/price_history.py`），结果写 `screener/reports/backtest-{preset}-{date}.json`（summary/yearly/holdings 字段），不再创建 task/run 行。只读本地 PG；旧外部 MySQL 链路已删除。2026-12-14~16 口径修复：不复权估值/后复权结算、总市值=收盘×总股本（`net_income/eps` 反推）、流通市值=收盘×流通股本、基准 H00300 全收益、起始日闸门 2010-09-01、覆盖率闸门 90%、选股前卫生过滤（停牌/低换手/小市值/次新/退市）、行业按申万历史分类取当时行业。口径与数据层说明见 `screener/backtest.py` 与报告免责声明。**2026-12-02 起加权口径为封顶等权**（`capped_equal_weights`：单票 ≤10%，票数 <10 时超限部分以现金持有）；结果 JSON 附 `meta`（权重口径、往返成本约 +0.28%、年限局限、幸存者偏差）。
 
 **首份有效成绩**（2026-10-25，3 年 / 9 个季度调仓期 / 基准 CSI300 CAGR +6.39%）：高成长 +23.84%（超额 +17.45%）、金融价值 +16.01%（超额 +9.61%、Sharpe 0.90）、周期反转 +2.65%、深度价值 -1.31%、核心资产 -8.37%、GARP -16.37%。全部 6 套均无空仓期。
 
 ### 定时筛选（2026-10-24；日报/Webhook 已删除）
 
-`core/screener_schedule.py` 作为统一日更管道（`core/data_pipeline.py::run_daily_pipeline`，工作日 18:00，`DAILY_PIPELINE_SCHEDULE`）的最终阶段，在行情日更与财务刷新完成后按 `SCREENER_SCHEDULE_PRESETS`（默认 `financial,value`，2026-11-26 起）依次运行预设；已有进行中的 run 时跳过；函数保留可独立调用。变化日报与失败告警 Webhook 已随三次简化删除；报告尾部改为「较上一轮」轮次对比。
+`pipeline/screener_schedule.py` 作为统一日更管道（`pipeline/data_pipeline.py::run_daily_pipeline`，工作日 18:00，`DAILY_PIPELINE_SCHEDULE`）的最终阶段，在行情日更与财务刷新完成后按 `SCREENER_SCHEDULE_PRESETS`（默认 `financial,value`，2026-11-26 起）依次运行预设；已有进行中的 run 时跳过；函数保留可独立调用。变化日报与失败告警 Webhook 已随三次简化删除；报告尾部改为「较上一轮」轮次对比。
 
 **调度状态与手动运行（2026-10-24）**：`GET /api/v1/screener/schedule` 返回 cron、定时预设、下次运行时间（`job` 指向管道任务 `daily_pipeline`）；`POST /api/v1/screener/schedule/run` 后台执行一轮定时选股（不阻塞 HTTP，重复提交返回 409）。前端选股页「定时任务」卡片展示这些信息并提供「立即运行定时选股」。调度配置本身仍来自环境变量（`DAILY_PIPELINE_SCHEDULE` / `SCREENER_SCHEDULE_PRESETS`），UI 只读。
 
@@ -187,7 +187,6 @@ PYTHONPATH=. alembic current / history                 # 查看
 | | `BACKTEST_STAMP_DUTY_RATE` | 0.0005（卖出） | — |
 | | `BACKTEST_SLIPPAGE_RATE` | 0.001（单边千一） | — |
 | | `BACKTEST_RISK_FREE_RATE` | 0.02（年化） | — |
-| | `BACKTEST_MYSQL_URL` | 留空（仅 `--pull-daily` 可选） | — |
 | 选股 | `SCREENER_MIN_TURNOVER` | 0.05（%） | — |
 | | `SCREENER_MIN_MARKET_CAP` | 1e9（元） | — |
 | | `SCREENER_MAX_PER_INDUSTRY` | 8（单行业候选上限） | — |

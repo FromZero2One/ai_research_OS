@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core import financial_sync
+from pipeline import financial_sync
 
 
 @pytest.fixture
