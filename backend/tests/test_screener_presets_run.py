@@ -40,10 +40,9 @@ def screener_env(monkeypatch):
 async def _builtin_ids(db: AsyncSession, tags: list[str]) -> list:
     """按 style_tag 取内置预设 ID。
 
-    v4-T5：failed 预设（core/growth/garp）种子默认禁用。管线测试仍需用
-    它们的规则验证运行逻辑，这里临时激活（仅测试库行内，不回写种子）；
-    trigger_run 的禁用拦截由 test_screener_presets_api.py 的
-    test_trigger_inactive_preset_422 单独覆盖。
+    质量价值 GARP 种子默认禁用（v9 证据重裁 failed）。管线测试仍需用
+    它的规则验证运行逻辑，这里临时激活（仅测试库行内，不回写种子）；
+    trigger_run 的禁用拦截另行覆盖。
     """
     rows = (
         (

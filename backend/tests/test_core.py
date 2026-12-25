@@ -101,8 +101,7 @@ class TestScreenerScheduleFailure:
             await db.execute(delete(ScreenerRun))
             await db.commit()
 
-        # v4-T5：core 预设已禁用，调度按 is_active 过滤会 skipped——
-        # 失败路径测试改用仍启用的 value（深度价值）
+        # 定时选股失败路径测试使用仍启用的 value（深度价值）
         monkeypatch.setattr(settings, "SCREENER_SCHEDULE_PRESETS", "value")
 
         async def boom(db, payload, enqueue=False):

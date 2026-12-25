@@ -54,7 +54,7 @@ def test_union_report_annotates_presets():
     """union 模式：推荐表加"命中预设"列，候选注明命中组合。"""
     report = build_report(RUN_PRESETS, [J_UNION], RUN_PRESETS["criteria_text"], [])
     assert "| 代码 | 名称 | 行业 | 现价 | 总市值 | 命中预设 |" in report
-    assert "核心资产【failed】 + 质量价值 GARP【failed】" in report
+    assert "核心资产【neutral】 + 质量价值 GARP【failed】" in report
     assert "酿酒行业" in report
 
 
@@ -92,7 +92,7 @@ def test_preset_report_includes_per_stock_reasons():
     report = build_report(RUN_PRESETS, [J_UNION], RUN_PRESETS["criteria_text"], [])
     assert "### 贵州茅台（600519）" in report
     assert "- ROE 高" in report
-    assert "- 命中：核心资产【failed】 + 质量价值 GARP【failed】（2 个）" in report
+    assert "- 命中：核心资产【neutral】 + 质量价值 GARP【failed】（2 个）" in report
 
 
 def test_insufficient_judgement_counted_in_matching_stats():
@@ -111,17 +111,48 @@ def test_insufficient_judgement_counted_in_matching_stats():
     assert "本次判定未返回标准命中明细" not in report
 
 
-def test_financial_presets_evidence_not_misleading():
-    """三套金融预设不再写「+11.45% 稳定跑赢」，降级 neutral 且保持可选。"""
+V9_GRADES = {
+    "核心资产": "neutral",
+    "高成长": "verified",
+    "深度价值": "verified",
+    "质量价值 GARP": "failed",
+    "周期反转": "neutral",
+    "金融价值": "verified",
+    "银行价值": "verified",
+    "保险价值": "neutral",
+}
+
+
+def test_preset_evidence_v9_adjudication():
+    """v9 三窗口证据重裁：grade 与 is_active 按规则联动，note 不再沿用旧 5 年口径。"""
     from screener.seeds import BUILTIN_PRESETS, PRESET_EVIDENCE
 
-    for name in ("金融价值", "银行价值", "保险价值"):
+    assert set(PRESET_EVIDENCE) == set(V9_GRADES)
+    by_name = {p["name"]: p for p in BUILTIN_PRESETS}
+    for name, expected_grade in V9_GRADES.items():
         ev = PRESET_EVIDENCE[name]
-        assert ev["grade"] == "neutral", name
-        assert "11.45" not in ev["note"], name
-        assert "跑赢" not in ev["note"], name
-        preset = next(p for p in BUILTIN_PRESETS if p["name"] == name)
-        assert preset.get("is_active", True) is True, name
+        assert ev["grade"] == expected_grade, name
+        assert "5年超额" not in ev["note"], name
+        if expected_grade == "verified":
+            assert "稳定跑赢基准" in ev["note"], name
+        elif expected_grade == "failed":
+            assert "回测失效" in ev["note"], name
+        else:
+            assert "中性" in ev["note"], name
+        preset = by_name[name]
+        assert preset.get("is_active", True) is (expected_grade != "failed"), name
+
+
+def test_default_schedule_presets_v9():
+    """v9 裁决：默认定时预设 financial,value，且引用的预设均为启用状态。"""
+    from core.config import settings
+    from screener.seeds import BUILTIN_PRESETS
+
+    tags = {t.strip() for t in settings.SCREENER_SCHEDULE_PRESETS.split(",") if t.strip()}
+    assert tags == {"financial", "value"}
+    by_tag = {p["style_tag"]: p for p in BUILTIN_PRESETS}
+    for tag in tags:
+        assert by_tag[tag].get("is_active", True) is True, tag
 
 
 def test_criterion_prefixes_normalized_and_merged():

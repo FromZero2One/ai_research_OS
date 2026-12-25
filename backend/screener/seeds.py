@@ -19,10 +19,10 @@ _EX = "exclude"  # 缺数据 → 排除（保守默认）
 BUILTIN_PRESETS: list[dict] = [
     {
         "name": "核心资产",
-        "evidence": {"grade": "failed", "note": "5年超额 -10.36%，回测失效"},
-        # 价值观纪律（v4-T5）：回测证伪的预设默认禁用——前端灰态可见但不可选，
-        # trigger_run 服务端拦截（422）。恢复验证需手动改库或临时改此处。
-        "is_active": False,
+        "evidence": {
+            "grade": "neutral",
+            "note": "三窗口超额 -1.03% / +0.77% / -2.05%，方向不一致（中性）",
+        },
         "description": "巴菲特式：高 ROE、高净利率、真金白银盈利、低杠杆、大市值",
         "style_tag": "core",
         "quant_rules": [
@@ -38,8 +38,10 @@ BUILTIN_PRESETS: list[dict] = [
     },
     {
         "name": "高成长",
-        "evidence": {"grade": "failed", "note": "5年超额 -2.34%，回测失效"},
-        "is_active": False,
+        "evidence": {
+            "grade": "verified",
+            "note": "三窗口超额 +2.44% / +7.25% / +4.77%，稳定跑赢基准",
+        },
         "description": "费雪式：营收与净利润双高增长的中大市值成长股，配合定性赛道判断",
         "style_tag": "growth",
         "quant_rules": [
@@ -56,7 +58,10 @@ BUILTIN_PRESETS: list[dict] = [
     },
     {
         "name": "深度价值",
-        "evidence": {"grade": "verified", "note": "5年超额 +10.16%，稳定跑赢基准"},
+        "evidence": {
+            "grade": "verified",
+            "note": "三窗口超额 +6.34% / +5.22% / +3.08%，稳定跑赢基准",
+        },
         "description": "格雷厄姆式：低负债、流动比率充裕、现金流为正、估值便宜的大市值股",
         "style_tag": "value",
         "quant_rules": [
@@ -103,7 +108,12 @@ BUILTIN_PRESETS: list[dict] = [
     },
     {
         "name": "质量价值 GARP",
-        "evidence": {"grade": "failed", "note": "5年超额 -19.05%，回测失效"},
+        "evidence": {
+            "grade": "failed",
+            "note": "三窗口超额 -2.71% / -1.40% / -5.51%，回测失效",
+        },
+        # 价值观纪律（v9 证据重裁）：三窗口全负（failed）才默认禁用——前端灰态
+        # 可见但不可选，trigger_run 服务端拦截（422）。恢复验证需手动改库或临时改此处。
         "is_active": False,
         "description": "芒格式：质量与估值兼顾，要求盈利持续性、护城河、股东回报与合理估值",
         "style_tag": "garp",
@@ -144,7 +154,10 @@ BUILTIN_PRESETS: list[dict] = [
     },
     {
         "name": "周期反转",
-        "evidence": {"grade": "neutral", "note": "5年超额 +3.69%，前后表现中性"},
+        "evidence": {
+            "grade": "neutral",
+            "note": "三窗口超额 +0.70% / +0.05% / -0.52%，方向不一致（中性）",
+        },
         "description": "逆向：周期底部的大市值低负债龙头，市净率处于低位，赌困境反转",
         "style_tag": "cycle",
         "quant_rules": [
@@ -157,7 +170,10 @@ BUILTIN_PRESETS: list[dict] = [
     },
     {
         "name": "金融价值",
-        "evidence": {"grade": "neutral", "note": "口径修正后超额约 +0.6%，未达已验证标准"},
+        "evidence": {
+            "grade": "verified",
+            "note": "三窗口超额 +5.69% / +4.42% / +3.84%，稳定跑赢基准",
+        },
         "description": (
             "银行/保险/券商专属：低 PB、低 PE、盈利稳定的金融龙头"
             "（不使用流动比率/毛利率等工业口径）"
@@ -184,7 +200,10 @@ BUILTIN_PRESETS: list[dict] = [
     },
     {
         "name": "银行价值",
-        "evidence": {"grade": "neutral", "note": "口径修正后超额约 +2.6%，未达已验证标准"},
+        "evidence": {
+            "grade": "verified",
+            "note": "三窗口超额 +1.91% / +3.98% / +2.86%，稳定跑赢基准",
+        },
         "description": "银行专属：低 PB/PE、不良率可控、资本充足的大型银行",
         "style_tag": "bank",
         "quant_rules": [
@@ -200,7 +219,10 @@ BUILTIN_PRESETS: list[dict] = [
     },
     {
         "name": "保险价值",
-        "evidence": {"grade": "neutral", "note": "口径修正后超额约 +1.1%，未达已验证标准"},
+        "evidence": {
+            "grade": "neutral",
+            "note": "三窗口超额 -0.40% / +1.76% / -0.95%，方向不一致（中性）",
+        },
         "description": "保险专属：低估值、盈利稳定、偿付能力充足的大型险企",
         "style_tag": "insurance",
         "quant_rules": [
@@ -282,5 +304,5 @@ def insert_builtin_seeds(conn: sa.Connection) -> None:
     )
 
 
-# 预设名 → 回测证据（报告标注用；静态元数据，2026-10-25 回测补验结论）
+# 预设名 → 回测证据（报告标注用；静态元数据，2026-12-25 v9 三窗口重裁结论）
 PRESET_EVIDENCE: dict[str, dict] = {p["name"]: p["evidence"] for p in BUILTIN_PRESETS}
