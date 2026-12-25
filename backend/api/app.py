@@ -29,6 +29,7 @@ from sqlalchemy import text
 # models are imported explicitly here; core.event_log reaches Base.metadata
 # via transitive imports — the test suite's create_all verifies the set is
 # complete. Keep the explicit list in sync with alembic/env.py.
+import collect.models  # noqa: F401
 import market.models  # noqa: F401
 import screener.models  # noqa: F401
 from collect.routes import router as collect_router
@@ -69,6 +70,22 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
     except Exception as e:
         logger.error("Database not available at startup (health will report degraded): %s", e)
 
+    # 启动恢复：收敛上次进程遗留的活跃选股 run 与采集 run（失败不阻断启动）
+    try:
+        from collect import runner as collect_runner
+        from screener.recovery import recover_interrupted_runs
+
+        failed = await recover_interrupted_runs()
+        interrupted = await collect_runner.recover_interrupted_runs()
+        if failed or interrupted:
+            logger.info(
+                "Startup recovery: screener failed=%d, collect interrupted=%d",
+                len(failed),
+                len(interrupted),
+            )
+    except Exception as e:  # noqa: BLE001 — 恢复失败只告警，不阻断启动
+        logger.warning("Startup recovery failed (non-fatal): %s", e)
+
     # DI container — routes use `request.app.state.container` or the
     # `get_container` dependency to resolve services.
     from core.container import create_container
@@ -102,10 +119,31 @@ async def lifespan(app: FastAPI) -> AsyncGenerator:
 
     # Shutdown
     logger.info("Shutting down %s", settings.APP_NAME)
+    from collect import runner as collect_runner
+    from core import background
     from core.adapters.cache import create_cache
     from core.scheduler import stop_scheduler
+    from screener.recovery import fail_active_runs
 
     stop_scheduler()
+    try:
+        interrupted = await collect_runner.shutdown()
+        if interrupted:
+            logger.info("Shutdown: %d collect run(s) marked interrupted", interrupted)
+    except Exception as e:  # noqa: BLE001 — 采集关闭失败不阻断关闭
+        logger.warning("Shutdown collect runner failed: %s", e)
+    try:
+        cancelled = await background.cancel_all(timeout=5.0)
+        if cancelled:
+            logger.info("Shutdown: cancelled %d background task(s)", cancelled)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Shutdown cancel background tasks failed: %s", e)
+    try:
+        failed = await fail_active_runs("服务关闭中断")
+        if failed:
+            logger.info("Shutdown: %d active screener run(s) marked failed", len(failed))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Shutdown fail active screener runs failed: %s", e)
     try:
         await create_cache().close()
     except Exception as e:  # noqa: BLE001 — Redis 释放失败不阻塞关闭

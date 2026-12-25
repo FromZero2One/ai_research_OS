@@ -147,3 +147,82 @@ class TestScreenerScheduleFailure:
 
         source = Path(pipeline.screener_schedule.__file__).read_text(encoding="utf-8")
         assert "notify" not in source and "webhook" not in source.lower()
+
+
+class TestBackgroundTasks:
+    async def test_cancel_all_cancels_tracked_tasks(self):
+        import asyncio
+        from contextlib import suppress
+
+        from core import background
+
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def _long():
+            started.set()
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        task = asyncio.create_task(_long())
+        background._BG_TASKS.add(task)
+        task.add_done_callback(background._on_done)
+        try:
+            await started.wait()
+            assert background.active_count() == 1
+
+            n = await background.cancel_all(timeout=1.0)
+
+            assert n == 1
+            assert cancelled.is_set()
+            with suppress(asyncio.CancelledError):
+                await task
+            assert background.active_count() == 0
+        finally:
+            if not task.done():
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+            background._BG_TASKS.discard(task)
+
+    async def test_cancel_all_returns_on_timeout_with_stubborn_task(self):
+        import asyncio
+        from contextlib import suppress
+
+        from core import background
+
+        started = asyncio.Event()
+
+        async def _stubborn():
+            started.set()
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                await asyncio.sleep(10)
+
+        task = asyncio.create_task(_stubborn())
+        background._BG_TASKS.add(task)
+        task.add_done_callback(background._on_done)
+        try:
+            await started.wait()
+            loop = asyncio.get_running_loop()
+            t0 = loop.time()
+
+            n = await background.cancel_all(timeout=0.05)
+
+            assert n == 1
+            assert loop.time() - t0 < 1.0
+            assert background.active_count() == 0
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+            background._BG_TASKS.discard(task)
+
+    async def test_cancel_all_with_no_tasks_returns_zero(self):
+        from core import background
+
+        assert await background.cancel_all(timeout=0.1) == 0

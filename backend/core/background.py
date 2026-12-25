@@ -28,3 +28,31 @@ def spawn_bg(coro) -> None:
     task = asyncio.create_task(coro)
     _BG_TASKS.add(task)
     task.add_done_callback(_on_done)
+
+
+def active_count() -> int:
+    """当前仍存活/跟踪中的后台任务数。"""
+    return sum(1 for task in _BG_TASKS if not task.done())
+
+
+async def cancel_all(timeout: float = 5.0) -> int:
+    """取消所有跟踪中的后台任务并限时等待退出，返回已发出取消的任务数。
+
+    超时未退出的任务记 warning 并从跟踪集合移除，避免无限阻塞应用关闭。
+    """
+    for task in list(_BG_TASKS):
+        if task.done():
+            _BG_TASKS.discard(task)
+    tasks = list(_BG_TASKS)
+    if not tasks:
+        return 0
+    for task in tasks:
+        task.cancel()
+    done, pending = await asyncio.wait(tasks, timeout=timeout)
+    for task in done:
+        _BG_TASKS.discard(task)
+    if pending:
+        logger.warning("Background tasks did not finish within %.1fs: %d", timeout, len(pending))
+        for task in pending:
+            _BG_TASKS.discard(task)
+    return len(tasks)
