@@ -27,6 +27,7 @@ const STATUS: Record<CollectRunStatus, { label: string; type: 'primary' | 'succe
   success: { label: '成功', type: 'success' },
   failed: { label: '失败', type: 'danger' },
   cancelled: { label: '已取消', type: 'info' },
+  interrupted: { label: '已中断', type: 'warning' },
 }
 function statusTag(status: string) {
   return STATUS[status as CollectRunStatus] || { label: status, type: 'info' as const }

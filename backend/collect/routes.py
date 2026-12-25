@@ -18,7 +18,7 @@ async def list_collect_tasks():
     """全部采集任务（含最近一次运行摘要、调度任务的下次运行时间）。"""
     scheduler = get_scheduler_status()
     next_runs = {j["id"]: j.get("next_run") for j in scheduler.get("jobs", [])}
-    tasks = runner.list_tasks()
+    tasks = await runner.list_tasks()
     for task in tasks:
         task["next_run"] = next_runs.get(task["target"]) if task["kind"] == "job" else None
     return {"categories": CATEGORIES, "tasks": tasks}
@@ -27,13 +27,13 @@ async def list_collect_tasks():
 @router.get("/runs")
 async def list_collect_runs(limit: int = Query(20, ge=1, le=100)):
     """最近的采集运行记录（最新在前，不含日志正文）。"""
-    return {"runs": runner.list_runs(limit)}
+    return {"runs": await runner.list_runs(limit)}
 
 
 @router.get("/runs/{run_id}")
 async def get_collect_run(run_id: str):
     """单次运行详情（含实时日志）。"""
-    run = runner.get_run(run_id)
+    run = await runner.get_run(run_id)
     if run is None:
         raise NotFoundError("CollectRun", run_id)
     return run
@@ -43,7 +43,7 @@ async def get_collect_run(run_id: str):
 async def run_collect_task(task_id: str):
     """启动采集任务（后台运行，立即返回运行记录）。"""
     try:
-        return runner.start_task(task_id)
+        return await runner.start_task(task_id)
     except KeyError:
         raise NotFoundError("CollectTask", task_id) from None
     except RuntimeError as e:
@@ -58,7 +58,7 @@ async def run_collect_task(task_id: str):
 async def cancel_collect_run(run_id: str):
     """取消正在运行的采集脚本。"""
     try:
-        return runner.cancel_run(run_id)
+        return await runner.cancel_run(run_id)
     except KeyError:
         raise NotFoundError("CollectRun", run_id) from None
     except RuntimeError as e:

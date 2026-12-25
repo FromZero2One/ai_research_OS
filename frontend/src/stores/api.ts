@@ -290,7 +290,7 @@ export function useTriggerScreenerRunPresets(invalidateKeys: string[][] = [['scr
 }
 
 // ── 数据采集 ──
-export type CollectRunStatus = 'running' | 'success' | 'failed' | 'cancelled'
+export type CollectRunStatus = 'running' | 'success' | 'failed' | 'cancelled' | 'interrupted'
 export interface CollectRunSummary {
   id: string; task_id: string; task_name: string; kind: string
   status: CollectRunStatus

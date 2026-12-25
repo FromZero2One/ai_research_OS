@@ -70,6 +70,7 @@ def _ensure_test_db() -> None:
     # 2. Extensions + schemas then create tables. The api.app import chain
     #    registers only part of the metadata — import every model module
     #    (same set as alembic/env.py) or their tables are silently missing.
+    import collect.models  # noqa: F401
     import core.event_log  # noqa: F401
     import market.models  # noqa: F401
 
@@ -146,6 +147,7 @@ ALL_TABLES = [
     "market.data_freshness",
     "market.stock_industry",
     "market.stock_pledge",
+    "core.collect_runs",
     "core.event_log",
     "screener.screener_judgements",
     "screener.run_outcomes",
@@ -195,6 +197,26 @@ def _isolate_ingest_log(monkeypatch: pytest.MonkeyPatch):
                 raise
 
     monkeypatch.setattr(ingest_log, "managed_session", _test_managed_session)
+
+
+@pytest.fixture(autouse=True)
+def _bind_collect_store_to_test_db(monkeypatch: pytest.MonkeyPatch):
+    """collect.store 自开 managed_session（生产 engine）→ 测试期绑定到测试库。"""
+    from contextlib import asynccontextmanager
+
+    from collect import store as collect_store
+
+    @asynccontextmanager
+    async def _test_managed_session():
+        async with AsyncSession(bind=test_async_engine, expire_on_commit=False) as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+
+    monkeypatch.setattr(collect_store, "managed_session", _test_managed_session)
 
 
 @pytest.fixture(autouse=True)
