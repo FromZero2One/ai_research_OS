@@ -171,7 +171,7 @@ docker exec -e PGPASSWORD=airesearch_dev airesearch-postgres psql -U airesearch 
 
 `/api/v1/system/status` 中应看到 `scheduler.running=true`、`scheduler.jobs` 含 `daily_pipeline` 与 `outcomes_backfill`；触发过日更后 `freshness` 出现 `prices` / `financials` 两项（`count` > 0，`newest_age_hours` 为最近更新距今小时数）。也可以在页面 `/system` 的「数据新鲜度」卡片核对；`GET /api/v1/market/freshness/dashboard` 的 `counts.error` 应为 0。
 
-页面验收：打开 `http://localhost:5173/screener`，数据质量卡片无告警；「开始筛选」卡片默认勾选 5 套可勾选预设，点击「开始筛选」等待 1–2 分钟，报告生成且逐只结论正常（推荐 / 未通过 / 数据不足）。
+页面验收：打开 `http://localhost:5173/screener`，数据质量卡片无告警；「开始筛选」卡片默认勾选 7 套可勾选预设，点击「开始筛选」等待 1–2 分钟，报告生成且逐只结论正常（推荐 / 未通过 / 数据不足）。
 
 #### 6. 冷启动注意点
 
@@ -514,10 +514,12 @@ POST /api/v1/scheduler/run/{job_name}   # 后台协程手动触发 → 202 {"sta
 
 功能：预设标准库驱动的全市场选股，产出 **Markdown 价值推荐清单**。预设是唯一运行入口（freeform 模式已删除）。运行链路零 LLM，通常 1–2 分钟（全市场快照回源新浪时约 1 分钟，缓存命中更快）。同一时刻只允许一个进行中的运行。
 
-**当前 8 套内置预设（只读）**：
-- **可勾选（5 套，`is_active=true`）**：深度价值（证据 `verified`）、周期反转、金融价值、银行价值、保险价值（证据均 `neutral`）
-- **已证伪/灰态不可勾选（3 套，`is_active=false`）**：核心资产、高成长、质量价值 GARP（证据 `failed`）；页面仍显示以便保留「已被数据否决」的信息
-- 首次进入页面默认勾选全部「可勾选」的内置预设（当前为上述 5 套）。
+**当前 8 套内置预设（只读）**（2026-12-25 P0 v9 三窗口回测证据重裁）：
+- **可勾选（7 套，`is_active=true`）**：
+  - 证据 `verified`（三窗口超额全正）：深度价值、金融价值、银行价值、高成长
+  - 证据 `neutral`（三窗口方向不一致）：核心资产、周期反转、保险价值
+- **已证伪/灰态不可勾选（1 套，`is_active=false`）**：质量价值 GARP（证据 `failed`，三窗口超额全负）；页面仍显示以便保留「已被数据否决」的信息
+- 首次进入页面默认勾选全部「可勾选」的内置预设（当前为上述 7 套）。
 
 **运行方式（预设模式）**：
 1. 打开 `/screener`，选择股票池与预设（卡片展示规则摘要与证据徽标；灰态预设不可选）
@@ -649,7 +651,7 @@ docker pull pgvector/pgvector:pg16
 │     POST /api/v1/screener/runs                              │
 │     Body: {"mode": "presets", "pool": "all",                │
 │            "preset_ids": [...], "combine": "union"}         │
-│     仅可勾选 is_active=true 预设（3 个已证伪预设灰态）      │
+│     仅可勾选 is_active=true 预设（1 个已证伪预设灰态）      │
 │     （工作日 18:00 日更管道完成后也会定时自动运行）        │
 └─────────────────────────┬───────────────────────────────────┘
                           ↓
@@ -699,10 +701,10 @@ docker pull pgvector/pgvector:pg16
 **页面：** 左侧边栏 → 智能选股（访问 `/` 会自动跳转 `/screener`）
 
 1. 「数据质量」卡片确认行情/财务覆盖无告警（首次加载可能较慢）
-2. 选择股票池（默认全市场）与预设：首次进入默认勾选 5 套可勾选预设；灰态的 3 套已证伪预设不可勾选
+2. 选择股票池（默认全市场）与预设：首次进入默认勾选 7 套可勾选预设；灰态的 1 套已证伪预设（质量价值 GARP）不可勾选
 3. 点击「开始筛选」→ 等待约 1–2 分钟（快照 + 财务补采 + 事实检查确定性判定，无 LLM 调用）
 4. 完成后查看推荐报告（含逐股量化筛选/事实检查/不推荐或存疑原因）与历史运行中的「明细」
-5. 回测验证用离线脚本 `backend/tools/run_backtest_queue.py`（只读本地 PG，结果落 JSON；历史日线缺失可用 `backend/tools/rebuild_price_table.py` 重建）。当前回测重跑按约定暂停，验证证据以预设内置种子为准
+5. 回测验证用离线脚本 `backend/tools/run_backtest_queue.py`（只读本地 PG，结果落 JSON；历史日线缺失可用 `backend/tools/rebuild_price_table.py` 重建）。v9 三窗口（`--tag v9main` / `v9w2015` / `v9w2018`，`--end 2026-12-15 --skip-financial`）已完成并通过 `verify_backtest_acceptance.py` 门槛 1–5，预设证据见上；汇总可用 `summarize_backtest.py --tag ...` 重建
 
 ### Step 4 — 跟踪与行动
 

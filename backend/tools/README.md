@@ -18,6 +18,8 @@
 | `reset_stuck_runs.py` | 复位崩溃残留的 running 运行（`--apply`） |
 | `verify_red_flags.py` | 验证财务红旗事实检查（应收/存货/商誉等） |
 | `summarize_backtest.py` / `recompute_v6_annualized.py` | 回测结果汇总 / 年化重算 |
+| `verify_backtest_acceptance.py` | 回测验收门槛 1–5（`--tag` 可多次；门槛 1 价格合法性 / 2 基准一致 / 3 CAGR 手算 / 4 异常单期收益信息项 / 5 月度候选数落差 <3 倍） |
+| `run_quality_gate.ps1` | 本地质量闸门（`-Mode fast` 改动文件 ruff + `-m fast`；`-Mode full` 全量 pytest + 前端 build；无 CI） |
 | `backup_db.ps1` / `backup_pg.ps1` | PostgreSQL 日常备份 / 跨机器迁移备份恢复 |
 | `backup_legacy_screener_tables.py` | 备份 screener 遗留表到 `backups/legacy_screener_tables_*.json` |
 | `main_board_stocks.csv` | 全市场主板股票列表（沪市 600/601/603/605 + 深市 000，2,111 只） |

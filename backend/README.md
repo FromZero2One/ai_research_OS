@@ -40,7 +40,7 @@ Market（数字唯一事实源） → Screener（确定性筛选）
 
 **前瞻跟踪闭环（2026-12-02，T1）**：每轮 run 的推荐落 `screener.run_outcomes`（run_id/criteria_hash/推荐价），`screener/outcomes.py` 的 `compute_outcome` 纯函数按 asof 计算 1/3/6 个月实际收益（本地 `market.stock_prices.adjusted_close`，与回测同源同口径；停牌 30 天容忍期内冻结、退市按真实价实记；基准 H00300 全收益）；`outcomes_backfill` 定时任务工作日 8:00（`OUTCOMES_BACKFILL_SCHEDULE`）回填到期 outcome，未到期不产行。报告与运行页据此展示历史命中率——用真实结果验证预设，替代已删除的表现快照模块。
 
-**presets**：预设标准库驱动，零 LLM 翻译。指标定义在 `screener/registry.py`（单一事实源：元数据、单位、快照字段、派生依赖与计算组；`seeds.py::BUILTIN_METRICS` 由它生成并写入 `metric_defs` 表，`GET /screener/metrics` 读取该表；注册表共 51 条指标，其中 48 条写入种子表，3 条为非种子输入字段 + 8 套内置预设，5 启用 / 3 回测证伪禁用，只读；2026-12-02 红旗/分红 6 指标扩充，分红两指标仅注册口径未挂规则；`ingest._UNIT_MAP` 由 `registry.metric_units()` 派生，2026-12-23 S3 起覆盖全部指标）。**2026-11-25 起预设全部只读化**（含自建预设；规则改动走种子脚本重灌），触发时传 `preset_ids`（组合方式固定 union），规则纯确定性组装（`compose.py`），同轮筛选跨预设共享每票指标计算缓存（同轮每票每指标只计算一次，2026-12-23 S3），报告标注每只候选命中的预设（`[预设名]` 前缀 + snapshot `hits`/`presets`）。**2026-11-26 起预设带证据分层**：8 个内置预设各带 `evidence {grade: verified/neutral/failed, note}`（静态元数据在 `screener/seeds.py` 的 `PRESET_EVIDENCE`，不入库），报告预设标注 grade 徽标与回测证据行；2026-12-23 S3 口径修正后三套金融预设（金融价值/银行价值/保险价值）grade 由 verified 降为 neutral（未达已验证标准，仍保持可选）。
+**presets**：预设标准库驱动，零 LLM 翻译。指标定义在 `screener/registry.py`（单一事实源：元数据、单位、快照字段、派生依赖与计算组；`seeds.py::BUILTIN_METRICS` 由它生成并写入 `metric_defs` 表，`GET /screener/metrics` 读取该表；注册表共 51 条指标，其中 48 条写入种子表，3 条为非种子输入字段 + 8 套内置预设，7 启用 / 1 回测证伪禁用（质量价值 GARP），只读；2026-12-02 红旗/分红 6 指标扩充，分红两指标仅注册口径未挂规则；`ingest._UNIT_MAP` 由 `registry.metric_units()` 派生，2026-12-23 S3 起覆盖全部指标）。**2026-11-25 起预设全部只读化**（含自建预设；规则改动走种子脚本重灌），触发时传 `preset_ids`（组合方式固定 union），规则纯确定性组装（`compose.py`），同轮筛选跨预设共享每票指标计算缓存（同轮每票每指标只计算一次，2026-12-23 S3），报告标注每只候选命中的预设（`[预设名]` 前缀 + snapshot `hits`/`presets`）。**2026-11-26 起预设带证据分层**：8 个内置预设各带 `evidence {grade: verified/neutral/failed, note}`（静态元数据在 `screener/seeds.py` 的 `PRESET_EVIDENCE`，不入库），报告预设标注 grade 徽标与回测证据行；**2026-12-25 P0 v9 三窗口重裁**（规则：三窗口超额全正 = verified、全负 = failed、其余 = neutral；failed 默认 `is_active=False`）：verified = 深度价值 / 金融价值 / 银行价值 / 高成长，neutral = 保险价值 / 核心资产 / 周期反转，failed = 质量价值 GARP（禁用灰态不可选）。
 
 估值与质量指标由 `screener/valuation.py` 即时派生：PE/PS 优先 TTM（上年年报 + 本期累计 − 上年同期；历史期缺失回退单期年化；0.0 为有效值不当缺失），PB = 市值 / (总资产−总负债)；盈利质量 = TTM 经营现金流/净利润、TTM 经营现金流/营收、应计比率；PEG = PE / 净利同比，FCF 收益率 = FCFF / 总市值。F10 主要指标另提供 ROIC、利息保障倍数、现金比率、FCFF、现金流/营业利润、实际税率、有息负债率。历史期可用 `tools/backfill_financial_periods.py` 回补。报告期口径统一到 `backtest.pick_financial_period`（含 4-30 平票取年报）：实时补采的 `_latest_report_date` 与回测同口径，`FinancialRepository.get_for_ticker` 按逻辑期间顺序（Q1→Q2/半年度→Q3→Q4→年报）而非字符串排序。回测财务加载按 `(fiscal_year, fiscal_period)` 批量查询分组，缺失期一次聚合查询；`outcomes_backfill` 基准指数按最早 finished 一次拉取、到期 outcome 批量删除 + 批量写入。
 
@@ -56,13 +56,30 @@ Market（数字唯一事实源） → Screener（确定性筛选）
 
 行业专属指标（F10）：银行侧净息差、不良贷款/贷款总额、不良率、拨备率、一级资本充足率；保险侧净投资收益率、已赚保费、偿付能力充足率。SW 一级行业把保险与券商同归“非银金融”，服务层用 F10 保费/贷款字段进一步区分 `financial_type`，银行/保险预设据此只筛对应子行业。
 
-筛选与判定全部确定性执行（2026-11-25 深判退役）。迁移链至 `b8e2f4c6d1a3`（2026-12-23 S3：清理重复行后为 `market.financial_metrics` 加 `uq(ticker,fiscal_year,fiscal_period,metric_name)`、`market.data_freshness` 加 `uq(ticker,data_type)`，新增 `stock_prices(date)` 与 `financial_metrics(fiscal_year,fiscal_period)` 索引），上一节点 `f3c9d1e7a2b4`（2026-12-23 S1：刷新内置种子，移除 `pledge_ratio` 与 `earnings_yield_spread`），再上一节点 `e6d2a8b4c1f3`（2026-12-22：drop company/document/knowledge schema 与预设定性项清理），schema `screener`。2026-12-02 优化批次：`b1c9e5a7d3f2`（删 valuation_history 孤儿表）→ `c2d8f4a6b9e1`（run_outcomes 前瞻跟踪）→ `d3e9a7c5b1f4`（种子刷新：红旗指标 + 预设红旗检查项）→ `e4f0b8d6c2a5`（种子刷新：分红指标）→ `e5c1f7a9b3d2`（删 4 张遗留表）→ `e6d2a8b4c1f3`（下线 company/document/knowledge）→ `f3c9d1e7a2b4`（S1 种子刷新）→ `b8e2f4c6d1a3`（S3 市场约束与索引）。
+筛选与判定全部确定性执行（2026-11-25 深判退役）。迁移链至 `a9b8c7d6e5f4`（2026-12-25 P0：v9 三窗口证据重裁刷新内置种子——核心资产/高成长恢复启用，质量价值 GARP 保持禁用），上一节点 `d5c1a9b3e7f2`（2026-12-24：删 `ScreenerJudgement.confidence` 并收敛 `uq_screener_runs_active` 谓词），再上一节点 `c4f7a2d9e1b6`（2026-12-24 WP-D：TTM 口径指标 + `pb` 归母 `bvps` 种子刷新），再上一节点 `b8e2f4c6d1a3`（2026-12-23 S3：清理重复行后为 `market.financial_metrics` 加 `uq(ticker,fiscal_year,fiscal_period,metric_name)`、`market.data_freshness` 加 `uq(ticker,data_type)`，新增 `stock_prices(date)` 与 `financial_metrics(fiscal_year,fiscal_period)` 索引），再上一节点 `f3c9d1e7a2b4`（2026-12-23 S1：刷新内置种子，移除 `pledge_ratio` 与 `earnings_yield_spread`），schema `screener`。2026-12-02 优化批次：`b1c9e5a7d3f2`（删 valuation_history 孤儿表）→ `c2d8f4a6b9e1`（run_outcomes 前瞻跟踪）→ `d3e9a7c5b1f4`（种子刷新：红旗指标 + 预设红旗检查项）→ `e4f0b8d6c2a5`（种子刷新：分红指标）→ `e5c1f7a9b3d2`（删 4 张遗留表）→ `e6d2a8b4c1f3`（下线 company/document/knowledge）→ `f3c9d1e7a2b4`（S1 种子刷新）→ `b8e2f4c6d1a3`（S3 市场约束与索引）。
 
 ### 预设回测（脚本直调纯函数，落 JSON）
 
 2026-11-25 回测去框架化：`backtest_service.py`（状态机+任务队列）、`backtest_report.py` 已删除，无 API/UI/任务；运行入口为脚本 `tools/run_backtest_queue.py`——直调 `screener/backtest.py` 纯函数 + `screener/backtest_data.py` 拉数（历史日线采集统一在 `market/price_history.py`），结果写 `screener/reports/backtest-{preset}-{date}.json`（summary/yearly/holdings 字段），不再创建 task/run 行。只读本地 PG；旧外部 MySQL 链路已删除。2026-12-14~16 口径修复：不复权估值/后复权结算、总市值=收盘×总股本（`net_income/eps` 反推）、流通市值=收盘×流通股本、基准 H00300 全收益、起始日闸门 2010-09-01、覆盖率闸门 90%、选股前卫生过滤（停牌/低换手/小市值/次新/退市）、行业按申万历史分类取当时行业。口径与数据层说明见 `screener/backtest.py` 与报告免责声明。**2026-12-02 起加权口径为封顶等权**（`capped_equal_weights`：单票 ≤10%，票数 <10 时超限部分以现金持有）；结果 JSON 附 `meta`（权重口径、往返成本约 +0.28%、年限局限、幸存者偏差）。
 
-**首份有效成绩**（2026-10-25，3 年 / 9 个季度调仓期 / 基准 CSI300 CAGR +6.39%）：高成长 +23.84%（超额 +17.45%）、金融价值 +16.01%（超额 +9.61%、Sharpe 0.90）、周期反转 +2.65%、深度价值 -1.31%、核心资产 -8.37%、GARP -16.37%。全部 6 套均无空仓期。
+**首份有效成绩（2026-10-25，历史留存：3 年 / 9 个季度调仓期 / 基准 CSI300 CAGR +6.39%）**：高成长 +23.84%（超额 +17.45%）、金融价值 +16.01%（超额 +9.61%、Sharpe 0.90）、周期反转 +2.65%、深度价值 -1.31%、核心资产 -8.37%、GARP -16.37%。全部 6 套均无空仓期。
+
+**v9 三窗口正式回测（2026-12-25 P0，当前证据口径）**：`--end 2026-12-15 --skip-financial`，三窗口各 8/8 预设成功，共 24 份 JSON（tag `v9main` / `v9w2015` / `v9w2018`；旧 `v8*` 混合报告保留未覆盖）：
+
+| 预设 | 超额（v9main 49 期 / v9w2015 36 期 / v9w2018 27 期） | grade | is_active |
+|---|---|---|---|
+| 深度价值 | +6.34% / +5.22% / +3.08% | verified | true |
+| 金融价值 | +5.69% / +4.42% / +3.84% | verified | true |
+| 银行价值 | +1.91% / +3.98% / +2.86% | verified | true |
+| 高成长 | +2.44% / +7.25% / +4.77% | verified | true |
+| 保险价值 | -0.40% / +1.76% / -0.95% | neutral | true |
+| 核心资产 | -1.03% / +0.77% / -2.05% | neutral | true |
+| 周期反转 | +0.70% / +0.05% / -0.52% | neutral | true |
+| 质量价值 GARP | -2.71% / -1.40% / -5.51% | failed | false |
+
+- 各窗口基准 CAGR：v9main +3.11%、v9w2015 +0.75%、v9w2018 +3.18%；超额 = 预设 CAGR − 同窗口基准 CAGR
+- 验收：`tools/verify_backtest_acceptance.py --tag v9main --tag v9w2015 --tag v9w2018` 硬门槛 1/2/3/5 全 PASS（门槛 3 手算误差 0.0000pp；门槛 4 信息项 312 条 |单期收益|>60% 样本）；汇总 `tools/summarize_backtest.py` 产 `screener/reports/summary-v9main-v9w2015-v9w2018.md`
+- 默认定时预设 `SCREENER_SCHEDULE_PRESETS` 维持 `financial,value`（非 value 且三窗口全正者中主窗口最高为金融价值）
 
 ### 定时筛选（2026-10-24；日报/Webhook 已删除）
 
@@ -103,7 +120,7 @@ Market（数字唯一事实源） → Screener（确定性筛选）
 
 > 阈值敏感性结论（`tools/rule_sensitivity.py`，5 年窗口）：`roic` 规则对结果无影响（非瓶颈）；放宽 `roe` 是唯一有效变量但救不活核心资产/GARP；放宽 `net_margin` 反而更差。**质量因子类预设应重构而非继续调阈值。**
 >
-> 2026-12-23 S3 口径修正后：三套金融预设（金融价值/银行价值/保险价值）的超额约 +0.6% / +2.6% / +1.1%，未达已验证标准，`PRESET_EVIDENCE` grade 由 verified 降为 neutral（仍可选，不改 `is_active`）；上表为历史回测留存记录。
+> 2026-12-23 S3 口径修正后：三套金融预设（金融价值/银行价值/保险价值）的超额约 +0.6% / +2.6% / +1.1%；2026-12-25 P0 起以 v9 三窗口结果为准（见上表），本表为历史回测留存记录。
 
 **实时判定（2026-11-25 深判退役前留存，仅作历史参考）**
 
@@ -213,4 +230,23 @@ cd backend
 .venv\Scripts\python -m pytest -v
 ```
 
-conftest 自动创建专用 `airesearch_test` 库（拒绝连接开发库），无 Qdrant/embedding 依赖。2026-12-22 删除 document/knowledge 相关用例（`test_document.py`、`test_pdf_parser.py`、`test_content_classifier.py`、`test_freshness_coverage.py`）。**禁止并发运行多个 pytest**（共享 `airesearch_test` 会互相 TRUNCATE/种子冲突）；全量测试请分块顺序执行。
+### 本地质量闸门（唯一验证入口，无 CI）
+
+```powershell
+# 日常改动后快速回归：改动文件 ruff + 纯函数测试（-m fast）
+powershell -NoProfile -File tools\run_quality_gate.ps1 -Mode fast
+
+# 收口/大改后全量验证：改动文件 ruff + 单进程顺序全量 pytest（约 10-15 分钟）
+powershell -NoProfile -File tools\run_quality_gate.ps1 -Mode full
+
+# 可选：指定 diff 基线 / 跳过前端构建
+powershell -NoProfile -File tools\run_quality_gate.ps1 -Mode full -BaseRef origin/main -SkipFrontend
+```
+
+脚本行为（`backend/tools/run_quality_gate.ps1`）：
+- **改动文件** = `git diff --name-only <BaseRef>`（默认 `HEAD`）+ 未跟踪文件（仅保留现存文件）；
+- 仅对改动的后端 `.py` 跑 `ruff check` 与 `ruff format --check`（全仓历史债不动）；
+- pytest `-Mode fast` 为 `-m fast`（纯函数测试，不碰 DB/网络）；`-Mode full` 为单进程顺序全量（**禁止并发运行多个 pytest**）；
+- 前端有改动且未指定 `-SkipFrontend` 时运行 `cd frontend && npm run build`（vue-tsc -b + vite build）。
+
+conftest 自动创建专用 `airesearch_test` 库（拒绝连接开发库），无 Qdrant/embedding 依赖。2026-12-22 删除 document/knowledge 相关用例（`test_document.py`、`test_pdf_parser.py`、`test_content_classifier.py`、`test_freshness_coverage.py`）。**禁止并发运行多个 pytest**（共享 `airesearch_test` 会互相 TRUNCATE/种子冲突）；全量测试请分块顺序执行。2026-12-25 全量基线：**535 passed, 2 skipped**（收口闸门实测 742.93s / 12:22）；`-Mode fast` 基线 246 passed / 2 skipped / 289 deselected（约 12s）。
