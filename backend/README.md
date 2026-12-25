@@ -153,7 +153,7 @@ PostgreSQL 用 schema 做模块隔离，初始化 SQL 见 `docker/init.sql`：
 
 | Schema | 表 |
 |--------|-----|
-| `market` | stock_prices（pkey + uq(ticker,date) + ix_market_stock_prices_date）, financial_metrics（含 announcement_date，PIT；uq(ticker,fiscal_year,fiscal_period,metric_name) + ix(fiscal_year,fiscal_period)）, stock_industry, stock_industry_history, stock_listing, stock_pledge（表保留，2026-12-23 起不再刷新）, data_freshness（uq(ticker,data_type)） |
+| `market` | stock_prices（pkey + uq(ticker,date) + ix_market_stock_prices_date；`source`/`adj_type` 溯源列）, financial_metrics（含 announcement_date，PIT；uq(ticker,fiscal_year,fiscal_period,metric_name) + ix(fiscal_year,fiscal_period)）, stock_industry, stock_industry_history, stock_listing, stock_pledge（表保留，2026-12-23 起不再刷新）, data_freshness（uq(ticker,data_type)）, ingest_runs（采集审计：来源/数据集/状态/行数/原始文件/哈希）, stock_snapshot（全市场快照本地表，uq(trade_date,ticker)） |
 | `core` | event_log（只写审计；task_records/observations 表为已删模块残留） |
 | `screener` | screener_runs, screener_judgements, screener_metric_defs, screener_presets/criteria_presets, run_outcomes 活跃；backtest_runs, portfolios, performance_snapshots, screener_rules 遗留表 2026-12-22 已删（备份 backups/legacy_screener_tables_*.json） |
 
@@ -163,6 +163,23 @@ PostgreSQL 用 schema 做模块隔离，初始化 SQL 见 `docker/init.sql`：
 ### Event Log（审计追踪）
 
 `core.event_log` 表，所有数据写操作记录（screener 触发/完成/失败等），Write-once 不可改删。
+
+### 数据契约与原始落盘（P1-1）
+
+- **采集链路**：取数 → 契约校验（`market/contracts.py`）→ 原始落盘（`market/raw_landing.py`）→ 记 `market.ingest_runs`（`market/ingest_log.py`）→ 校验通过才发布到消费表。
+- **原始落盘布局**：`backend/data/raw/<source>/<dataset>/<trade_date>/<fetched_at>.json.gz`（已 gitignore）；`ingest_runs` 记录 `file_path` / `content_hash` / `row_count`。历史日线大批量采集不写原始文件，只记 `ingest_runs(dataset=price_history)`。
+- **保留与清理**：默认保留 90 天（`RAW_RETENTION_DAYS`）；手动清理：
+  ```powershell
+  cd backend
+  .venv\Scripts\python -X utf8 tools\prune_raw_landing.py --dry-run   # 只看将删目录数
+  .venv\Scripts\python -X utf8 tools\prune_raw_landing.py --days 30   # 实际删除超期日期目录
+  ```
+- **契约拒绝排查**：契约失败会写 `ingest_runs(status=rejected)` 与 `data_freshness(status=error)`，不会覆盖既有消费表数据。用 `psql` 查看最近失败原因：
+  ```sql
+  SELECT dataset, trade_date, status, row_count, error_message
+  FROM market.ingest_runs ORDER BY started_at DESC LIMIT 20;
+  ```
+  阈值集中在 `market/contracts.py`，按实际数据修正时需在计划文档记录原因，不得为过闸门调低掩盖残缺。
 
 ### 迁移
 
@@ -196,6 +213,8 @@ PYTHONPATH=. alembic current / history                 # 查看
 | Redis | `REDIS_URL` | redis://127.0.0.1:6380/0 | — |
 | 外部数据源 | `AKSHARE_MCP_DIR` | 空（须在 `backend/.env` 按机器配置） | 机器相关 |
 | | `AKSHARE_CLOUD_MCP_URL` | 留空禁用 | — |
+| | `RAW_LANDING_DIR` | `data/raw`（相对 `backend/`，已 gitignore） | — |
+| | `RAW_RETENTION_DAYS` | `90`（超期原始文件由日更管道 / `prune_raw_landing.py` 清理） | — |
 | 调度器 | `SCHEDULER_ENABLED` | **true** | — |
 | | `DAILY_PIPELINE_SCHEDULE` | `0 18 * * 1-5`（统一日更管道，替代原 `MARKET_DATA_SCHEDULE` / `FINANCIAL_DATA_SCHEDULE` / `SCREENER_SCHEDULE`） | — |
 | | `OUTCOMES_BACKFILL_SCHEDULE` | `0 8 * * 1-5` | — |

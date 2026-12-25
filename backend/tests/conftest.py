@@ -140,6 +140,8 @@ cleanup_engine = create_engine(sync_url, pool_pre_ping=True)
 
 ALL_TABLES = [
     "market.stock_prices",
+    "market.stock_snapshot",
+    "market.ingest_runs",
     "market.financial_metrics",
     "market.data_freshness",
     "market.stock_industry",
@@ -170,6 +172,35 @@ def _disable_background_tasks(monkeypatch: pytest.MonkeyPatch):
         return True
 
     monkeypatch.setattr("core.background.spawn_bg", _noop)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_ingest_log(monkeypatch: pytest.MonkeyPatch):
+    """ingest_log 自开 managed_session（生产 engine）→ 测试期绑定到测试库。
+
+    与 market_sync / screener_schedule 测试同模式：避免单测把审计行写进开发库。
+    """
+    from contextlib import asynccontextmanager
+
+    from market import ingest_log
+
+    @asynccontextmanager
+    async def _test_managed_session():
+        async with AsyncSession(bind=test_async_engine, expire_on_commit=False) as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+
+    monkeypatch.setattr(ingest_log, "managed_session", _test_managed_session)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_raw_landing(monkeypatch: pytest.MonkeyPatch, tmp_path):
+    """单测原始落盘写到每用例临时目录，不污染 backend/data/raw。"""
+    monkeypatch.setattr(settings, "RAW_LANDING_DIR", str(tmp_path / "raw"))
 
 
 @pytest.fixture(autouse=True)

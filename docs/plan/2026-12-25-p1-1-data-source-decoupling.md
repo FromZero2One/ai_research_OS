@@ -181,12 +181,12 @@ validate_financial_rows(dataset, raw) ──失败──► raise ValueError →
   - `sy` 的 `universe` 差集逻辑不变。
 - `fetch_daily_from_sina`：每批在 `/ `后记录 `record_ingest_run(source="sina", dataset="price_history", trade_date=end, status="ok", row_count=n_rows, started_at=batch_started, finished_at=now)`；整批重试失败放弃时记 `status="failed"` + error；不写 raw 文件。
 
-- [ ] **Step 1（TDD RED）** 写 `tests/test_raw_landing.py`、`tests/test_ingest_runs.py`、`tests/test_screener_ingest_contracts.py`（先 RED：模块/模型不存在）。
-- [ ] **Step 2** 实现 `market/raw_landing.py`、`market/ingest_log.py`、`IngestRun` 模型、config 两字段、`tools/prune_raw_landing.py`、`.gitignore`。
-- [ ] **Step 3** 新增迁移 `<rev2>`：`op.create_table("ingest_runs", ...)` + `op.create_table("stock_snapshot", ...)`（Task D 用表一并建好，避免两次迁移；列定义见 Task D），`downgrade` 反向 drop；`alembic upgrade head` → 单 head `<rev2>`。
-- [ ] **Step 4** 改 `screener/ingest.py` 6 个 `ingest_marketwide_*` 统一接入（可按辅助函数 `_prepare_financial_raw(dataset, date, fetch_coro)` 抽公共段，保持各函数日志/返回语义），改 `market/price_history.py` 批级 `ingest_runs`。
-- [ ] **Step 5** 适配既有小样本测试（monkeypatch `DATASET_MIN_ROWS`），跑定向 pytest：`tests/test_raw_landing.py tests/test_ingest_runs.py tests/test_screener_ingest_contracts.py tests/test_screener_ingest_service.py tests/test_screener_ingest.py tests/test_financial_sync.py tests/test_screener_market_data.py tests/test_market_sync.py`；改动文件 ruff。
-- [ ] **Step 6** 更新 `backend/README.md`（config 新变量、raw 目录与保留策略、故障排查）与 `backend/tools/README.md`（`prune_raw_landing.py`）；计划记录结果。
+- [x] **Step 1（TDD RED）** 写 `tests/test_raw_landing.py`、`tests/test_ingest_runs.py`、`tests/test_screener_ingest_contracts.py`（先 RED：模块/模型不存在）。
+- [x] **Step 2** 实现 `market/raw_landing.py`、`market/ingest_log.py`、`IngestRun` 模型、config 两字段、`tools/prune_raw_landing.py`、`.gitignore`。
+- [x] **Step 3** 新增迁移 `<rev2>`：`op.create_table("ingest_runs", ...)` + `op.create_table("stock_snapshot", ...)`（Task D 用表一并建好，避免两次迁移；列定义见 Task D），`downgrade` 反向 drop；`alembic upgrade head` → 单 head `<rev2>`。
+- [x] **Step 4** 改 `screener/ingest.py` 6 个 `ingest_marketwide_*` 统一接入（可按辅助函数 `_prepare_financial_raw(dataset, date, fetch_coro)` 抽公共段，保持各函数日志/返回语义），改 `market/price_history.py` 批级 `ingest_runs`。
+- [x] **Step 5** 适配既有小样本测试（monkeypatch `DATASET_MIN_ROWS`），跑定向 pytest：`tests/test_raw_landing.py tests/test_ingest_runs.py tests/test_screener_ingest_contracts.py tests/test_screener_ingest_service.py tests/test_screener_ingest.py tests/test_financial_sync.py tests/test_screener_market_data.py tests/test_market_sync.py`；改动文件 ruff。
+- [x] **Step 6** 更新 `backend/README.md`（config 新变量、raw 目录与保留策略、故障排查）与 `backend/tools/README.md`（`prune_raw_landing.py`）；计划记录结果。
 
 **估计：** 1–1.5 天。**风险：** `fetch_daily_from_sina` 加独立 session 写入可能受测试库连接池/TRUNCATE 影响 → 必须用 `managed_session` 并在 DB 测试里覆盖；raw 落盘在 production 路径失败只告警。`test_screener_ingest_service.py` 的小样本 fixture 须逐个核对，避免超过 3 个文件的大范围改动（若需改 >5 文件，按计划边界停下汇报）。
 
@@ -332,6 +332,7 @@ Task B（契约纯函数）┘
 |---|---|---|
 | 2026-12-25 | Task A（价格溯源列） | 迁移 `b7e4c2a9d1f6` 已升 dev 库（单 head）；定向 pytest `test_price_provenance` + `test_market_repositories` + `test_market_sync` + `test_screener_price_staging` 全绿（79 passed，含 Task B 契约测试）；改动文件 ruff check/format 通过 |
 | 2026-12-25 | Task B（契约纯函数） | `market/contracts.py` + `tests/test_market_contracts.py` 已写并全绿（79 passed 含 B）；ruff 通过 |
+| 2026-12-25 | Task C（raw landing + ingest_runs + 财务契约接线） | 迁移 `c4e8f2a1b9d3` 已升 dev 库（单 head，建 `market.ingest_runs` + `market.stock_snapshot`）；定向 pytest 98 passed（`test_raw_landing`/`test_ingest_runs`/`test_screener_ingest_contracts`/`test_screener_ingest_service`/`test_screener_ingest`/`test_financial_sync`/`test_screener_market_data`/`test_screener_backtest_data`），1 例既有小样本测试适配契约后重跑 12 passed；改动文件 ruff 通过；`prune_raw_landing.py --dry-run` 可运行；README/tools README 已更新 |
 
 ## 8. 相关文档
 

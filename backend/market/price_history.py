@@ -20,6 +20,7 @@ from sqlalchemy import delete, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.logging import logger
+from market.ingest_log import record_ingest_run
 
 
 def sina_symbol(ticker: str) -> str:
@@ -273,7 +274,9 @@ async def fetch_daily_from_sina(
     for batch_idx in range(total_batches):
         batch = pending[batch_idx * batch_size : (batch_idx + 1) * batch_size]
         sym_of = {sina_symbol(t): t for t in batch}
+        batch_started = dt.datetime.now(dt.UTC)
         payload: dict[str, dict] | None = None
+        last_error: str | None = None
         for attempt in range(3):
             try:
                 payload = await asyncio.to_thread(
@@ -281,6 +284,7 @@ async def fetch_daily_from_sina(
                 )
                 break
             except Exception as e:  # noqa: BLE001 — 网络抖动重试（单批失败不应毁掉整轮）
+                last_error = str(e)[:300]
                 if attempt == 2:
                     logger.error(
                         "新浪日线批 %d/%d 失败放弃: %s", batch_idx + 1, total_batches, str(e)[:150]
@@ -291,6 +295,15 @@ async def fetch_daily_from_sina(
                     )
                     await asyncio.sleep(2 * (attempt + 1))
         if not payload:
+            await record_ingest_run(
+                source="sina",
+                dataset="price_history",
+                trade_date=end,
+                started_at=batch_started,
+                finished_at=dt.datetime.now(dt.UTC),
+                status="failed",
+                error_message=last_error or "子进程无有效返回",
+            )
             continue
         daily: dict[str, list[dict]] = {}
         for sym, res in payload.items():
@@ -303,12 +316,33 @@ async def fetch_daily_from_sina(
                 daily[ticker] = bars
             else:
                 logger.info("新浪日线 %s 区间内无可用数据", ticker)
-        if sink is not None:
-            n_rows = await sink.write_batch(daily)
-            await sink.commit()
-        else:
-            n_rows = await sync_daily_to_pg(db, daily, purge_history=purge_history)
-            await db.commit()
+        try:
+            if sink is not None:
+                n_rows = await sink.write_batch(daily)
+                await sink.commit()
+            else:
+                n_rows = await sync_daily_to_pg(db, daily, purge_history=purge_history)
+                await db.commit()
+        except Exception as e:
+            await record_ingest_run(
+                source="sina",
+                dataset="price_history",
+                trade_date=end,
+                started_at=batch_started,
+                finished_at=dt.datetime.now(dt.UTC),
+                status="failed",
+                error_message=str(e),
+            )
+            raise
+        await record_ingest_run(
+            source="sina",
+            dataset="price_history",
+            trade_date=end,
+            started_at=batch_started,
+            finished_at=dt.datetime.now(dt.UTC),
+            status="ok",
+            row_count=n_rows,
+        )
         for ticker, bars in daily.items():
             out[ticker] = len(bars)
         if on_progress:

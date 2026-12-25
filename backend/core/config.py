@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     AKSHARE_MCP_DIR: str = ""
     # Optional cloud MCP endpoint (fallback layer). Empty disables the layer.
     AKSHARE_CLOUD_MCP_URL: str = ""
+    # 原始采集落盘目录（相对路径按 backend/ 解析，已 gitignore）
+    RAW_LANDING_DIR: str = "data/raw"
+    # raw landing 保留天数（超期日期目录由日更管道 / tools/prune_raw_landing.py 清理）
+    RAW_RETENTION_DAYS: int = 90
     # Backtest: 交易成本与无风险利率（费率/年化）
     BACKTEST_COMMISSION_RATE: float = 0.0003  # 单边佣金 万三
     BACKTEST_STAMP_DUTY_RATE: float = 0.0005  # 卖出印花税 0.05%

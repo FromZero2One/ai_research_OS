@@ -10,6 +10,14 @@ from market.models import FinancialMetric
 from screener.ingest import fetch_main_finance_raw, fetch_yjbb_raw, upsert_metrics
 
 
+@pytest.fixture(autouse=True)
+def _small_sample_contract(monkeypatch):
+    """单测 mock 小样本（1–3 行）：仅在此放开最小行数阈值，生产阈值不降。"""
+    from market import contracts
+
+    monkeypatch.setattr(contracts, "DATASET_MIN_ROWS", {k: 1 for k in contracts.DATASET_MIN_ROWS})
+
+
 class TestFetchYjbbRaw:
     async def test_parses_child_output(self, monkeypatch):
         sample = [{"股票代码": "600519", "净资产收益率": 26.09}]

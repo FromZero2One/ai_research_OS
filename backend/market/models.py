@@ -146,6 +146,50 @@ class FinancialMetric(Base, UUIDMixin, TimestampMixin):
     """公告日（Point-in-Time）：回测只使用公告日 <= 调仓日的数据。"""
 
 
+class IngestRun(Base, UUIDMixin, TimestampMixin):
+    """外部采集审计（raw landing / 财务 / 历史日线批），只增不改。"""
+
+    __tablename__ = "ingest_runs"
+    __table_args__ = (
+        Index("ix_market_ingest_runs_dataset_trade_date", "dataset", "trade_date"),
+        Index("ix_market_ingest_runs_started_at", "started_at"),
+        {"schema": "market"},
+    )
+
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    dataset: Mapped[str] = mapped_column(String(32), nullable=False)
+    trade_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    row_count: Mapped[int | None] = mapped_column(nullable=True)
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    file_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class StockSnapshot(Base, UUIDMixin, TimestampMixin):
+    """全市场快照本地表（行情日更写入，选股读取最近交易日）。"""
+
+    __tablename__ = "stock_snapshot"
+    __table_args__ = (
+        UniqueConstraint("trade_date", "ticker", name="uq_market_stock_snapshot_date_ticker"),
+        {"schema": "market"},
+    )
+
+    ticker: Mapped[str] = mapped_column(String(16), nullable=False)
+    trade_date: Mapped[date] = mapped_column(Date, nullable=False)
+    name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    turnover: Mapped[float | None] = mapped_column(Float, nullable=True)
+    market_cap: Mapped[float | None] = mapped_column(Float, nullable=True)
+    float_market_cap: Mapped[float | None] = mapped_column(Float, nullable=True)
+    source: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="sina", server_default="sina"
+    )
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class DataFreshness(Base, UUIDMixin, TimestampMixin):
     """Per-ticker data freshness tracking — when was each data type last fetched.
 

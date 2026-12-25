@@ -14,12 +14,17 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from datetime import date as _date
 
 from market import akshare_executor as _akshare
 from market.akshare_executor import AKSHARE_PROLOGUE as _AKSHARE_PROLOGUE
 from market.akshare_executor import to_float
+from market.contracts import validate_financial_rows
 from market.domain import FinancialMetricEntry
+from market.ingest_log import record_ingest_run
+from market.raw_landing import RawArtifact, write_raw_payload
 from screener.registry import metric_units
 
 
@@ -456,6 +461,91 @@ async def fetch_bond_rate_history() -> list[dict]:
 
 # ── 编排层 ───────────────────────────────────────────────────────
 
+_FINANCE_SOURCE = "eastmoney"
+
+
+def _report_date(date: str) -> _date | None:
+    """'20240930' / '2024-09-30' → date；非法返回 None（审计字段可空）。"""
+    try:
+        text = str(date).replace("-", "")
+        return _date(int(text[:4]), int(text[4:6]), int(text[6:8]))
+    except (TypeError, ValueError):
+        return None
+
+
+async def _prepare_financial_raw(
+    dataset: str,
+    date: str,
+    fetch: Callable[[str], Awaitable[list[dict]]],
+) -> tuple[list[dict], RawArtifact | None, datetime]:
+    """财务采集统一前段：拉取 → 原始落盘（尽力而为）→ 契约校验。
+
+    - 拉取异常：记 ingest_runs(failed) 后原样抛出（financial_sync 已隔离）；
+    - 契约不通过：记 ingest_runs(rejected) 并抛 ValueError，阻止发布到消费表；
+    - 落盘失败只告警，不影响契约校验与后续入库。
+    """
+    from core.logging import logger
+
+    started_at = datetime.now(UTC)
+    try:
+        raw = await fetch(date)
+    except Exception as e:
+        await record_ingest_run(
+            source=_FINANCE_SOURCE,
+            dataset=dataset,
+            trade_date=_report_date(date),
+            started_at=started_at,
+            finished_at=datetime.now(UTC),
+            status="failed",
+            error_message=str(e),
+        )
+        raise
+
+    raw = raw or []
+    artifact: RawArtifact | None = None
+    try:
+        artifact = write_raw_payload(_FINANCE_SOURCE, dataset, date, raw)
+    except Exception as e:  # noqa: BLE001 — 原始落盘失败不阻断主流程
+        logger.warning("raw landing 落盘失败 %s/%s: %s", _FINANCE_SOURCE, dataset, e)
+
+    result = validate_financial_rows(dataset, raw)
+    if not result.ok:
+        msg = "数据契约校验失败: " + "; ".join(result.errors)[:300]
+        await record_ingest_run(
+            source=_FINANCE_SOURCE,
+            dataset=dataset,
+            trade_date=_report_date(date),
+            started_at=started_at,
+            finished_at=datetime.now(UTC),
+            status="rejected",
+            row_count=len(raw),
+            content_hash=artifact.content_hash if artifact else None,
+            file_path=artifact.file_path if artifact else None,
+            error_message=msg,
+        )
+        raise ValueError(msg)
+    return raw, artifact, started_at
+
+
+async def _record_financial_ok(
+    dataset: str,
+    date: str,
+    started_at: datetime,
+    artifact: RawArtifact | None,
+    row_count: int,
+) -> None:
+    await record_ingest_run(
+        source=_FINANCE_SOURCE,
+        dataset=dataset,
+        trade_date=_report_date(date),
+        started_at=started_at,
+        finished_at=datetime.now(UTC),
+        status="ok",
+        row_count=row_count,
+        content_hash=artifact.content_hash if artifact else None,
+        file_path=artifact.file_path if artifact else None,
+    )
+
 
 async def ingest_marketwide_yjbb(db, date: str) -> int:
     """全市场业绩报表灌库（roe/gross_margin/revenue/net_income/net_margin/eps/bvps）。
@@ -464,7 +554,7 @@ async def ingest_marketwide_yjbb(db, date: str) -> int:
     """
     from core.logging import logger
 
-    raw = await fetch_yjbb_raw(date)
+    raw, artifact, started_at = await _prepare_financial_raw("yjbb", date, fetch_yjbb_raw)
     year, period = _fiscal(f"{date[:4]}-{date[4:6]}-{date[6:8]} 00:00:00")
     collected: dict[str, list] = {}
     for row in raw:
@@ -478,6 +568,7 @@ async def ingest_marketwide_yjbb(db, date: str) -> int:
         except Exception as e:  # noqa: BLE001 — 单行失败不阻塞全市场
             logger.warning("yjbb 行入库失败 %s: %s", ticker, e)
     ok = await upsert_metrics_batch(db, collected)
+    await _record_financial_ok("yjbb", date, started_at, artifact, len(collected))
     logger.info("全市场业绩报表入库: %d/%d 家（%d 行）", len(collected), len(raw), ok)
     return len(collected)
 
@@ -530,7 +621,7 @@ async def ingest_marketwide_zcfz(db, date: str) -> int:
     """全市场资产负债表灌库（total_assets/total_liabilities/debt_to_equity/current_ratio）。"""
     from core.logging import logger
 
-    raw = await fetch_zcfz_raw(date)
+    raw, artifact, started_at = await _prepare_financial_raw("zcfz", date, fetch_zcfz_raw)
     collected: dict[str, list] = {}
     for row in raw:
         ticker = str(row.get("股票代码") or "").strip()
@@ -547,6 +638,7 @@ async def ingest_marketwide_zcfz(db, date: str) -> int:
         except Exception as e:  # noqa: BLE001 — 单行失败不阻塞全市场
             logger.warning("zcfz 行入库失败 %s: %s", ticker, e)
     ok = await upsert_metrics_batch(db, collected)
+    await _record_financial_ok("zcfz", date, started_at, artifact, len(collected))
     logger.info("全市场资产负债表入库: %d/%d 家（%d 行）", len(collected), len(raw), ok)
     return len(collected)
 
@@ -555,7 +647,7 @@ async def ingest_marketwide_xjll(db, date: str) -> int:
     """全市场现金流量表灌库（operating_cash_flow）。"""
     from core.logging import logger
 
-    raw = await fetch_xjll_raw(date)
+    raw, artifact, started_at = await _prepare_financial_raw("xjll", date, fetch_xjll_raw)
     collected: dict[str, list] = {}
     for row in raw:
         ticker = str(row.get("股票代码") or "").strip()
@@ -572,6 +664,7 @@ async def ingest_marketwide_xjll(db, date: str) -> int:
         except Exception as e:  # noqa: BLE001 — 单行失败不阻塞全市场
             logger.warning("xjll 行入库失败 %s: %s", ticker, e)
     ok = await upsert_metrics_batch(db, collected)
+    await _record_financial_ok("xjll", date, started_at, artifact, len(collected))
     logger.info("全市场现金流量表入库: %d/%d 家（%d 行）", len(collected), len(raw), ok)
     return len(collected)
 
@@ -588,7 +681,7 @@ async def ingest_marketwide_sy(db, date: str) -> int:
     from core.logging import logger
     from market.models import FinancialMetric
 
-    raw = await fetch_sy_raw(date)
+    raw, artifact, started_at = await _prepare_financial_raw("sy", date, fetch_sy_raw)
     year, period = _fiscal(f"{date[:4]}-{date[4:6]}-{date[6:8]} 00:00:00")
     collected: dict[str, list] = {}
     has_sy: set[str] = set()
@@ -633,6 +726,7 @@ async def ingest_marketwide_sy(db, date: str) -> int:
         )
         zero_count += 1
     ok = await upsert_metrics_batch(db, collected)
+    await _record_financial_ok("sy", date, started_at, artifact, len(collected))
     logger.info("全市场商誉入库: %d 家有商誉 + %d 家补零（共 %d 行）", len(has_sy), zero_count, ok)
     return len(collected)
 
@@ -645,7 +739,7 @@ async def ingest_marketwide_fhps(db, date: str) -> int:
     """
     from core.logging import logger
 
-    raw = await fetch_fhps_raw(date)
+    raw, artifact, started_at = await _prepare_financial_raw("fhps", date, fetch_fhps_raw)
     year = int(date[:4])
     collected: dict[str, list] = {}
     for row in raw:
@@ -659,6 +753,7 @@ async def ingest_marketwide_fhps(db, date: str) -> int:
         except Exception as e:  # noqa: BLE001 — 单行失败不阻塞全市场
             logger.warning("fhps 行入库失败 %s: %s", ticker, e)
     ok = await upsert_metrics_batch(db, collected)
+    await _record_financial_ok("fhps", date, started_at, artifact, len(collected))
     logger.info("全市场分红送转入库: %d/%d 家（%d 行）", len(collected), len(raw), ok)
     return len(collected)
 
@@ -676,7 +771,9 @@ async def ingest_marketwide_main_finance(db, date: str | None = None) -> int:
     from core.logging import logger
 
     date = date or _latest_report_date()
-    raw = await fetch_main_finance_raw(date)
+    raw, artifact, started_at = await _prepare_financial_raw(
+        "main_finance", date, fetch_main_finance_raw
+    )
     collected: dict[str, list] = {}
     for row in raw:
         ticker = str(row.get("SECURITY_CODE") or "").strip()
@@ -692,6 +789,7 @@ async def ingest_marketwide_main_finance(db, date: str | None = None) -> int:
         except Exception as e:  # noqa: BLE001 — 单行失败不阻塞全市场
             logger.warning("F10 主要指标行入库失败 %s: %s", ticker, e)
     ok = await upsert_metrics_batch(db, collected)
+    await _record_financial_ok("main_finance", date, started_at, artifact, len(collected))
     logger.info("全市场 F10 主要指标入库: %d/%d 家（%d 行）", len(collected), len(raw), ok)
     return len(collected)
 

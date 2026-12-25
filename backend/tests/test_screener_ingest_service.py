@@ -16,6 +16,14 @@ from screener.ingest import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _small_sample_contract(monkeypatch):
+    """单测 mock 小样本（1–3 行）：仅在此放开最小行数阈值，生产阈值不降。"""
+    from market import contracts
+
+    monkeypatch.setattr(contracts, "DATASET_MIN_ROWS", {k: 1 for k in contracts.DATASET_MIN_ROWS})
+
+
 class TestIngestMarketwideYjbb:
     async def test_bulk_ingest(self, test_session: AsyncSession, monkeypatch):
         raw = [
@@ -46,13 +54,14 @@ class TestIngestMarketwideYjbb:
         assert moutai_roe.metric_value == 26.09
 
     async def test_bad_ticker_rows_skipped(self, test_session: AsyncSession, monkeypatch):
-        raw = [
-            {"股票代码": None, "净资产收益率": 10.0},
-            {"股票代码": "600519", "净资产收益率": 26.09},
+        # 契约要求 ticker 合法比例 ≥99%：用 100 条合法 + 1 条非法验证「非法行跳过」，
+        # 而不是放宽契约阈值（50% 非法本就该整批拒绝）。
+        raw = [{"股票代码": None, "净资产收益率": 10.0}] + [
+            {"股票代码": f"{600000 + i:06d}", "净资产收益率": 10.0} for i in range(100)
         ]
         monkeypatch.setattr("screener.ingest.fetch_yjbb_raw", AsyncMock(return_value=raw))
         n = await ingest_marketwide_yjbb(test_session, date="20240930")
-        assert n == 1
+        assert n == 100
 
     async def test_eps_and_growth_fields_mapped(self, test_session: AsyncSession, monkeypatch):
         raw = [
