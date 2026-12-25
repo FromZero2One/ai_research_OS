@@ -233,6 +233,7 @@ PYTHONPATH=. alembic current / history                 # 查看
 ## 外部 MCP 数据源
 
 - **akshare**：`market/akshare_executor.py` 调用外部 `akshare_mcp` venv（`AKSHARE_MCP_DIR`），是**全仓库唯一** akshare 子进程执行入口：`run_akshare` 返回 stdout（失败/未配置返回 None），`run_akshare_payload` 解析 `__R__:` 后的 JSON payload（未配置/非零退出/异常抛 `RuntimeError`，无标记返回 None）；`screener/ingest.py::_run_child` 保留为委托统一入口的兼容薄封装（工具脚本仍按此名调用），`backtest_data.py` 直接调用统一入口。子进程直连 Tencent/Sina/Eastmoney 数据源；价格/财务/估值三条采集链均无外部数据库依赖，可配云端 MCP 兜底（`AKSHARE_CLOUD_MCP_URL`，留空禁用）
+- **数据源适配器接缝（`market/sources/`，P1-1）**：统一载荷 `SourcePayload(source, dataset, trade_date, rows, fetched_at, meta)` 与 `SourceAdapter` 协议；当前唯一真实适配器为 `sina.py`（全市场快照，由 `pipeline/market_sync.py` 调用），`registry.py` 维护 `SOURCE_PRIORITY` 与 `fetch_with_fallback`（主源失败自动尝试次源，保留失败源错误清单供 `ingest_runs` 记录）。**新增数据源**：新增 `market/sources/<source>.py` 实现适配器，并在 `SOURCE_PRIORITY` 登记数据集优先级（或调用时显式传 `priority`）；不伪造未接入的数据源
 
 ## 后台任务
 

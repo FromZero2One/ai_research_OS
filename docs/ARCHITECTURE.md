@@ -76,7 +76,7 @@ core（地基，无业务语义）
 
 | 模块 | 职责 | 关键文件 |
 |---|---|---|
-| `market` | 行情、财务三表、行业分类（含历史）、上市/退市日期、数据保鲜（`stock_pledge` 表保留不再刷新）——**数字唯一事实源**；股票检索查 `stock_listing` | `service/` + `routes/` 子目录 + akshare_executor |
+| `market` | 行情、财务三表、行业分类（含历史）、上市/退市日期、数据保鲜（`stock_pledge` 表保留不再刷新）——**数字唯一事实源**；股票检索查 `stock_listing` | `service/` + `routes/` 子目录 + akshare_executor + `sources/`（适配器接缝） |
 | `screener` | 价值筛选全链：量化初筛、财务事实检查、三段报告、回测、前瞻跟踪、价表重建（见 §4） | compose / screening / fact_checks / report / backtest |
 | `collect` | 数据采集统一入口：登记全部采集脚本与日更任务，后台运行、实时日志、取消（`/api/v1/collect/*`，前端 `/collect`） | registry / runner / routes |
 | `core` | 配置、DB、调度、事件审计、Redis 缓存适配 | 见下 |
@@ -192,6 +192,7 @@ POST /api/v1/screener/runs（mode 必须为 presets）
 
 - 全市场快照：新浪 `Market_Center` 分页（东财风控应对）；日更解析 `name/turnover/mktcap/nmc`（万元×1e4 → 元），经 `market/contracts.py` 契约校验、原始落盘与 `ingest_runs` 审计后，同事务写 `stock_prices`（OHLCV）与 `market.stock_snapshot`（选股用），并用 `settlement` 精确回填 `adjusted_close`、从 `nmc/trade` 反推 `outstanding_share`；请求 `raise_for_status()`、字段 `_as_float` 清洗、最小行数/覆盖率校验（失败判 `empty_snapshot` / `incomplete_snapshot` / `contract_rejected` 跳过并记 freshness error）、同日重跑 `ON CONFLICT DO UPDATE` 纠正旧 bar 后重算复权
 - 选股快照来源（P1-1）：选股只读 `market.stock_snapshot` 最近交易日（`screener/screening.py::fetch_market_spot(db)` → `market/snapshot.py::load_latest_snapshot`），不再内嵌外网抓取脚本或 Redis 快照缓存；无快照时显式抛 `DataSourceError` 并指引先运行行情日更（`POST /api/v1/scheduler/run/market_data_update`）
+- 数据源适配器接缝（`market/sources/`）：`base.py` = `SourcePayload` + `SourceAdapter` 协议；`sina.py` = 唯一真实适配器（全市场快照）；`registry.py` = `SOURCE_PRIORITY`（`market_snapshot -> ("sina",)`）+ `fetch_with_fallback(dataset, adapters, priority=...)`（按优先级调用，失败源错误清单留给 `ingest_runs` 审计）。**新增数据源** = 新模块实现适配器（返回 `SourcePayload`）+ 在 `SOURCE_PRIORITY` 登记数据集优先级（或调用时显式传 `priority`）；`pipeline/market_sync.py` 经 `sina` 适配器取数，当前不造假其他源
 - 批量写：财务/行情入库走 `INSERT ... ON CONFLICT DO UPDATE`（依赖 2026-12-23 S3 唯一约束），回测财务按 `(fiscal_year, fiscal_period)` 批量查询、`outcomes_backfill` 批量删写；报告期口径统一 `backtest.pick_financial_period`（4-30 平票取年报），`FinancialRepository.get_for_ticker` 按逻辑期间顺序排序
 - 历史日线：统一入口 `market/price_history.py`（新浪 `stock_zh_a_daily`：不复权 + hfq 因子 + 流通股本；实时单票补采/批量补漏/整表重建共用）；整表重建走 `screener/price_staging.py` + `tools/rebuild_price_table.py`
 - 财务三表：业绩/资产负债/现金流（市场级一次调用，~5000 只/期）

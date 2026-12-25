@@ -30,6 +30,8 @@ from market.price_snapshot import (
 from market.raw_landing import write_raw_payload
 from market.service.shared import MARKET_FRESHNESS_TICKER, record_freshness
 from market.snapshot import snapshot_rows_from_fetch, upsert_stock_snapshot
+from market.sources import sina
+from market.sources.registry import fetch_with_fallback
 
 # asyncpg 单条语句绑定参数上限为 32767；StockPrice 批量 upsert 每行 12 个参数
 # （含默认 uuid 主键与 source/adj_type），全市场 ~5,500 行拼成一条 multi-values INSERT 会超限
@@ -137,26 +139,35 @@ async def market_data_update() -> dict:
                 await _record_market_freshness("ok", record_count=0)
                 return {"status": "up_to_date", "date": str(target), "rows": 0}
             started_at = dt.datetime.now(dt.UTC)
-            try:
-                rows = await _fetch_snapshot(client)
-            except Exception as e:
+
+            async def _rows_fetcher() -> list[dict]:
+                return await _fetch_snapshot(client)
+
+            adapter = sina.SinaSnapshotAdapter(_rows_fetcher)
+            source_payload, source_errors = await fetch_with_fallback(
+                "market_snapshot",
+                {sina.SOURCE: lambda: adapter.fetch(sina.DATASET, trade_date=target)},
+            )
+            if source_payload is None:
+                error_text = "; ".join(source_errors) or "未知数据源错误"
                 await record_ingest_run(
-                    source="sina",
+                    source=sina.SOURCE,
                     dataset="market_snapshot",
                     trade_date=target,
                     started_at=started_at,
                     finished_at=dt.datetime.now(dt.UTC),
                     status="failed",
-                    error_message=str(e),
+                    error_message=error_text,
                 )
-                raise
+                raise RuntimeError(error_text)
 
-        rows = rows or []
-        fetched_at = dt.datetime.now(dt.UTC)
+        rows = source_payload.rows or []
+        source_name = source_payload.source
+        fetched_at = source_payload.fetched_at
         artifact = None
         try:
             artifact = write_raw_payload(
-                "sina", "market_snapshot", target, rows, fetched_at=fetched_at
+                source_name, "market_snapshot", target, rows, fetched_at=fetched_at
             )
         except Exception as e:  # noqa: BLE001 — 原始落盘失败不阻断主流程
             logger.warning("Market data update: raw landing 落盘失败: %s", e)
@@ -172,7 +183,7 @@ async def market_data_update() -> dict:
             detail = f"{reason}: " + "; ".join(result.errors)
             logger.warning("Market data update: 快照校验未通过（%s），跳过", detail)
             await record_ingest_run(
-                source="sina",
+                source=source_name,
                 dataset="market_snapshot",
                 trade_date=target,
                 started_at=started_at,
@@ -212,7 +223,7 @@ async def market_data_update() -> dict:
         async with managed_session() as session:
             await _upsert_price_batches(session, payload)
             await upsert_stock_snapshot(
-                session, target, snapshot_rows, source="sina", fetched_at=fetched_at
+                session, target, snapshot_rows, source=source_name, fetched_at=fetched_at
             )
             filled = await _backfill_adjusted_close(session, target, settlements)
             await record_freshness(
@@ -225,7 +236,7 @@ async def market_data_update() -> dict:
             await session.commit()
 
         await record_ingest_run(
-            source="sina",
+            source=source_name,
             dataset="market_snapshot",
             trade_date=target,
             started_at=started_at,
@@ -234,6 +245,7 @@ async def market_data_update() -> dict:
             row_count=len(payload),
             content_hash=artifact.content_hash if artifact else None,
             file_path=artifact.file_path if artifact else None,
+            error_message="; ".join(source_errors) if source_errors else None,
         )
         logger.info(
             "Market data update: %s 批量写入 %d 只（复权回填 %d 只）", target, len(payload), filled

@@ -265,10 +265,10 @@ validate_financial_rows(dataset, raw) ──失败──► raise ValueError →
     - 按优先级依次调用；成功即返回 `(payload, errors)`（`errors` 保留前面失败源描述，便于 `ingest_runs` 记录）；全失败返回 `(None, errors)`；未注册任何源时返回 `(None, ["未配置数据源: <dataset>"])`。
 - `market_sync`：`payload, source_errors = await fetch_with_fallback("market_snapshot", {"sina": _sina_snapshot_closure}, priority=settings.MARKET_SNAPSHOT_SOURCES?)` —— 不新增配置先用常量 `SOURCE_PRIORITY`；失败沿用现有 error 语义（`freshness error`，若 `fetch_with_fallback` 吞掉异常则返回 skipped 而非 raise；**保持** 既有测试 `test_fetch_failure_records_freshness_error_and_raises` 语义：全失败时把最后一个异常 raise 出来或重抛；实现约定：`fetch_with_fallback` 返回 errors，同时 `market_sync` 在 `payload is None` 时 `raise RuntimeError("; ".join(errors))`）。
 
-- [ ] **Step 1（TDD RED）** 写 `tests/test_market_sources.py` 全失败路径/fallback 用例，确认 RED。
-- [ ] **Step 2** 实现 `market/sources/` 四文件并接入 `pipeline/market_sync.py`。
-- [ ] **Step 3** 定向 pytest：`tests/test_market_sources.py tests/test_market_sync.py`；改动 ruff。
-- [ ] **Step 4** 更新 `docs/ARCHITECTURE.md`（数据源接缝扩展指引：新增源 = 新模块实现适配器 + 登记 `SOURCE_PRIORITY`）与 `backend/README.md`。
+- [x] **Step 1（TDD RED）** 写 `tests/test_market_sources.py` 全失败路径/fallback 用例，确认 RED。
+- [x] **Step 2** 实现 `market/sources/` 四文件并接入 `pipeline/market_sync.py`。
+- [x] **Step 3** 定向 pytest：`tests/test_market_sources.py tests/test_market_sync.py`；改动 ruff。
+- [x] **Step 4** 更新 `docs/ARCHITECTURE.md`（数据源接缝扩展指引：新增源 = 新模块实现适配器 + 登记 `SOURCE_PRIORITY`）与 `backend/README.md`。
 
 **估计：** 0.5 天。**风险：** `_fetch_snapshot` 现有测试 monkeypatch 在 `ms` 模块命名空间；适配器闭包引用 `ms._fetch_snapshot`（模块全局名）即可保持 monkeypatch 生效，注意不要在模块导入时提前绑定。
 
@@ -334,6 +334,7 @@ Task B（契约纯函数）┘
 | 2026-12-25 | Task B（契约纯函数） | `market/contracts.py` + `tests/test_market_contracts.py` 已写并全绿（79 passed 含 B）；ruff 通过 |
 | 2026-12-25 | Task C（raw landing + ingest_runs + 财务契约接线） | 迁移 `c4e8f2a1b9d3` 已升 dev 库（单 head，建 `market.ingest_runs` + `market.stock_snapshot`）；定向 pytest 98 passed（`test_raw_landing`/`test_ingest_runs`/`test_screener_ingest_contracts`/`test_screener_ingest_service`/`test_screener_ingest`/`test_financial_sync`/`test_screener_market_data`/`test_screener_backtest_data`），1 例既有小样本测试适配契约后重跑 12 passed；改动文件 ruff 通过；`prune_raw_landing.py --dry-run` 可运行；README/tools README 已更新 |
 | 2026-12-25 | Task D（本地快照 + 选股读本地） | 定向 pytest 84 passed（`test_market_snapshot`/`test_screener_spot_cache`/`test_screener_screening`/`test_screener_offline`/`test_screener_report_spot_time`/`test_market_sync`/`test_screener_api`/`test_screener_presets_run`）；断网验收 test_screener_offline 通过（`_run_subprocess`/`httpx.AsyncClient` 调用计数 0，与基线判定结果一致）；改动文件 ruff 通过；ARCHITECTURE 已同步选股读本地快照 |
+| 2026-12-25 | Task E（适配器接缝 market/sources/） | 定向 pytest 40 passed（`test_market_sources` + `test_market_sync`）；改动文件 ruff 通过；`pipeline/market_sync.py` 快照取数改走 `fetch_with_fallback("market_snapshot", ...)` → `sina.SinaSnapshotAdapter`；ARCHITECTURE/backend README 已补扩展指引 |
 
 ## 8. 相关文档
 
