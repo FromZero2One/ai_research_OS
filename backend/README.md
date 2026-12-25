@@ -56,7 +56,7 @@ Market（数字唯一事实源） → Screener（确定性筛选）
 
 行业专属指标（F10）：银行侧净息差、不良贷款/贷款总额、不良率、拨备率、一级资本充足率；保险侧净投资收益率、已赚保费、偿付能力充足率。SW 一级行业把保险与券商同归“非银金融”，服务层用 F10 保费/贷款字段进一步区分 `financial_type`，银行/保险预设据此只筛对应子行业。
 
-筛选与判定全部确定性执行（2026-11-25 深判退役）。迁移链至 `c4e8f2a1b9d3`（2026-12-25 P1-1 迁移 2：新增 `market.ingest_runs` 采集审计与 `market.stock_snapshot` 本地快照表），上一节点 `b7e4c2a9d1f6`（P1-1 迁移 1：`market.stock_prices` 加 `source`/`adj_type` 溯源列），再上一节点 `a9b8c7d6e5f4`（2026-12-25 P0：v9 三窗口证据重裁刷新内置种子——核心资产/高成长恢复启用，质量价值 GARP 保持禁用），再上一节点 `d5c1a9b3e7f2`（2026-12-24：删 `ScreenerJudgement.confidence` 并收敛 `uq_screener_runs_active` 谓词），再上一节点 `c4f7a2d9e1b6`（2026-12-24 WP-D：TTM 口径指标 + `pb` 归母 `bvps` 种子刷新），再上一节点 `b8e2f4c6d1a3`（2026-12-23 S3：清理重复行后为 `market.financial_metrics` 加 `uq(ticker,fiscal_year,fiscal_period,metric_name)`、`market.data_freshness` 加 `uq(ticker,data_type)`，新增 `stock_prices(date)` 与 `financial_metrics(fiscal_year,fiscal_period)` 索引），再上一节点 `f3c9d1e7a2b4`（2026-12-23 S1：刷新内置种子，移除 `pledge_ratio` 与 `earnings_yield_spread`），schema `screener`。2026-12-02 优化批次：`b1c9e5a7d3f2`（删 valuation_history 孤儿表）→ `c2d8f4a6b9e1`（run_outcomes 前瞻跟踪）→ `d3e9a7c5b1f4`（种子刷新：红旗指标 + 预设红旗检查项）→ `e4f0b8d6c2a5`（种子刷新：分红指标）→ `e5c1f7a9b3d2`（删 4 张遗留表）→ `e6d2a8b4c1f3`（下线 company/document/knowledge）→ `f3c9d1e7a2b4`（S1 种子刷新）→ `b8e2f4c6d1a3`（S3 市场约束与索引）。
+筛选与判定全部确定性执行（2026-11-25 深判退役）。迁移链至 `e9a3c5d7b1f2`（2026-12-25 P1-2：新增 `core.collect_runs` 采集运行持久化表），上一节点 `c4e8f2a1b9d3`（2026-12-25 P1-1 迁移 2：新增 `market.ingest_runs` 采集审计与 `market.stock_snapshot` 本地快照表），再上一节点 `b7e4c2a9d1f6`（P1-1 迁移 1：`market.stock_prices` 加 `source`/`adj_type` 溯源列），再上一节点 `a9b8c7d6e5f4`（2026-12-25 P0：v9 三窗口证据重裁刷新内置种子——核心资产/高成长恢复启用，质量价值 GARP 保持禁用），再上一节点 `d5c1a9b3e7f2`（2026-12-24：删 `ScreenerJudgement.confidence` 并收敛 `uq_screener_runs_active` 谓词），再上一节点 `c4f7a2d9e1b6`（2026-12-24 WP-D：TTM 口径指标 + `pb` 归母 `bvps` 种子刷新），再上一节点 `b8e2f4c6d1a3`（2026-12-23 S3：清理重复行后为 `market.financial_metrics` 加 `uq(ticker,fiscal_year,fiscal_period,metric_name)`、`market.data_freshness` 加 `uq(ticker,data_type)`，新增 `stock_prices(date)` 与 `financial_metrics(fiscal_year,fiscal_period)` 索引），再上一节点 `f3c9d1e7a2b4`（2026-12-23 S1：刷新内置种子，移除 `pledge_ratio` 与 `earnings_yield_spread`），schema `screener`。2026-12-02 优化批次：`b1c9e5a7d3f2`（删 valuation_history 孤儿表）→ `c2d8f4a6b9e1`（run_outcomes 前瞻跟踪）→ `d3e9a7c5b1f4`（种子刷新：红旗指标 + 预设红旗检查项）→ `e4f0b8d6c2a5`（种子刷新：分红指标）→ `e5c1f7a9b3d2`（删 4 张遗留表）→ `e6d2a8b4c1f3`（下线 company/document/knowledge）→ `f3c9d1e7a2b4`（S1 种子刷新）→ `b8e2f4c6d1a3`（S3 市场约束与索引）。
 
 ### 预设回测（脚本直调纯函数，落 JSON）
 
@@ -154,7 +154,7 @@ PostgreSQL 用 schema 做模块隔离，初始化 SQL 见 `docker/init.sql`：
 | Schema | 表 |
 |--------|-----|
 | `market` | stock_prices（pkey + uq(ticker,date) + ix_market_stock_prices_date；`source`/`adj_type` 溯源列）, financial_metrics（含 announcement_date，PIT；uq(ticker,fiscal_year,fiscal_period,metric_name) + ix(fiscal_year,fiscal_period)）, stock_industry, stock_industry_history, stock_listing, stock_pledge（表保留，2026-12-23 起不再刷新）, data_freshness（uq(ticker,data_type)）, ingest_runs（采集审计：来源/数据集/状态/行数/原始文件/哈希）, stock_snapshot（全市场快照本地表，uq(trade_date,ticker)） |
-| `core` | event_log（只写审计；task_records/observations 表为已删模块残留） |
+| `core` | event_log（只写审计；task_records/observations 表为已删模块残留）, collect_runs（采集运行持久化：run_id/task_id/task_name/kind/status/started_at/finished_at/duration_ms/exit_code/error_message/log_tail/output_truncated；索引 task_id+started_at / started_at / status） |
 | `screener` | screener_runs, screener_judgements, screener_metric_defs, screener_presets/criteria_presets, run_outcomes 活跃；backtest_runs, portfolios, performance_snapshots, screener_rules 遗留表 2026-12-22 已删（备份 backups/legacy_screener_tables_*.json） |
 
 - `company` / `document` / `knowledge` schema 与 `research` / `portfolio` / `ai` schema 已删除（迁移 `e6d2a8b4c1f3` / `b7d9f1a3c5e8`）
@@ -180,6 +180,13 @@ PostgreSQL 用 schema 做模块隔离，初始化 SQL 见 `docker/init.sql`：
   FROM market.ingest_runs ORDER BY started_at DESC LIMIT 20;
   ```
   阈值集中在 `market/contracts.py`，按实际数据修正时需在计划文档记录原因，不得为过闸门调低掩盖残缺。
+
+### 运行态持久化与生命周期（P1-2）
+
+- **采集运行写穿**：`collect/runner.py` 的 `start_task` 在 `core.collect_runs` 插入 `running` 行；终态（`success/failed/cancelled/interrupted`）在同一短事务更新行并写 `core.event_log`（`collect.completed` / `collect.failed` / `collect.cancelled` / `collect.interrupted`）；内存仅保留实时 `output` 与子进程句柄。`log_tail` 限最后 8000 字符（`output` 由 `log_tail.splitlines()` 恢复，`output_truncated` 保留超过 400 行语义）。
+- **API 读 DB**：`/api/v1/collect/tasks|runs|runs/{id}` 读 `core.collect_runs`（详情运行中合并内存实时输出，重启后从 `log_tail` 恢复）；前端状态新增 `interrupted`（「已中断」）。
+- **启动恢复**：lifespan 在 DB 检查后、调度器启动前执行——残留 `screener_runs` `pending/screening → failed`（error `服务重启中断`，写 `screener.failed` event，释放活跃部分唯一索引）；残留 `core.collect_runs` `running → interrupted`（写 `collect.interrupted` event）；恢复异常只 warning 不阻断启动。
+- **优雅关闭**：`stop_scheduler()` → `collect.runner.shutdown()`（终止采集子进程并落 `interrupted`）→ `background.cancel_all(timeout=5.0)`（取消并限时等待后台任务）→ `fail_active_runs("服务关闭中断")`（残留活跃选股 run 落 `failed` + event_log）→ 关闭 Redis cache / engine。`tools/reset_stuck_runs.py` 保留作手工兜底。
 
 ### 迁移
 
@@ -241,7 +248,7 @@ PYTHONPATH=. alembic current / history                 # 查看
 
 APScheduler 定时任务（`core/scheduler.py`）：仅 2 个 cron——`daily_pipeline`（工作日 18:00，`DAILY_PIPELINE_SCHEDULE`，统一日更管道：行情日更 → 财务刷新 → 写市场级 `data_freshness` → 定时选股；替代原 `MARKET_DATA_SCHEDULE` / `FINANCIAL_DATA_SCHEDULE` / `SCREENER_SCHEDULE` 三个独立 cron）、`outcomes_backfill`（工作日 8:00，`OUTCOMES_BACKFILL_SCHEDULE`，前瞻跟踪 outcome 回填）。子步骤 `market_data_update` / `financial_data_update` / `screener_schedule` 仍注册为手动任务（`POST /api/v1/scheduler/run/{job_name}`）。状态见 `GET /api/v1/scheduler/status`。
 
-数据采集模块（`collect/`）：`registry.py` 集中登记全部采集脚本与日更任务（`job` / `script` / `manual` 三类，白名单固定命令与参数）；`runner.py` 为内存态运行器——`job` 任务复用 `core.scheduler.run_job`，`script` 任务用 `subprocess.Popen` 启动后端 venv Python 子进程并由线程读取合并日志（Windows 下 `uvicorn --reload` 使用 SelectorEventLoop，不能使用 `asyncio` 子进程 API），支持取消与最近 400 行日志缓存；路由 `/api/v1/collect/*` 提供任务清单、启动、运行记录、日志与取消。
+数据采集模块（`collect/`）：`registry.py` 集中登记全部采集脚本与日更任务（`job` / `script` / `manual` 三类，白名单固定命令与参数）；`models.py` / `store.py` 持久化运行记录到 `core.collect_runs`；`runner.py` 写穿 DB + 内存实时日志缓冲——`job` 任务复用 `core.scheduler.run_job`，`script` 任务用 `subprocess.Popen` 启动后端 venv Python 子进程并由线程读取合并日志（Windows 下 `uvicorn --reload` 使用 SelectorEventLoop，不能使用 `asyncio` 子进程 API），支持取消、最近 400 行日志缓存与优雅关闭（终止子进程并落 `interrupted`）；路由 `/api/v1/collect/*` 提供任务清单、启动、运行记录、日志与取消，数据读 DB 可跨重启保留。
 
 ## 测试
 
@@ -269,4 +276,4 @@ powershell -NoProfile -File tools\run_quality_gate.ps1 -Mode full -BaseRef origi
 - pytest `-Mode fast` 为 `-m fast`（纯函数测试，不碰 DB/网络）；`-Mode full` 为单进程顺序全量（**禁止并发运行多个 pytest**）；
 - 前端有改动且未指定 `-SkipFrontend` 时运行 `cd frontend && npm run build`（vue-tsc -b + vite build）。
 
-conftest 自动创建专用 `airesearch_test` 库（拒绝连接开发库），无 Qdrant/embedding 依赖。2026-12-22 删除 document/knowledge 相关用例（`test_document.py`、`test_pdf_parser.py`、`test_content_classifier.py`、`test_freshness_coverage.py`）。**禁止并发运行多个 pytest**（共享 `airesearch_test` 会互相 TRUNCATE/种子冲突）；全量测试请分块顺序执行。2026-12-25 P1-1 收口全量基线：**589 passed, 2 skipped**（full 闸门实测 953.64s / 15:53）；`-Mode fast` 基线 280 passed / 2 skipped / 309 deselected（约 17s）。
+conftest 自动创建专用 `airesearch_test` 库（拒绝连接开发库），无 Qdrant/embedding 依赖。2026-12-22 删除 document/knowledge 相关用例（`test_document.py`、`test_pdf_parser.py`、`test_content_classifier.py`、`test_freshness_coverage.py`）。**禁止并发运行多个 pytest**（共享 `airesearch_test` 会互相 TRUNCATE/种子冲突）；全量测试请分块顺序执行。2026-12-25 P1-2 收口全量基线：fast 闸门 280 passed / 2 skipped / 328 deselected（14.85s）；ruff 16 文件 PASS；前端 build PASS（19.16s）；全量闸门后台运行中（用户指示先提交推送，结果待补记）。

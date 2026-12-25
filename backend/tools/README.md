@@ -15,7 +15,7 @@
 | `run_presets_live.py` | 按预设排队跑**实时选股**（规避 409，轮询并打印判定分布与推荐） |
 | `list_presets.py` | 列出全部预设的量化规则与检查项 |
 | `run_status.py` | 最近选股运行状态（直连 PG） |
-| `reset_stuck_runs.py` | 复位崩溃残留的 running 运行（`--apply`） |
+| `reset_stuck_runs.py` | 复位崩溃残留的 running 运行（`--apply`；应用启动已自动收敛，脚本保留兜底） |
 | `prune_raw_landing.py` | 清理过期 raw landing 原始数据目录（`--days` 默认 `RAW_RETENTION_DAYS`，`--dry-run` 只统计） |
 | `verify_red_flags.py` | 验证财务红旗事实检查（应收/存货/商誉等） |
 | `summarize_backtest.py` / `recompute_v6_annualized.py` | 回测结果汇总 / 年化重算 |

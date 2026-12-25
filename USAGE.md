@@ -477,7 +477,8 @@ GET  /api/v1/market/freshness/dashboard                # 数据新鲜度总览�
 - **日更 / 调度任务**：统一日更管道（`daily_pipeline`）、行情日更（`market_data_update`）、财务数据刷新（`financial_data_update`），显示下次自动运行时间与最近一次结果
 - **采集脚本**：证券列表与上市/退市日期、新浪行业分类、申万一级行业分类、申万行业分类历史、历史财务全量回补、TTM 报告期财务回补、红旗数据回填、回测报告期财务预补全、行情日更（脚本入口）；点击「运行」后用后端虚拟环境 Python 后台子进程执行，实时日志抽屉展示 stdout/stderr，可取消
 - **手动脚本**：行情价表整表重建（`rebuild_price_table.py`，涉及换表）只展示分步命令与复制按钮，须在终端手动执行
-- 长耗时任务启动前有确认弹窗；同一任务运行中不可重复启动（不同任务可并行）；运行状态与日志保存在后端内存中（后端重启清空），最多保留最近 50 条运行记录、单次日志最近 400 行
+- 长耗时任务启动前有确认弹窗；同一任务运行中不可重复启动（不同任务可并行）；运行记录持久化到 `core.collect_runs`（后端重启后仍可查历史运行与日志尾，详情 `output` 从 `log_tail` 恢复）；运行中日志内存实时缓冲最近 400 行，终态/关闭时写入限长 8000 字符日志尾；状态新增「已中断」（`interrupted`，启动残留或优雅关闭时标记）
+- 应用启动自动收敛上次遗留的活跃选股 run（`failed`，原因「服务重启中断」）与残留采集 run（`interrupted`），无需手工执行复位脚本；优雅关闭会终止运行中的采集子进程并落 `interrupted`、取消后台任务、把残留活跃选股 run 落 `failed`（原因「服务关闭中断」）；`tools/reset_stuck_runs.py` 保留作手工兜底
 
 **API**:
 ```
@@ -586,6 +587,9 @@ Invoke-RestMethod http://127.0.0.1:8000/health
 ### Q: 智能选股失败「本地无全市场快照（market.stock_snapshot 为空）」
 选股不再实时抓外网，而是读取行情日更写入的本地快照。先运行一次行情日更：
 `Invoke-RestMethod -Method Post http://127.0.0.1:8000/api/v1/scheduler/run/market_data_update`（或等 18:00 `daily_pipeline`），确认 `market.stock_snapshot` 有行后再触发选股。若行情日更被拒绝，查 `market.ingest_runs` 最近 `dataset='market_snapshot'` 行的 `status/error_message`；常见原因是快照残缺（行数不足/字段覆盖率低）或外网无法访问。原始落盘默认保留 90 天，清理用 `tools/prune_raw_landing.py --dry-run` / `--days 30`。
+
+### Q: 后端重启后选股/采集运行状态变「失败（服务重启中断）」或「已中断」
+这是正常的启动恢复：上次进程遗留的 `pending` / `screening` 选股运行会标为 `failed`（原因「服务重启中断」，释放并发触发锁），残留 `running` 采集运行标为 `interrupted`；两者都会写 `core.event_log` 审计。直接重新触发即可，无需手工删表；`tools/reset_stuck_runs.py --apply` 仅作为兜底工具保留。
 
 ### Q: Redis 连接超时
 把 `backend/.env` 中 `REDIS_URL` 改为 `redis://127.0.0.1:6380/0` 后重启后端即可。Redis 只作查询缓存，故障不会阻塞选股（快照来自本地表），无需备份。
