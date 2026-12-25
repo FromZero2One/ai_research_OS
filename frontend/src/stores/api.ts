@@ -62,7 +62,7 @@ async function fetchApi<T>(path: string, options?: RequestInit): Promise<T> {
 
 // ── Generic hooks ──
 export function useList<T>(
-  key: MaybeRefOrGetter<string[]>,
+  key: MaybeRefOrGetter<readonly unknown[]>,
   url: MaybeRefOrGetter<string>,
   opts?: Partial<UseQueryOptions<T>>,
 ) {
@@ -73,7 +73,7 @@ export function useList<T>(
   })
 }
 
-export function useGet<T>(key: MaybeRefOrGetter<string[]>, url: MaybeRefOrGetter<string>, opts?: Partial<UseQueryOptions<T>>) {
+export function useGet<T>(key: MaybeRefOrGetter<readonly unknown[]>, url: MaybeRefOrGetter<string>, opts?: Partial<UseQueryOptions<T>>) {
   return useQuery<T>({
     queryKey: computed(() => toValue(key)),
     queryFn: () => fetchApi<T>(toValue(url)),
