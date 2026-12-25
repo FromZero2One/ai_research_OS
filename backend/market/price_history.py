@@ -44,7 +44,7 @@ def _as_float(value: object) -> float | None:
     return None if f != f else f
 
 
-_INSERT_CHUNK = 1500  # asyncpg 单条语句最多 32767 个绑定参数，本表 10 列 → 每批不超过 1500 行
+_INSERT_CHUNK = 1500  # asyncpg 单条语句最多 32767 个绑定参数，本表 12 列 → 每批不超过 1500 行
 
 
 async def sync_daily_to_pg(
@@ -81,6 +81,8 @@ async def sync_daily_to_pg(
                 "volume": b.get("volume"),
                 "adjusted_close": b.get("adjusted_close"),
                 "outstanding_share": b.get("outstanding_share"),
+                "source": b.get("source") or "sina",
+                "adj_type": b.get("adj_type") or "raw+hfq",
             }
             for b in bars
         ]

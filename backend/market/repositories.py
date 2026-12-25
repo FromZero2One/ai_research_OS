@@ -16,7 +16,7 @@ from market.crud import DomainRepository
 from market.domain import FinancialMetricEntry, FreshnessEntry, PriceEntry
 from market.models import DataFreshness, FinancialMetric, StockPrice
 
-# asyncpg 单条语句最多 32767 个绑定参数：每批 1500 行 × 最多 9 列 = 13500，留足余量
+# asyncpg 单条语句最多 32767 个绑定参数：每批 1500 行 × 最多 11 列 = 16500，留足余量
 _UPSERT_CHUNK = 1500
 
 
@@ -62,6 +62,8 @@ class PriceRepository(DomainRepository[StockPrice]):
                 "volume": e.volume,
                 "adjusted_close": e.adjusted_close,
                 "outstanding_share": e.outstanding_share,
+                "source": e.source,
+                "adj_type": e.adj_type,
             }
             for e in by_date.values()
         ]

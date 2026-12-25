@@ -136,7 +136,7 @@ POST /api/v1/screener/runs（mode 必须为 presets）
 ### 4.2 回测（脚本化，非链路）
 
 - `tools/run_backtest_queue.py` 直调 `backtest.py` 纯函数，结果落 `screener/reports/backtest-{preset}-{date}.json`
-- 数据只读本地 PG（`market.stock_prices`：`close` 不复权 / `adjusted_close` 后复权 / `outstanding_share` 流通股本；13.8M 行 / 5,279 只，含 57 只退市票）；缺失时用 `tools/rebuild_price_table.py` 从新浪补建
+- 数据只读本地 PG（`market.stock_prices`：`close` 不复权 / `adjusted_close` 后复权 / `outstanding_share` 流通股本 / `source` 来源（默认 `sina`）/ `adj_type` 复权口径（默认 `raw+hfq`）；13.8M 行 / 5,279 只，含 57 只退市票）；缺失时用 `tools/rebuild_price_table.py` 从新浪补建
 - 口径（2026-12-14~16 修复）：调仓日 = 法定披露截止日后首个交易日（无未来函数）；估值用不复权价、收益结算用后复权价；总市值 = 收盘 × 总股本（由当期 `net_income/eps` 反推，PIT 无前视），流通市值 = 收盘 × 当日流通股本；基准 H00300 全收益
 - 选股前卫生过滤（与实盘同口径）：停牌 / 低换手(<0.05%) / 小市值(<10亿) / 上市不满 1 年 / 已退市；行业按申万历史分类（`stock_industry_history`，按调仓日取当时行业）
 - 起始日闸门 2010-09-01（新浪日线仅近 16 年）；复权覆盖率闸门 90%；已计佣金/印花税/滑点

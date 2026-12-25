@@ -47,6 +47,8 @@ COPY_COLUMNS = (
     "volume",
     "adjusted_close",
     "outstanding_share",
+    "source",
+    "adj_type",
 )
 
 # 装载期用 stg_ 前缀建索引，换名后再改回与生产表逐字相同的名字。
@@ -179,6 +181,8 @@ def to_records(ticker: str, bars: Sequence[Mapping[str, Any]]) -> list[tuple]:
             b.get("volume"),
             b.get("adjusted_close"),
             b.get("outstanding_share"),
+            b.get("source") or "sina",
+            b.get("adj_type") or "raw+hfq",
         )
         for b in bars
     ]

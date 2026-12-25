@@ -105,6 +105,25 @@ async def test_price_repo_upsert_skips_existing(test_session: AsyncSession):
         )
     ).scalar_one()
     assert row.close == 10.0
+    assert row.source == "sina"
+    assert row.adj_type == "raw+hfq"
+
+
+async def test_price_repo_upsert_persists_custom_provenance(test_session: AsyncSession):
+    repo = PriceRepository(test_session)
+    day = dt.date(2026, 1, 6)
+    inserted = await repo.upsert(
+        "000001",
+        [PriceEntry(date=day, close=9.5, source="eastmoney", adj_type="raw")],
+    )
+    assert inserted == 1
+    row = (
+        await test_session.execute(
+            select(StockPrice).where(StockPrice.ticker == "000001", StockPrice.date == day)
+        )
+    ).scalar_one()
+    assert row.source == "eastmoney"
+    assert row.adj_type == "raw"
 
 
 def test_dtos_preserve_all_model_fields():

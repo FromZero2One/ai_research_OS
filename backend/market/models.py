@@ -26,6 +26,13 @@ class StockPrice(Base, UUIDMixin, TimestampMixin):
     adjusted_close: Mapped[float | None] = mapped_column(Float, nullable=True)
     # 流通股本（新浪 outstanding_share，流通 A 股口径）：不复权 close × 本列 = 流通市值
     outstanding_share: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # 数据溯源：本次行情的采集来源与复权口径（默认新浪日线：不复权 close + 后复权 adjusted_close）
+    source: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="sina", server_default="sina"
+    )
+    adj_type: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="raw+hfq", server_default="raw+hfq"
+    )
 
     # Composite unique: one row per ticker per date (幂等灌库前提)
     __table_args__ = (

@@ -25,10 +25,10 @@ from market.price_snapshot import (
 )
 from market.service.shared import MARKET_FRESHNESS_TICKER, record_freshness
 
-# asyncpg 单条语句绑定参数上限为 32767；StockPrice 批量 upsert 每行 10 个参数
-# （含默认 uuid 主键），全市场 ~5,500 行拼成一条 multi-values INSERT 会超限
+# asyncpg 单条语句绑定参数上限为 32767；StockPrice 批量 upsert 每行 12 个参数
+# （含默认 uuid 主键与 source/adj_type），全市场 ~5,500 行拼成一条 multi-values INSERT 会超限
 # （InterfaceError: the number of query arguments cannot exceed 32767）。
-# 按每批 1000 行（10,000 参数）分批执行，留足余量。
+# 按每批 1000 行（12,000 参数）分批执行，留足余量。
 _INSERT_BATCH_ROWS = 1000
 
 
@@ -46,6 +46,8 @@ async def _upsert_price_batches(session, payload: list[dict]) -> int:
                 "close": stmt.excluded.close,
                 "volume": stmt.excluded.volume,
                 "outstanding_share": stmt.excluded.outstanding_share,
+                "source": stmt.excluded.source,
+                "adj_type": stmt.excluded.adj_type,
                 "adjusted_close": None,  # 重算：交给下方回填
             },
         )
@@ -128,7 +130,16 @@ async def market_data_update() -> dict:
             }
 
         settlements = {row["ticker"]: row.pop("_settlement", None) for row in rows}
-        payload = [{**row, "date": target, "adjusted_close": None} for row in rows]
+        payload = [
+            {
+                **row,
+                "date": target,
+                "adjusted_close": None,
+                "source": row.get("source") or "sina",
+                "adj_type": row.get("adj_type") or "raw+hfq",
+            }
+            for row in rows
+        ]
         async with managed_session() as session:
             await _upsert_price_batches(session, payload)
             filled = await _backfill_adjusted_close(session, target, settlements)

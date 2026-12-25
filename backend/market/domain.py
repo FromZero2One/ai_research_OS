@@ -25,6 +25,8 @@ class PriceEntry:
     volume: float | None = None
     adjusted_close: float | None = None
     outstanding_share: float | None = None
+    source: str = "sina"
+    adj_type: str = "raw+hfq"
 
     @classmethod
     def from_model(cls, model: Any) -> PriceEntry:
@@ -37,6 +39,8 @@ class PriceEntry:
             volume=model.volume,
             adjusted_close=model.adjusted_close,
             outstanding_share=getattr(model, "outstanding_share", None),
+            source=getattr(model, "source", "sina") or "sina",
+            adj_type=getattr(model, "adj_type", "raw+hfq") or "raw+hfq",
         )
 
     @classmethod
@@ -58,6 +62,8 @@ class PriceEntry:
             volume=row.get("volume"),
             adjusted_close=row.get("adjusted_close"),
             outstanding_share=row.get("outstanding_share"),
+            source=row.get("source") or "sina",
+            adj_type=row.get("adj_type") or "raw+hfq",
         )
 
     def to_model(self, model_cls: Any, ticker: str) -> Any:
@@ -71,6 +77,8 @@ class PriceEntry:
             volume=self.volume,
             adjusted_close=self.adjusted_close,
             outstanding_share=self.outstanding_share,
+            source=self.source,
+            adj_type=self.adj_type,
         )
 
     def as_dict(self) -> dict:
@@ -83,6 +91,8 @@ class PriceEntry:
             "volume": self.volume,
             "adjusted_close": self.adjusted_close,
             "outstanding_share": self.outstanding_share,
+            "source": self.source,
+            "adj_type": self.adj_type,
         }
 
 
