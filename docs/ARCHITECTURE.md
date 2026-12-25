@@ -1,6 +1,6 @@
 # AI Research OS 架构文档
 
-> 更新日期：2026-12-25（P0：质量闸门恢复、v9 三窗口回测与证据重裁；S3：性能债与正确性修复后；S1 简化后：质押链路/行业排名/非 union 组合/earnings_yield_spread 下线）。历史决策：二次瘦身 `2026-11-24-slim-to-value-recommendation-design.md`、三次简化 `2026-11-25-llm-retire-simplify-design.md`、六次简化 `2026-11-26-deadweight-clear-analysis-quality-design.md`、七/八/九次简化 `2026-11-26-infra-deadlink-cleanup-design.md` / `2026-11-27-eighth-simplify-residual-design.md` / `2026-11-27-ninth-simplify-deadcode-design.md`；2026-12-22 三模块下线记录见 `memory/archive/ai-research-os-session-changelog.md`。
+> 更新日期：2026-12-25（P1-1：数据源解耦与数据契约——溯源列、原始落盘/ingest_runs 审计、数据契约、选股读本地快照、适配器接缝；P0：质量闸门恢复、v9 三窗口回测与证据重裁）。历史决策：二次瘦身 `2026-11-24-slim-to-value-recommendation-design.md`、三次简化 `2026-11-25-llm-retire-simplify-design.md`、六次简化 `2026-11-26-deadweight-clear-analysis-quality-design.md`、七/八/九次简化 `2026-11-26-infra-deadlink-cleanup-design.md` / `2026-11-27-eighth-simplify-residual-design.md` / `2026-11-27-ninth-simplify-deadcode-design.md`；2026-12-22 三模块下线记录见 `memory/archive/ai-research-os-session-changelog.md`。
 
 ## 1. 系统定位
 
@@ -174,13 +174,13 @@ POST /api/v1/screener/runs（mode 必须为 presets）
 
 | Schema | 表 | 状态 |
 |---|---|---|
-| `market` | stock_prices（pkey + uq(ticker,date) + ix(date)）, financial_metrics（PIT 公告日；uq(ticker,fiscal_year,fiscal_period,metric_name) + ix(fiscal_year,fiscal_period)）, stock_industry, stock_industry_history, stock_listing, stock_pledge（表保留，已停止刷新）, data_freshness（uq(ticker,data_type)） | 活跃 |
+| `market` | stock_prices（pkey + uq(ticker,date) + ix(date)；`source`/`adj_type` 溯源列）, financial_metrics（PIT 公告日；uq(ticker,fiscal_year,fiscal_period,metric_name) + ix(fiscal_year,fiscal_period)）, stock_industry, stock_industry_history, stock_listing, stock_pledge（表保留，已停止刷新）, data_freshness（uq(ticker,data_type)）, ingest_runs（采集审计）, stock_snapshot（本地快照，uq(trade_date,ticker)） | 活跃 |
 | `core` | event_log（只写审计） | 活跃 |
 | `screener` | screener_runs, screener_judgements, criteria_presets, metric_defs, run_outcomes 活跃；backtest_runs, portfolios, performance_snapshots, screener_rules 遗留表 2026-12-22 已删（备份 backups/legacy_screener_tables_*.json） | 活跃 |
 | `company` / `document` / `knowledge` | 2026-12-22 迁移 `e6d2a8b4c1f3` 删除（三模块下线，原表均为空） | 已清理 |
 | `research` / `portfolio` / `ai` | 已删（2026-12-16 迁移 b7d9f1a3c5e8 删除 8 张遗留表；非空数据备份 backups/legacy_tables_20261216.json） | 已清理 |
 
-迁移：Alembic 线性链 49 版本（head `a9b8c7d6e5f4`，2026-12-25 P0：v9 三窗口证据重裁刷新内置种子——核心资产/高成长恢复启用，质量价值 GARP 保持禁用；上一节点 `d5c1a9b3e7f2` 删除 `ScreenerJudgement.confidence` 并收敛 `uq_screener_runs_active` 谓词；再上 `c4f7a2d9e1b6` WP-D 种子刷新、`b8e2f4c6d1a3` S3 市场约束与索引）；无向量存储。
+迁移：Alembic 线性链 51 版本（head `c4e8f2a1b9d3`，2026-12-25 P1-1：新增 `market.ingest_runs` 与 `market.stock_snapshot`；上一节点 `b7e4c2a9d1f6`：`market.stock_prices` 加 `source`/`adj_type` 溯源列；再上 `a9b8c7d6e5f4` P0 v9 证据重裁刷新内置种子、`d5c1a9b3e7f2` 删 `ScreenerJudgement.confidence` 并收敛 active run 谓词、`c4f7a2d9e1b6` WP-D 种子刷新、`b8e2f4c6d1a3` S3 市场约束与索引）；无向量存储。
 
 ### 5.2 数据分工原则（2026-12-22 起）
 
@@ -229,7 +229,7 @@ src/
 | 审计 | `core.event_log` 只写（screener 触发/完成/失败等） |
 | 任务 | HTTP 触发的筛选经 `core/background.py` 协程直跑（task_manager 持久队列已退役）；幂等靠 screener_runs 唯一索引 |
 | 可观测 | structlog；`/scheduler/status`；数据质量 `GET /screener/data-quality`（覆盖矩阵已删） |
-| 测试 | conftest 自动建 `airesearch_test` 库，拒绝连开发库；无 Qdrant/embedding 依赖；本地质量闸门 `backend/tools/run_quality_gate.ps1`（`-Mode fast` 改动文件 ruff + `-m fast` 纯函数测试；`-Mode full` 全量单进程 pytest + 前端 build），无 CI；**测试与实盘运行严禁并发**（pytest 会清 dev 库 screener 表），禁止并发多个 pytest；2026-12-25 全量基线 535 passed / 2 skipped |
+| 测试 | conftest 自动建 `airesearch_test` 库，拒绝连开发库；无 Qdrant/embedding 依赖；本地质量闸门 `backend/tools/run_quality_gate.ps1`（`-Mode fast` 改动文件 ruff + `-m fast` 纯函数测试；`-Mode full` 全量单进程 pytest + 前端 build），无 CI；**测试与实盘运行严禁并发**（pytest 会清 dev 库 screener 表），禁止并发多个 pytest；2026-12-25 P1-1 收口全量基线 589 passed / 2 skipped（full 953.64s / 15:53），fast 基线 280 passed / 2 skipped / 309 deselected |
 
 ## 8. 已裁剪模块（瘦身全记录）
 
@@ -254,7 +254,7 @@ src/
 
 ## 9. 已知架构级缺口 / 下一步
 
-> 2026-12-25 P0 已完成：本地质量闸门恢复（`backend/tools/run_quality_gate.ps1`）、全量测试基线 535 passed / 2 skipped、v9 三窗口回测通过验收门槛并重裁证据（迁移 `a9b8c7d6e5f4`）。P1 路线（数据源解耦 / 运行态持久化 / 可观测契约）与 P2 路线见 `docs/plan/2026-12-25-p0-quality-gate-and-optimization.md`。
+> 2026-12-25 P0 已完成：本地质量闸门恢复（`backend/tools/run_quality_gate.ps1`）、v9 三窗口回测通过验收门槛并重裁证据（迁移 `a9b8c7d6e5f4`）。**P1-1 数据源解耦与数据契约已完成**：`stock_prices` 溯源列（`b7e4c2a9d1f6`）、原始落盘 + `ingest_runs` 审计 + `stock_snapshot` 本地快照表（`c4e8f2a1b9d3`）、纯函数数据契约 `market/contracts.py`、选股读本地快照（断网等价测试 `tests/test_screener_offline.py`）、数据源适配器接缝 `market/sources/`；P1-2（运行态持久化）/P1-3（可观测与 API 契约）与 P2 路线见 `docs/plan/2026-12-25-p0-quality-gate-and-optimization.md`。
 >
 > 完整评估与候选方向见 `docs/archive/superpowers/specs/2026-11-27-usability-assessment-next-steps.md`（九次简化后记录）。摘要：实用性 7/10（工具）/ 4/10（选股系统）；下次优先级 = ①推荐结果长期跟踪（vs 沪深300）→ ②排雷面扩容（商誉/质押/减持三项确定性检查）→ ③预设自演化。均为加法，独立立项。
 

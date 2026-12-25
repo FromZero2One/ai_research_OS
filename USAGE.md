@@ -10,7 +10,7 @@
 
 详见 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**（系统架构、模块清单、Screener 流水线、数据架构与已知缺口）。
 
-技术栈摘要：前端 Vue 3 + Vite + TypeScript + Element Plus + TanStack Vue Query + ECharts；后端 FastAPI + SQLAlchemy 2.0 (async) + Pydantic v2 + Alembic；数据库 PostgreSQL 16 + Redis（:6380，仅作快照/查询缓存）；数据采集 A 股经 akshare 子进程直连（无外部数据库依赖），统一落 PostgreSQL（`market` schema）；docker-compose 仅含 PostgreSQL、Redis；全系统零 LLM、零 embedding。默认仅监听本机：后端 `127.0.0.1:8000`、PostgreSQL `127.0.0.1:5432`、Redis `127.0.0.1:6380`、前端 `localhost:5173`。
+技术栈摘要：前端 Vue 3 + Vite + TypeScript + Element Plus + TanStack Vue Query + ECharts；后端 FastAPI + SQLAlchemy 2.0 (async) + Pydantic v2 + Alembic；数据库 PostgreSQL 16 + Redis（:6380，仅作查询缓存；选股快照已改为本地表 `market.stock_snapshot`）；数据采集 A 股经 akshare 子进程直连（无外部数据库依赖），统一落 PostgreSQL（`market` schema）；docker-compose 仅含 PostgreSQL、Redis；全系统零 LLM、零 embedding。默认仅监听本机：后端 `127.0.0.1:8000`、PostgreSQL `127.0.0.1:5432`、Redis `127.0.0.1:6380`、前端 `localhost:5173`。
 
 ---
 
@@ -47,7 +47,7 @@ REDIS_URL=redis://127.0.0.1:6380/0
 AKSHARE_MCP_DIR=<仓库绝对路径>\.akshare_mcp
 ```
 
-- `127.0.0.1` 而非 `localhost`：避免 Windows 下 `localhost` 解析到 IPv6 `::1` 导致 Redis 连接约 5 秒超时（选股会降级回源新浪，变慢但能跑）。
+- `127.0.0.1` 而非 `localhost`：避免 Windows 下 `localhost` 解析到 IPv6 `::1` 导致 Redis 查询缓存连接约 5 秒超时（选股读取本地快照表，不依赖 Redis）。
 - `AKSHARE_MCP_DIR` 必须是**绝对路径**（后端从 `backend/` 目录启动，相对路径会找不到）。
 
 #### 2. 准备 akshare 子进程 venv（一次性）
@@ -132,7 +132,7 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/api/v1/scheduler/run/daily_
 # 返回 status=queued，后台执行
 ```
 
-等待几分钟后查看结果：`GET /api/v1/scheduler/status` 的 `last_results` 出现 `daily_pipeline` 记录；或直接看选股页「数据质量」卡片。首次选股运行时也会自动补最新报告期及 TTM 所需同期财务数据，所以也可跳过本步，直接在 `/screener` 点击「开始筛选」。
+等待几分钟后查看结果：`GET /api/v1/scheduler/status` 的 `last_results` 出现 `daily_pipeline` 记录；或直接看选股页「数据质量」卡片。**选股前必须先有本地快照**：首次必须跑过至少一次行情日更（`POST /api/v1/scheduler/run/market_data_update` 或上述 `daily_pipeline`），把全市场快照写入 `market.stock_snapshot`；否则 `/screener` 开始筛选会报 `本地无全市场快照（market.stock_snapshot 为空）`。首次选股运行时仍会自动补最新报告期及 TTM 所需同期财务数据。
 
 #### 5. 数据完备性验收
 
@@ -154,7 +154,7 @@ Invoke-RestMethod -Method Post -ContentType "application/json" -Body $body http:
 # 返回 id/status，约 1–2 分钟后 GET /api/v1/screener/runs/{id} 查看状态与结论
 
 # e) 可选：直接查表确认核心表都有数据
-docker exec -e PGPASSWORD=airesearch_dev airesearch-postgres psql -U airesearch -d airesearch -c "SELECT (SELECT count(*) FROM market.stock_listing WHERE delist_date IS NULL) AS active_listing, (SELECT count(*) FROM market.stock_industry) AS industry_rows, (SELECT count(DISTINCT ticker) FROM market.stock_prices) AS price_tickers, (SELECT count(DISTINCT ticker) FROM market.financial_metrics) AS financial_tickers"
+docker exec -e PGPASSWORD=airesearch_dev airesearch-postgres psql -U airesearch -d airesearch -c "SELECT (SELECT count(*) FROM market.stock_listing WHERE delist_date IS NULL) AS active_listing, (SELECT count(*) FROM market.stock_industry) AS industry_rows, (SELECT count(DISTINCT ticker) FROM market.stock_prices) AS price_tickers, (SELECT count(DISTINCT ticker) FROM market.financial_metrics) AS financial_tickers, (SELECT count(*) FROM market.stock_snapshot) AS snapshot_rows"
 ```
 
 **合格标准（对照 `/api/v1/screener/data-quality`）**：
@@ -178,7 +178,9 @@ docker exec -e PGPASSWORD=airesearch_dev airesearch-postgres psql -U airesearch 
 - **空库盲区**：`stock_listing` 为空时 `prices.companies=0`，`data-quality` 不会报「行情覆盖偏低」（该告警仅在 `company_count > 0` 时判断），只报「财务指标库为空」。验收时务必看 `prices.companies` 是否 5,000+，不要只看 `warnings`。
 - **行业无 API 告警**：`data-quality` 不检查 `stock_industry` 覆盖率；跑完第 (2) 步后可用上面的 psql 查询确认 `industry_rows` 约 5,000。
 - **首次 data-quality 很慢**：冷查询曾观测约 75 秒，之后约 4 秒；不要误以为卡死。
-- **Redis 超时**：日志出现「快照缓存读取/写入失败: Timeout connecting to server」时，把 `.env` 的 `REDIS_URL` 改为 `127.0.0.1:6380` 并重启后端。
+- **Redis 超时**：日志出现 Redis 连接超时时，把 `.env` 的 `REDIS_URL` 改为 `127.0.0.1:6380` 并重启后端（仅影响查询缓存命中，不影响选股本地快照）。
+- **选股报「本地无全市场快照」**：`market.stock_snapshot` 为空 → 先 `POST /api/v1/scheduler/run/market_data_update`（或等 18:00 `daily_pipeline`）再选股；快照被契约拒绝时看 `market.ingest_runs` 最近 `market_snapshot` 失败原因（`SELECT dataset, status, error_message FROM market.ingest_runs ORDER BY started_at DESC LIMIT 20;`）。
+- **原始落盘占磁盘**：`backend/data/raw/` 默认保留 90 天（`RAW_RETENTION_DAYS`），可 `.venv\Scripts\python -X utf8 tools\prune_raw_landing.py --dry-run` 查看、去掉 `--dry-run` 实际清理；历史日线批量只写 `ingest_runs` 不落原始文件。
 - **数据拉取全空**：优先检查 `.env` 的 `AKSHARE_MCP_DIR` 是否为绝对路径且指向第 2 步创建成功的 `.akshare_mcp`，以及日志中 `[akshare]` 前缀 warning。
 - **能在页面看到的数据**：`/screener` 数据质量卡片（财务期/7 指标覆盖/行情覆盖/告警）、`/system` 数据新鲜度卡片；更细的 freshness 健康分级在 `GET /api/v1/market/freshness/dashboard`。
 
@@ -512,7 +514,7 @@ POST /api/v1/scheduler/run/{job_name}   # 后台协程手动触发 → 202 {"sta
 
 ### 4.9 智能选股 `/screener`（2026-10-24；2026-11-25 深判退役；2026-12-23 事实检查收敛为财务四项）
 
-功能：预设标准库驱动的全市场选股，产出 **Markdown 价值推荐清单**。预设是唯一运行入口（freeform 模式已删除）。运行链路零 LLM，通常 1–2 分钟（全市场快照回源新浪时约 1 分钟，缓存命中更快）。同一时刻只允许一个进行中的运行。
+功能：预设标准库驱动的全市场选股，产出 **Markdown 价值推荐清单**。预设是唯一运行入口（freeform 模式已删除）。运行链路零 LLM，选股读取本地快照表 `market.stock_snapshot` 最近交易日（不再实时抓外网快照），通常 1–2 分钟；首次使用前须先跑过一次行情日更。同一时刻只允许一个进行中的运行。
 
 **当前 8 套内置预设（只读）**（2026-12-25 P0 v9 三窗口回测证据重裁）：
 - **可勾选（7 套，`is_active=true`）**：
@@ -561,7 +563,7 @@ GET  /api/v1/screener/data-quality               # 财务期/指标覆盖/行情
 >
 > **数据来源**：业绩报表（`stock_yjbb_em`）提供 ROE/毛利率/净利率/EPS/营收与净利同比；资产负债表与现金流（`stock_zcfz_em`/`stock_xjll_em`）提供规模、负债率与经营现金流；流动/速动比率与三项周转率来自东财 F10 主要指标（`RPT_F10_FINANCE_MAINFINADATA`）。缺失指标会在初筛前按需补采。
 >
-> ⚠️ **数据时效**：筛选基于最近入库的行情与财务数据，报告概览会标注「财务数据截至 YYYYQn」。行情日更与财务刷新由统一日更管道 `daily_pipeline` 在工作日 18:00 依次执行（`DAILY_PIPELINE_SCHEDULE`），完成后自动触发定时选股；成功/失败均写市场级 `data_freshness`（`__MARKET__`）。行情日更对快照做清洗与最小行数校验（残缺快照跳过并记 `error`），同日重跑会重抓并覆盖纠正当日 bar。也可随时用「数据质量」卡片或 `GET /api/v1/screener/data-quality` 检查覆盖与告警。
+> ⚠️ **数据时效**：筛选基于最近入库的行情与财务数据，报告概览会标注「财务数据截至 YYYYQn」与「快照时间：本地快照（交易日 YYYY-MM-DD）」。行情日更与财务刷新由统一日更管道 `daily_pipeline` 在工作日 18:00 依次执行（`DAILY_PIPELINE_SCHEDULE`），完成后自动触发定时选股；成功/失败均写市场级 `data_freshness`（`__MARKET__`）。行情日更解析全市场快照后经数据契约校验（`market/contracts.py`）、原始落盘与 `market.ingest_runs` 审计，同事务写 `stock_prices` 与 `stock_snapshot`；空响应/行数不足/契约拒绝不会发布消费表，并记 freshness `error`，同日重跑会重抓并覆盖纠正当日 bar。也可随时用「数据质量」卡片或 `GET /api/v1/screener/data-quality` 检查覆盖与告警。
 
 ---
 
@@ -581,9 +583,12 @@ Invoke-RestMethod http://127.0.0.1:8000/health
 ```
 再检查 `backend/.env` 的 `DATABASE_URL` 和 `docker logs airesearch-postgres`。注意错误处理健康检查路径是根路径 `/health`（不是 `/api/v1/health`）。
 
-### Q: 智能选股日志出现「快照缓存读取/写入失败: Timeout connecting to server」
-本机 `localhost` 解析到 IPv6 `::1` 时 Redis 可能连接超时；把 `backend/.env` 中
-`REDIS_URL` 改为 `redis://127.0.0.1:6380/0` 后重启后端即可。缓存故障不会阻塞选股（会自动回源新浪实时拉取，只是更慢）；Redis 只作缓存，无需备份。
+### Q: 智能选股失败「本地无全市场快照（market.stock_snapshot 为空）」
+选股不再实时抓外网，而是读取行情日更写入的本地快照。先运行一次行情日更：
+`Invoke-RestMethod -Method Post http://127.0.0.1:8000/api/v1/scheduler/run/market_data_update`（或等 18:00 `daily_pipeline`），确认 `market.stock_snapshot` 有行后再触发选股。若行情日更被拒绝，查 `market.ingest_runs` 最近 `dataset='market_snapshot'` 行的 `status/error_message`；常见原因是快照残缺（行数不足/字段覆盖率低）或外网无法访问。原始落盘默认保留 90 天，清理用 `tools/prune_raw_landing.py --dry-run` / `--days 30`。
+
+### Q: Redis 连接超时
+把 `backend/.env` 中 `REDIS_URL` 改为 `redis://127.0.0.1:6380/0` 后重启后端即可。Redis 只作查询缓存，故障不会阻塞选股（快照来自本地表），无需备份。
 
 ### Q: 新环境启动后所有数据都是空的 / 日志提示 `AKSHARE_MCP_DIR not configured`
 说明 akshare 子进程数据层不可用。按「全新环境从零就绪」完成：① 创建 `.akshare_mcp\.venv` 并安装 akshare；② 在 `backend/.env` 用**绝对路径**配置 `AKSHARE_MCP_DIR`；③ 依次跑证券列表、行业、历史日线脚本。注意日常 `daily_pipeline` 只更新最近交易日快照，不会补全空库的历史行情。
@@ -700,9 +705,9 @@ docker pull pgvector/pgvector:pg16
 
 **页面：** 左侧边栏 → 智能选股（访问 `/` 会自动跳转 `/screener`）
 
-1. 「数据质量」卡片确认行情/财务覆盖无告警（首次加载可能较慢）
+1. 「数据质量」卡片确认行情/财务覆盖无告警（首次加载可能较慢）；确认已跑过行情日更（本地快照存在）
 2. 选择股票池（默认全市场）与预设：首次进入默认勾选 7 套可勾选预设；灰态的 1 套已证伪预设（质量价值 GARP）不可勾选
-3. 点击「开始筛选」→ 等待约 1–2 分钟（快照 + 财务补采 + 事实检查确定性判定，无 LLM 调用）
+3. 点击「开始筛选」→ 等待约 1–2 分钟（本地快照 + 财务补采 + 事实检查确定性判定，无 LLM 调用）
 4. 完成后查看推荐报告（含逐股量化筛选/事实检查/不推荐或存疑原因）与历史运行中的「明细」
 5. 回测验证用离线脚本 `backend/tools/run_backtest_queue.py`（只读本地 PG，结果落 JSON；历史日线缺失可用 `backend/tools/rebuild_price_table.py` 重建）。v9 三窗口（`--tag v9main` / `v9w2015` / `v9w2018`，`--end 2026-12-15 --skip-financial`）已完成并通过 `verify_backtest_acceptance.py` 门槛 1–5，预设证据见上；汇总可用 `summarize_backtest.py --tag ...` 重建
 
@@ -714,4 +719,4 @@ docker pull pgvector/pgvector:pg16
 
 ---
 
-*本文档随项目迭代更新. 最后更新: 2026-12-24*
+*本文档随项目迭代更新. 最后更新: 2026-12-25*

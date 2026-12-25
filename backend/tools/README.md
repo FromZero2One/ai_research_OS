@@ -54,6 +54,10 @@
 # 从 backend 目录运行，手动触发市场数据同步
 cd backend
 .venv\Scripts\python tools\run_market_sync.py
+
+# 清理过期 raw landing 原始数据目录（默认保留 RAW_RETENTION_DAYS=90 天）
+.venv\Scripts\python -X utf8 tools\prune_raw_landing.py --dry-run
+.venv\Scripts\python -X utf8 tools\prune_raw_landing.py --days 30
 ```
 
 ### 主板股票列表来源

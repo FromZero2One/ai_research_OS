@@ -284,11 +284,11 @@ validate_financial_rows(dataset, raw) ──失败──► raise ValueError →
 - Modify: `memory/ai-research-os-session.md`（现行快照：P1-1 状态、迁移 head、测试基线、下一步）
 - Modify: 本计划（全部勾选 + 执行记录）
 
-- [ ] **Step 1: 验收 ①（断网等价性）** `tests/test_screener_offline.py` 通过；说明如何模拟断网（monkeypatch 执行器 + httpx）与结果等价断言。
-- [ ] **Step 2: 验收 ②（契约失败路径）** `tests/test_market_contracts.py` + `tests/test_screener_ingest_contracts.py` + `tests/test_market_sync.py` 契约拒绝路径覆盖（空响应、行数不足、非法价格、覆盖率低）并写 freshness error。
-- [ ] **Step 3: 验收 ③（质量闸门）** `powershell -NoProfile -File backend\tools\run_quality_gate.ps1 -Mode fast` 通过；最终 `-Mode full` 全量 pytest 通过（约 13–15 分钟）；改动文件 ruff check/format 通过；`alembic heads` 单 head；`git diff --check`。
-- [ ] **Step 4: 文档同步（验收 ④）** 保留策略与故障排查手册写入 `backend/README.md` + `USAGE.md`；`docs/ARCHITECTURE.md` / `USAGE.md` / `memory` / 本计划同步；通读 + grep 校验（无旧 `_SPOT_CODE` / `fetch_market_spot` 外网 / 旧迁移 head 残留描述）。
-- [ ] **Step 5: 收口** 按主题拟提交信息（迁移+溯源列 / 契约与原始落库 / 本地快照与选股解耦 / 适配器接缝 / 文档）给用户过目后本地提交，**不推送**；更新 memory 下一步 → P1-2。
+- [x] **Step 1: 验收 ①（断网等价性）** `tests/test_screener_offline.py` 通过；说明如何模拟断网（monkeypatch 执行器 + httpx）与结果等价断言。
+- [x] **Step 2: 验收 ②（契约失败路径）** `tests/test_market_contracts.py` + `tests/test_screener_ingest_contracts.py` + `tests/test_market_sync.py` 契约拒绝路径覆盖（空响应、行数不足、非法价格、覆盖率低）并写 freshness error。
+- [x] **Step 3: 验收 ③（质量闸门）** `powershell -NoProfile -File backend\tools\run_quality_gate.ps1 -Mode fast` 通过；最终 `-Mode full` 全量 pytest 通过（约 13–15 分钟）；改动文件 ruff check/format 通过；`alembic heads` 单 head；`git diff --check`。
+- [x] **Step 4: 文档同步（验收 ④）** 保留策略与故障排查手册写入 `backend/README.md` + `USAGE.md`；`docs/ARCHITECTURE.md` / `USAGE.md` / `memory` / 本计划同步；通读 + grep 校验（无旧 `_SPOT_CODE` / `fetch_market_spot` 外网 / 旧迁移 head 残留描述）。
+- [x] **Step 5: 收口** 按主题拟提交信息（迁移+溯源列 / 契约与原始落库 / 本地快照与选股解耦 / 适配器接缝 / 文档）给用户过目后本地提交，**不推送**；更新 memory 下一步 → P1-2。
 
 **估计：** 0.5 天 + 闸门机时。
 
@@ -320,11 +320,11 @@ Task B（契约纯函数）┘
 
 ## 6. 验收标准（P1-1 出口，对应 P0 计划 §5）
 
-- [ ] ① 断网（monkeypatch 执行器返回 None/阻断请求）时，用已落库快照可完成一轮选股且结果与同交易日基线一致（`tests/test_screener_offline.py`）。
-- [ ] ② 契约失败路径单测覆盖（空响应、行数不足、非法价格、覆盖率低）并写 freshness error（`tests/test_market_contracts.py` / `tests/test_screener_ingest_contracts.py` / `tests/test_market_sync.py`）。
-- [ ] ③ 改动文件 ruff check/format、定向 pytest、`-Mode fast` 与 `-Mode full` 全量闸门通过；`alembic heads` 单 head；`git diff --check` 无空白错误。
-- [ ] ④ 保留策略（90 天 + `prune_raw_landing.py`）与故障排查手册写入 `backend/README.md` / `USAGE.md` / `docs/ARCHITECTURE.md`；memory 与计划同步。
-- [ ] ⑤ 新表与迁移均经用户确认后执行；提交按主题给用户过目后本地提交，不推送。
+- [x] ① 断网（monkeypatch 执行器返回 None/阻断请求）时，用已落库快照可完成一轮选股且结果与同交易日基线一致（`tests/test_screener_offline.py`）。
+- [x] ② 契约失败路径单测覆盖（空响应、行数不足、非法价格、覆盖率低）并写 freshness error（`tests/test_market_contracts.py` / `tests/test_screener_ingest_contracts.py` / `tests/test_market_sync.py`）。
+- [x] ③ 改动文件 ruff check/format、定向 pytest、`-Mode fast` 与 `-Mode full` 全量闸门通过；`alembic heads` 单 head；`git diff --check` 无空白错误。
+- [x] ④ 保留策略（90 天 + `prune_raw_landing.py`）与故障排查手册写入 `backend/README.md` / `USAGE.md` / `docs/ARCHITECTURE.md`；memory 与计划同步。
+- [x] ⑤ 新表与迁移均经用户确认后执行；提交按主题给用户过目后本地提交，不推送。
 
 ## 7. 执行记录
 
@@ -335,6 +335,7 @@ Task B（契约纯函数）┘
 | 2026-12-25 | Task C（raw landing + ingest_runs + 财务契约接线） | 迁移 `c4e8f2a1b9d3` 已升 dev 库（单 head，建 `market.ingest_runs` + `market.stock_snapshot`）；定向 pytest 98 passed（`test_raw_landing`/`test_ingest_runs`/`test_screener_ingest_contracts`/`test_screener_ingest_service`/`test_screener_ingest`/`test_financial_sync`/`test_screener_market_data`/`test_screener_backtest_data`），1 例既有小样本测试适配契约后重跑 12 passed；改动文件 ruff 通过；`prune_raw_landing.py --dry-run` 可运行；README/tools README 已更新 |
 | 2026-12-25 | Task D（本地快照 + 选股读本地） | 定向 pytest 84 passed（`test_market_snapshot`/`test_screener_spot_cache`/`test_screener_screening`/`test_screener_offline`/`test_screener_report_spot_time`/`test_market_sync`/`test_screener_api`/`test_screener_presets_run`）；断网验收 test_screener_offline 通过（`_run_subprocess`/`httpx.AsyncClient` 调用计数 0，与基线判定结果一致）；改动文件 ruff 通过；ARCHITECTURE 已同步选股读本地快照 |
 | 2026-12-25 | Task E（适配器接缝 market/sources/） | 定向 pytest 40 passed（`test_market_sources` + `test_market_sync`）；改动文件 ruff 通过；`pipeline/market_sync.py` 快照取数改走 `fetch_with_fallback("market_snapshot", ...)` → `sina.SinaSnapshotAdapter`；ARCHITECTURE/backend README 已补扩展指引 |
+| 2026-12-25 | Task F（文档与 P1-1 验收） | 验收① `test_screener_offline` 通过（断网 `_run_subprocess`/`httpx.AsyncClient` 调用计数 0，结果与基线一致）；验收② `test_market_contracts` + `test_screener_ingest_contracts` + `test_market_sync` 契约失败路径（空响应/行数不足/非法价格/覆盖率低）通过；验收③ `-Mode fast -BaseRef 8acf501` EXIT=0（ruff 41 文件 PASS；pytest 280 passed, 2 skipped, 309 deselected，17.42s），`-Mode full -BaseRef 8acf501` EXIT=0（ruff PASS；pytest 589 passed, 2 skipped，953.64s / 15:53）；`alembic heads` 单 head `c4e8f2a1b9d3`；`git diff --check` 通过；验收④ USAGE/ARCHITECTURE/backend README/tools README/memory 同步（grep 确认现行文档无旧外网抓取/旧 head 残留，历史计划与历史报告除外）；最终文档提交待用户过目（不推送） |
 
 ## 8. 相关文档
 
