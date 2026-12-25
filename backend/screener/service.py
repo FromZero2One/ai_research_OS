@@ -31,11 +31,6 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _local_now_text() -> str:
-    """报告/展示用本地时间（带 +0800 偏移，避免和 UTC 混淆）。"""
-    return datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %z")
-
-
 async def _reload_financials(
     db: AsyncSession,
     metrics: set[str],
@@ -515,9 +510,9 @@ async def run_screener(db: AsyncSession, run_id: uuid.UUID) -> ScreenerRun:
         run.rules = rules
         await db.flush()
 
-        # ② 确定性初筛：全市场快照 → 股票池过滤 → 量化规则 → 排名截断
-        spot = await screening.fetch_market_spot()
-        spot_taken_at = _local_now_text()
+        # ② 确定性初筛：本地快照 → 股票池过滤 → 量化规则 → 排名截断
+        spot, spot_asof = await screening.fetch_market_spot(db)
+        spot_taken_at = f"本地快照（交易日 {spot_asof.isoformat()}）"
         pool_stats: dict[str, int] = {}
         pool = filter_pool(
             spot,

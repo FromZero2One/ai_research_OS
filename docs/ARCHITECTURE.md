@@ -95,7 +95,7 @@ core（地基，无业务语义）
 | `adapters/` | cache（Redis）；embedding / reranker / vector_store / pdf_parser 已随三模块下线删除（2026-12-22） |
 | `proxy_cleanup.py` | 启动前剥离代理环境变量（否则 httpx 打不通本地服务） |
 
-> 应用编排层已从 `core/` 拆出到 `pipeline/`：`data_pipeline.py`（统一日更管道：行情→财务→freshness→定时选股，行情失败/跳过中止，异常交调度审计）、`financial_sync.py` / `market_sync.py`（定时采集 + 市场级 freshness + 快照清洗/最小行数/同日纠错）、`screener_schedule.py`（定时选股，默认 financial,value）。`market/price_history.py` 是历史日线（新浪 raw+hfq+流通股本）唯一采集/解析/落库入口，`price_service`、`backtest_data`、`rebuild_price_table` 共用。
+> 应用编排层已从 `core/` 拆出到 `pipeline/`：`data_pipeline.py`（统一日更管道：行情→财务→freshness→定时选股，行情失败/跳过中止，异常交调度审计）、`financial_sync.py` / `market_sync.py`（定时采集 + 市场级 freshness + 原始落盘/契约闸门/同日纠错 + `stock_snapshot` 写入）、`screener_schedule.py`（定时选股，默认 financial,value）。`market/price_history.py` 是历史日线（新浪 raw+hfq+流通股本）唯一采集/解析/落库入口，`price_service`、`backtest_data`、`rebuild_price_table` 共用；`market/snapshot.py` 是本地快照表读写与转换入口。
 
 ## 4. Screener 模块（核心）
 
@@ -190,7 +190,8 @@ POST /api/v1/screener/runs（mode 必须为 presets）
 
 ### 5.3 数据采集链
 
-- 全市场快照：新浪 `Market_Center` 分页（东财风控应对）；日更写 OHLCV + 用 `settlement` 精确回填 `adjusted_close` + 从 `nmc/trade` 反推 `outstanding_share`；请求 `raise_for_status()`、字段 `_as_float` 清洗、最小行数校验（<1000 行判 `incomplete_snapshot` 跳过并记 freshness error）、同日重跑 `ON CONFLICT DO UPDATE` 纠正旧 bar 后重算复权
+- 全市场快照：新浪 `Market_Center` 分页（东财风控应对）；日更解析 `name/turnover/mktcap/nmc`（万元×1e4 → 元），经 `market/contracts.py` 契约校验、原始落盘与 `ingest_runs` 审计后，同事务写 `stock_prices`（OHLCV）与 `market.stock_snapshot`（选股用），并用 `settlement` 精确回填 `adjusted_close`、从 `nmc/trade` 反推 `outstanding_share`；请求 `raise_for_status()`、字段 `_as_float` 清洗、最小行数/覆盖率校验（失败判 `empty_snapshot` / `incomplete_snapshot` / `contract_rejected` 跳过并记 freshness error）、同日重跑 `ON CONFLICT DO UPDATE` 纠正旧 bar 后重算复权
+- 选股快照来源（P1-1）：选股只读 `market.stock_snapshot` 最近交易日（`screener/screening.py::fetch_market_spot(db)` → `market/snapshot.py::load_latest_snapshot`），不再内嵌外网抓取脚本或 Redis 快照缓存；无快照时显式抛 `DataSourceError` 并指引先运行行情日更（`POST /api/v1/scheduler/run/market_data_update`）
 - 批量写：财务/行情入库走 `INSERT ... ON CONFLICT DO UPDATE`（依赖 2026-12-23 S3 唯一约束），回测财务按 `(fiscal_year, fiscal_period)` 批量查询、`outcomes_backfill` 批量删写；报告期口径统一 `backtest.pick_financial_period`（4-30 平票取年报），`FinancialRepository.get_for_ticker` 按逻辑期间顺序排序
 - 历史日线：统一入口 `market/price_history.py`（新浪 `stock_zh_a_daily`：不复权 + hfq 因子 + 流通股本；实时单票补采/批量补漏/整表重建共用）；整表重建走 `screener/price_staging.py` + `tools/rebuild_price_table.py`
 - 财务三表：业绩/资产负债/现金流（市场级一次调用，~5000 只/期）

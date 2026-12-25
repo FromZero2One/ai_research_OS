@@ -218,12 +218,12 @@ validate_financial_rows(dataset, raw) ──失败──► raise ValueError →
   - 删除：`_SPOT_CODE`、`_SPOT_CACHE_TTL`、`_SPOT_CACHE_PREFIX`、`_spot_cache_key`、`_get_cache`、`_fetch_market_spot_raw`；`screening.py` 不再 import `run_akshare`/`json`/`asyncio`（清理未用导入）
 - `service.py`：`spot, spot_asof = await screening.fetch_market_spot(db)`；`spot_taken_at = f"本地快照（交易日 {spot_asof.isoformat()}）"`；报告行改为 `- 快照时间：本地快照（交易日 YYYY-MM-DD）`（`report.py` 仅改静态后缀文案）。
 
-- [ ] **Step 1（TDD RED）** 写/改上述测试（先 RED：`load_latest_snapshot` 不存在、旧 monkeypatch 签名不匹配）。
-- [ ] **Step 2** 实现 `StockSnapshot` + `market/snapshot.py`；改 `price_snapshot._fetch_snapshot` 增字段；改 `market_sync` 同事务写两张表（payload 显式挑选列）并接入 `validate_market_snapshot`（`min_rows=_MIN_SNAPSHOT_ROWS` 传入，保持既有 `monkeypatch ms._MIN_SNAPSHOT_ROWS` 测试有效）+ raw 落盘（Task C 已建 `raw_landing`/`ingest_log`，此处接入：先写 raw → 校验 → 失败记录 rejected + freshness error 不发布 → 通过后发布）。
-- [ ] **Step 3** 改 `screening.py`、`service.py`、`report.py`，删除内嵌脚本与缓存代码；更新所有受影响测试。
-- [ ] **Step 4** 写并跑离线等价测试 `tests/test_screener_offline.py`（验收 ①）。
-- [ ] **Step 5** 跑定向 pytest：`tests/test_market_snapshot.py tests/test_screener_spot_cache.py tests/test_screener_screening.py tests/test_screener_api.py tests/test_screener_presets_run.py tests/test_screener_offline.py tests/test_screener_report_spot_time.py tests/test_market_sync.py tests/test_screener_presets_run.py`；改动文件 ruff。
-- [ ] **Step 6** 记录结果；更新 `docs/ARCHITECTURE.md`（选股数据流改为读本地快照，失败显式报错）。
+- [x] **Step 1（TDD RED）** 写/改上述测试（先 RED：`load_latest_snapshot` 不存在、旧 monkeypatch 签名不匹配）。
+- [x] **Step 2** 实现 `StockSnapshot` + `market/snapshot.py`；改 `price_snapshot._fetch_snapshot` 增字段；改 `market_sync` 同事务写两张表（payload 显式挑选列）并接入 `validate_market_snapshot`（`min_rows=_MIN_SNAPSHOT_ROWS` 传入，保持既有 `monkeypatch ms._MIN_SNAPSHOT_ROWS` 测试有效）+ raw 落盘（Task C 已建 `raw_landing`/`ingest_log`，此处接入：先写 raw → 校验 → 失败记录 rejected + freshness error 不发布 → 通过后发布）。
+- [x] **Step 3** 改 `screening.py`、`service.py`、`report.py`，删除内嵌脚本与缓存代码；更新所有受影响测试。
+- [x] **Step 4** 写并跑离线等价测试 `tests/test_screener_offline.py`（验收 ①）。
+- [x] **Step 5** 跑定向 pytest：`tests/test_market_snapshot.py tests/test_screener_spot_cache.py tests/test_screener_screening.py tests/test_screener_api.py tests/test_screener_presets_run.py tests/test_screener_offline.py tests/test_screener_report_spot_time.py tests/test_market_sync.py tests/test_screener_presets_run.py`；改动文件 ruff。
+- [x] **Step 6** 记录结果；更新 `docs/ARCHITECTURE.md`（选股数据流改为读本地快照，失败显式报错）。
 
 **估计：** 1.5 天。**风险：** `market_data_update` 已有测试大量 monkeypatch `_fetch_snapshot` 返回仅含 OHLCV 字段的 `_bar()` 行——扩展字段须对缺失键容错（`row.get("name")` 等，缺失写 NULL 但契约会因覆盖率拒绝；既有成功路径测试的 mock 行需补快照字段或 `monkeypatch DATASET_MIN_ROWS`/契约通过最小字段）。逐条适配 `test_market_sync.py` 的 mock 行，**不改生产契约为 mock 让路**。
 
@@ -333,6 +333,7 @@ Task B（契约纯函数）┘
 | 2026-12-25 | Task A（价格溯源列） | 迁移 `b7e4c2a9d1f6` 已升 dev 库（单 head）；定向 pytest `test_price_provenance` + `test_market_repositories` + `test_market_sync` + `test_screener_price_staging` 全绿（79 passed，含 Task B 契约测试）；改动文件 ruff check/format 通过 |
 | 2026-12-25 | Task B（契约纯函数） | `market/contracts.py` + `tests/test_market_contracts.py` 已写并全绿（79 passed 含 B）；ruff 通过 |
 | 2026-12-25 | Task C（raw landing + ingest_runs + 财务契约接线） | 迁移 `c4e8f2a1b9d3` 已升 dev 库（单 head，建 `market.ingest_runs` + `market.stock_snapshot`）；定向 pytest 98 passed（`test_raw_landing`/`test_ingest_runs`/`test_screener_ingest_contracts`/`test_screener_ingest_service`/`test_screener_ingest`/`test_financial_sync`/`test_screener_market_data`/`test_screener_backtest_data`），1 例既有小样本测试适配契约后重跑 12 passed；改动文件 ruff 通过；`prune_raw_landing.py --dry-run` 可运行；README/tools README 已更新 |
+| 2026-12-25 | Task D（本地快照 + 选股读本地） | 定向 pytest 84 passed（`test_market_snapshot`/`test_screener_spot_cache`/`test_screener_screening`/`test_screener_offline`/`test_screener_report_spot_time`/`test_market_sync`/`test_screener_api`/`test_screener_presets_run`）；断网验收 test_screener_offline 通过（`_run_subprocess`/`httpx.AsyncClient` 调用计数 0，与基线判定结果一致）；改动文件 ruff 通过；ARCHITECTURE 已同步选股读本地快照 |
 
 ## 8. 相关文档
 

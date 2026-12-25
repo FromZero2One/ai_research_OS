@@ -27,10 +27,15 @@ def _judgement() -> dict:
 class TestSpotTimestamp:
     def test_report_contains_spot_time_when_given(self):
         report = build_report(
-            _run(), [_judgement()], "标准", [], spot_taken_at="2026-10-23 09:30:00"
+            _run(),
+            [_judgement()],
+            "标准",
+            [],
+            spot_taken_at="本地快照（交易日 2026-12-15）",
         )
-        assert "快照时间" in report
-        assert "2026-10-23 09:30:00" in report
+        assert "- 快照时间：本地快照（交易日 2026-12-15）" in report
+        assert "新浪源" not in report
+        assert "缓存" not in report
 
     def test_report_omits_spot_time_when_none(self):
         """未传快照时间（旧调用方）→ 不出现该行，向后兼容。"""

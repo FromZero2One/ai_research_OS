@@ -1,75 +1,20 @@
-"""确定性初筛 — 全市场快照采集 + 量化规则求值 + 排名截断（纯函数可单测）。
+"""确定性初筛 — 本地快照读取 + 量化规则求值 + 排名截断（纯函数可单测）。
 
 全链路零 LLM：规则来自预设/组合纯函数，本模块确定性执行。
+选股不再实时抓外网：快照统一由日更管道写入 ``market.stock_snapshot``，
+本模块只读最近交易日；缺失时显式报错并指引运行行情日更。
 """
 
 from __future__ import annotations
 
-import asyncio
-import json
+from datetime import date
+
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.exceptions import DataSourceError, ValidationError
-from core.logging import logger
-from market.akshare_executor import run_akshare
 from market.domain import FinancialMetricEntry
 from screener.periods import period_key
 from screener.registry import compute_metric, derived_metrics, snapshot_fields
-
-# 全市场 A 股实时快照。
-# 注1：不走 akshare.stock_zh_a_spot_em（东财 push2 2026-10-22 起风控掐无 UA 请求 +
-# 分页限流，59 页必挂）；改用自写 requests 脚本直接调新浪 Market_Center 分页接口（hs_a，
-# 含价格/换手率/总市值），通过 run_akshare 的子进程通道执行（非 akshare 库本身），
-# 每页独立重试 + 节流，实测稳定。
-# 注2：新浪 mktcap 单位为万元 → ×1e4 换算为元（与东财 f20 对齐）。
-_SPOT_CODE = (
-    "import os, time, json\n"
-    "os.environ['NO_PROXY'] = '*'\n"
-    "for _k in ('HTTP_PROXY','HTTPS_PROXY','http_proxy','https_proxy','ALL_PROXY','all_proxy'):\n"
-    "    os.environ.pop(_k, None)\n"
-    "import requests\n"
-    "_s = requests.Session()\n"
-    "_s.trust_env = False\n"
-    "_s.headers['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 Chrome/120 Safari/537.36'\n"
-    "_s.headers['Referer'] = 'https://finance.sina.com.cn'\n"
-    "_URL = 'https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData'\n"
-    "try:\n"
-    "    rows = []\n"
-    "    page = 1\n"
-    "    while True:\n"
-    "        data = None\n"
-    "        for attempt in range(5):\n"
-    "            try:\n"
-    "                r = _s.get(_URL, params={'page': page, 'num': 80, 'sort': 'symbol',\n"
-    "                                         'asc': 1, 'node': 'hs_a'}, timeout=15)\n"
-    "                data = r.json()\n"
-    "                if data is not None:\n"
-    "                    break\n"
-    "            except Exception:\n"
-    "                pass\n"
-    "            time.sleep(2 * (attempt + 1))\n"
-    "        if data is None:\n"
-    "            raise RuntimeError(f'page {page} failed after 5 attempts')\n"
-    "        if not data:\n"
-    "            break\n"
-    "        for it in data:\n"
-    "            mktcap = it.get('mktcap')\n"
-    "            nmc = it.get('nmc')\n"
-    "            rows.append({'ticker': it.get('code'), 'name': it.get('name'),\n"
-    "                         'price': it.get('trade'),\n"
-    "                         'turnover': it.get('turnoverratio'),\n"
-    "                         'market_cap': (float(mktcap) * 1e4) "
-    "if mktcap not in (None, '') else None,\n"
-    "                         'float_market_cap': (float(nmc) * 1e4) "
-    "if nmc not in (None, '') else None})\n"
-    "        page += 1\n"
-    "        time.sleep(0.3)\n"
-    "    if not rows:\n"
-    "        raise RuntimeError('empty market snapshot')\n"
-    '    print("__R__:" + json.dumps(rows, ensure_ascii=False))\n'
-    "except Exception as e:\n"
-    '    print("E:" + str(e))\n'
-)
 
 _OPS = {
     ">": lambda a, b: a > b,
@@ -84,88 +29,23 @@ SNAPSHOT_FIELDS = snapshot_fields()
 _DERIVED_METRICS = derived_metrics()
 
 
-async def fetch_market_spot(force_refresh: bool = False) -> list[dict]:
-    """全市场 A 股快照（带交易日缓存）。
+async def fetch_market_spot(db: AsyncSession) -> tuple[list[dict], date]:
+    """读取本地全市场快照（``market.stock_snapshot`` 最近交易日）。
 
-    同一交易日第二次调用直接复用缓存（新浪分页 ~60 页节流需 20-30s），
-    force_refresh=True 跳过读缓存仍回写。缓存故障/损坏静默降级为直接拉取。
+    返回 ``(rows, trade_date)``；空表抛 ``DataSourceError`` 并指引先运行行情日更，
+    不静默回退外网抓取。
     """
-    cache = _get_cache()
-    key = _spot_cache_key()
-    if not force_refresh:
-        try:
-            raw = await cache.get(key)
-            if raw:
-                rows = json.loads(raw)
-                if isinstance(rows, list) and rows:
-                    logger.info("全市场快照命中缓存: %d 只", len(rows))
-                    return rows
-        except Exception as e:  # noqa: BLE001 — 缓存故障不阻塞拉取
-            logger.warning("快照缓存读取失败，回源: %s", e)
+    from market.snapshot import load_latest_snapshot
 
-    out = await _fetch_market_spot_raw()
-
-    try:
-        await cache.set(key, json.dumps(out, ensure_ascii=False), ttl=_SPOT_CACHE_TTL)
-    except Exception as e:  # noqa: BLE001 — 缓存故障不阻塞返回
-        logger.warning("快照缓存写入失败: %s", e)
-    return out
-
-
-# 快照缓存 TTL：24h（跨交易日后 key 里的日期变化，天然取新数据）
-_SPOT_CACHE_TTL = 24 * 3600
-_SPOT_CACHE_PREFIX = "screener:spot"
-
-
-def _spot_cache_key() -> str:
-    """按交易日分 key：当天收盘数据当天内复用，次日自动失效。"""
-    from datetime import date
-
-    return f"{_SPOT_CACHE_PREFIX}:{date.today().isoformat()}"
-
-
-def _get_cache():
-    """Redis 缓存（懒加载，失败由调用方兜底）。"""
-    from core.adapters.cache import create_cache
-
-    return create_cache()
-
-
-async def _fetch_market_spot_raw() -> list[dict]:
-    """真实拉取：akshare 子进程 + 解析清洗（无缓存逻辑，纯函数化便于测试）。"""
-    raw = await asyncio.to_thread(run_akshare, _SPOT_CODE, None, 560)
-    if raw is None:
-        raise DataSourceError("akshare", "全市场快照采集失败（子进程无输出）")
-    if raw.startswith("E:"):
-        raise DataSourceError("akshare", f"全市场快照采集失败: {raw[2:]}")
-    payload = raw.removeprefix("__R__:").strip()
-    try:
-        rows = json.loads(payload)
-    except json.JSONDecodeError as e:
-        raise DataSourceError("akshare", f"快照 JSON 解析失败: {e}") from e
-    # 数值字段清洗（akshare 对停牌股返回 '-'/NaN → None，流入缺数据路径）
-    import math
-
-    from market.akshare_executor import to_float
-
-    def _num(v) -> float | None:
-        f = to_float(v)
-        return None if f is None or math.isnan(f) else f
-
-    out: list[dict] = []
-    for row in rows:
-        out.append(
-            {
-                "ticker": str(row.get("ticker", "")).strip(),
-                "name": row.get("name"),
-                "price": _num(row.get("price")),
-                "turnover": _num(row.get("turnover")),
-                "market_cap": _num(row.get("market_cap")),
-                "float_market_cap": _num(row.get("float_market_cap")),
-            }
+    latest = await load_latest_snapshot(db)
+    if latest is None:
+        raise DataSourceError(
+            "snapshot",
+            "本地无全市场快照（market.stock_snapshot 为空），"
+            "请先运行行情日更（POST /api/v1/scheduler/run/market_data_update）",
         )
-    logger.info("全市场快照: %d 只", len(out))
-    return out
+    asof, rows = latest
+    return rows, asof
 
 
 def _metric_value(entries: list[FinancialMetricEntry], metric: str) -> float | None:

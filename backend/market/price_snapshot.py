@@ -138,16 +138,28 @@ async def _fetch_snapshot(client: httpx.AsyncClient) -> list[dict]:
             # 流通股本 = 流通市值 nmc（万元）× 1e4 / 现价；日更行必须带上，
             # 否则新写入的行 outstanding_share 为 NULL，回测最近日算不出流通市值/换手率。
             nmc = _as_float(item.get("nmc"))
-            osh = nmc * 1e4 / trade if (nmc and nmc > 0) else None
+            nmc_yuan = nmc * 1e4 if (nmc and nmc > 0) else None
+            mktcap = _as_float(item.get("mktcap"))
+            mktcap_yuan = mktcap * 1e4 if (mktcap and mktcap > 0) else None
+            osh = nmc_yuan / trade if nmc_yuan else None
+            name = item.get("name")
+            if isinstance(name, str):
+                name = name.strip() or None
+            else:
+                name = None
             rows.append(
                 {
                     "ticker": code,
+                    "name": name,
                     "open": _as_float(item.get("open")),
                     "high": _as_float(item.get("high")),
                     "low": _as_float(item.get("low")),
                     "close": trade,
                     "volume": _as_float(item.get("volume")),
+                    "turnover": _as_float(item.get("turnoverratio")),
                     "outstanding_share": osh,
+                    "market_cap": mktcap_yuan,
+                    "float_market_cap": nmc_yuan,
                     # 昨收：非除权日 = 上一交易日收盘，除权除息日 = 交易所除权参考价。
                     # 用于除息日精确复权（见 _backfill_adjusted_close），落库前会剥掉。
                     "_settlement": _as_float(item.get("settlement")),

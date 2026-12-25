@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import datetime as dt
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -62,25 +64,18 @@ def preset_payload() -> dict:
 
 @pytest.fixture
 def screener_env(monkeypatch):
-    """mock 全市场快照（运行链路零 LLM，无任何 LLM 桩）。"""
-    monkeypatch.setattr("screener.screening.fetch_market_spot", lambda: _async(SPOT))
+    """mock 本地快照读取（新签名返回 (rows, asof)；运行链路零 LLM）。"""
+
+    async def _spot(db=None):
+        return SPOT, dt.date(2026, 12, 15)
+
+    monkeypatch.setattr("screener.screening.fetch_market_spot", _spot)
 
     # API 测试不做真实财务数据补采
     async def _no_ingest(db, needed):
         return False
 
     monkeypatch.setattr("screener.service._ensure_market_data", _no_ingest)
-
-
-def _async(value):
-    # 简单 awaitable 包装
-    class _A:
-        def __await__(self):
-            if False:
-                yield
-            return value
-
-    return _A()
 
 
 def _run_screener_run(client: TestClient, resp_json: dict) -> dict:

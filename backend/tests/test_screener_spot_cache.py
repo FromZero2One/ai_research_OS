@@ -1,130 +1,77 @@
-"""全市场快照交易日缓存单测 — 同一交易日第二次 run 直接复用，不重新拉取。"""
+"""选股读取本地快照（market.stock_snapshot）单测 — 不再实时抓外网/Redis 缓存。"""
 
 from __future__ import annotations
 
-import pytest
-
-pytestmark = pytest.mark.fast
+import datetime as dt
 
 import pytest
 
-import screener.screening as screening
-
-SPOT = [
-    {"ticker": "600519", "name": "贵州茅台", "price": 1500.0, "turnover": 0.3, "market_cap": 1.88e12},
-]
+from core.exceptions import DataSourceError
+from market.snapshot import upsert_stock_snapshot
+from screener.screening import fetch_market_spot
 
 
-class FakeCache:
-    """内存版 cache 接口（对齐 core.cache 的 get/set 语义）。"""
+async def test_empty_snapshot_raises_with_daily_update_guidance(test_session):
+    with pytest.raises(DataSourceError) as exc:
+        await fetch_market_spot(test_session)
 
-    def __init__(self):
-        self.store: dict[str, str] = {}
-        self.set_calls: list[tuple[str, str, int]] = []
-
-    async def get(self, key: str) -> str | None:
-        return self.store.get(key)
-
-    async def set(self, key: str, value: str, ttl: int | None = None) -> None:
-        self.store[key] = value
-        self.set_calls.append((key, value, ttl or 0))
+    msg = str(exc.value)
+    assert "market.stock_snapshot" in msg
+    assert "行情日更" in msg
+    assert "/api/v1/scheduler/run/market_data_update" in msg
 
 
-@pytest.fixture
-def cache(monkeypatch):
-    c = FakeCache()
-    monkeypatch.setattr(screening, "_get_cache", lambda: c)
-    return c
+async def test_returns_latest_trade_date_rows_sorted_with_fields(test_session):
+    await upsert_stock_snapshot(
+        test_session,
+        dt.date(2026, 12, 15),
+        [
+            {
+                "ticker": "000001",
+                "name": "平安银行",
+                "price": 10.5,
+                "turnover": 1.2,
+                "market_cap": 2e11,
+                "float_market_cap": 1.8e11,
+            }
+        ],
+    )
+    await upsert_stock_snapshot(
+        test_session,
+        dt.date(2026, 12, 16),
+        [
+            {
+                "ticker": "600519",
+                "name": "贵州茅台",
+                "price": 1500.0,
+                "turnover": 0.3,
+                "market_cap": 1.88e12,
+                "float_market_cap": 1.88e12,
+            },
+            {
+                "ticker": "300750",
+                "name": "宁德时代",
+                "price": 200.0,
+                "turnover": 1.0,
+                "market_cap": 8.8e11,
+                "float_market_cap": 7.5e11,
+            },
+        ],
+    )
+    await test_session.flush()
 
+    rows, asof = await fetch_market_spot(test_session)
 
-class TestSpotCache:
-    async def test_second_call_same_day_uses_cache(self, cache, monkeypatch):
-        """同交易日第二次调用命中缓存：fetch 只执行一次。"""
-        calls = 0
-
-        async def _fetch():
-            nonlocal calls
-            calls += 1
-            return list(SPOT)
-
-        monkeypatch.setattr(screening, "_fetch_market_spot_raw", _fetch)
-
-        first = await screening.fetch_market_spot()
-        second = await screening.fetch_market_spot()
-
-        assert calls == 1
-        assert second == first == SPOT
-
-    async def test_cache_payload_roundtrip(self, cache, monkeypatch):
-        """缓存 payload 序列化/反序列化后数据一致（含 None 字段）。"""
-        rows = [{"ticker": "600519", "name": "贵州茅台", "price": 1500.0,
-                 "turnover": None, "market_cap": None}]
-
-        async def _fetch():
-            return rows
-
-        monkeypatch.setattr(screening, "_fetch_market_spot_raw", _fetch)
-
-        first = await screening.fetch_market_spot()
-        second = await screening.fetch_market_spot()
-        assert second == first
-        assert second[0]["turnover"] is None
-
-    async def test_corrupted_cache_falls_back_to_fetch(self, cache, monkeypatch):
-        """缓存内容损坏时静默回源，不抛异常。"""
-        calls = 0
-
-        async def _fetch():
-            nonlocal calls
-            calls += 1
-            return list(SPOT)
-
-        monkeypatch.setattr(screening, "_fetch_market_spot_raw", _fetch)
-        # 预置一个损坏的缓存值（fetch_market_spot 计算出同 key）
-        key = screening._spot_cache_key()
-        cache.store[key] = "not-json{{"
-
-        out = await screening.fetch_market_spot()
-        assert calls == 1
-        assert out == SPOT
-
-    async def test_cache_failure_does_not_break_fetch(self, monkeypatch):
-        """Redis 故障时降级为直接拉取（缓存是加分项）。"""
-
-        class BrokenCache:
-            async def get(self, key):
-                raise ConnectionError("redis down")
-
-            async def set(self, key, value, ttl=None):
-                raise ConnectionError("redis down")
-
-        monkeypatch.setattr(screening, "_get_cache", lambda: BrokenCache())
-        calls = 0
-
-        async def _fetch():
-            nonlocal calls
-            calls += 1
-            return list(SPOT)
-
-        monkeypatch.setattr(screening, "_fetch_market_spot_raw", _fetch)
-
-        out = await screening.fetch_market_spot()
-        assert calls == 1
-        assert out == SPOT
-
-    async def test_force_refresh_bypasses_cache(self, cache, monkeypatch):
-        """force_refresh=True 跳过读缓存但仍回写。"""
-        calls = 0
-
-        async def _fetch():
-            nonlocal calls
-            calls += 1
-            return list(SPOT)
-
-        monkeypatch.setattr(screening, "_fetch_market_spot_raw", _fetch)
-
-        await screening.fetch_market_spot()
-        second = await screening.fetch_market_spot(force_refresh=True)
-
-        assert calls == 2
-        assert second == SPOT
+    assert asof == dt.date(2026, 12, 16)
+    assert [r["ticker"] for r in rows] == ["300750", "600519"]
+    by_ticker = {r["ticker"]: r for r in rows}
+    assert by_ticker["600519"] == {
+        "ticker": "600519",
+        "name": "贵州茅台",
+        "price": 1500.0,
+        "turnover": 0.3,
+        "market_cap": 1.88e12,
+        "float_market_cap": 1.88e12,
+        "data_asof": "2026-12-16",
+    }
+    assert by_ticker["300750"]["float_market_cap"] == 7.5e11

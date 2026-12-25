@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import datetime as dt
+
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,8 +27,8 @@ SPOT = [
 def screener_env(monkeypatch):
     """mock 全市场快照（无 LLM 桩 — 运行链路已零 LLM）。"""
 
-    async def _spot():
-        return SPOT
+    async def _spot(db=None):
+        return SPOT, dt.date(2026, 12, 15)
 
     monkeypatch.setattr("screener.screening.fetch_market_spot", _spot)
 

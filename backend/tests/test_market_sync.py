@@ -5,12 +5,13 @@ from __future__ import annotations
 import datetime as dt
 import faulthandler
 import types
+from pathlib import Path
 
 import pytest
 from sqlalchemy import select
 
 import pipeline.market_sync as ms
-from market.models import DataFreshness, StockPrice
+from market.models import DataFreshness, IngestRun, StockPrice, StockSnapshot
 from pipeline.market_sync import market_data_update
 
 # The snapshot fetch + index-date fetch hit Sina over HTTP — never in tests.
@@ -66,7 +67,8 @@ class _FakeClient:
     def __init__(self, index_text: str, snapshot_row: str | None = None):
         self._index_text = index_text
         self._snapshot_row = snapshot_row or (
-            '{"code":"600519","open":10.0,"high":11.0,"low":9.5,"trade":10.8,"volume":1000}'
+            '{"code":"600519","name":"贵州茅台","open":10.0,"high":11.0,"low":9.5,"trade":10.8,'
+            '"volume":1000,"turnoverratio":0.5,"nmc":10000,"mktcap":20000}'
         )
         self.snapshot_calls = 0
 
@@ -184,10 +186,10 @@ async def test_bulk_upsert_chunks_large_snapshot(test_session):
     await test_session.commit()
     assert written == 4000
     count = (
-        await test_session.execute(
-            select(StockPrice).where(StockPrice.date == target)
-        )
-    ).scalars().all()
+        (await test_session.execute(select(StockPrice).where(StockPrice.date == target)))
+        .scalars()
+        .all()
+    )
     assert len(count) == 4000
 
     # 同日重跑幂等（不产生重复行，更新字段）
@@ -196,18 +198,12 @@ async def test_bulk_upsert_chunks_large_snapshot(test_session):
     await test_session.commit()
     test_session.expire_all()
     row_count = len(
-        (
-            await test_session.execute(
-                select(StockPrice.id).where(StockPrice.date == target)
-            )
-        ).all()
+        (await test_session.execute(select(StockPrice.id).where(StockPrice.date == target))).all()
     )
     assert row_count == 4000
     updated_close = (
         await test_session.execute(
-            select(StockPrice.close).where(
-                StockPrice.date == target, StockPrice.ticker == "600000"
-            )
+            select(StockPrice.close).where(StockPrice.date == target, StockPrice.ticker == "600000")
         )
     ).scalar_one()
     assert updated_close == 10.8
@@ -481,6 +477,30 @@ async def test_fetch_snapshot_derives_outstanding_share_from_nmc():
     assert rows[0]["outstanding_share"] == pytest.approx(13500 * 1e4 / 10.8)
 
 
+async def test_fetch_snapshot_parses_snapshot_fields_and_units():
+    """快照扩展字段：name / turnover=turnoverratio / 市值万元×1e4 → 元。"""
+
+    class _Client:
+        async def get(self, url, params=None):
+            page = (params or {}).get("page", 1)
+            body = (
+                '[{"code":"600519","name":" 贵州茅台 ","open":"10.0","high":"11.0",'
+                '"low":"9.5","trade":"10.8","volume":"1000","turnoverratio":"0.53",'
+                '"nmc":13500,"mktcap":13560}]'
+                if page == 1
+                else "[]"
+            )
+            return _FakeResponse(body)
+
+    rows = await ms._fetch_snapshot(_Client())
+
+    row = rows[0]
+    assert row["name"] == "贵州茅台"
+    assert row["turnover"] == pytest.approx(0.53)
+    assert row["market_cap"] == pytest.approx(13560 * 1e4)
+    assert row["float_market_cap"] == pytest.approx(13500 * 1e4)
+
+
 async def _market_freshness(session) -> DataFreshness | None:
     return (
         await session.execute(
@@ -645,6 +665,104 @@ async def test_incomplete_snapshot_skipped(test_session, monkeypatch):
     assert row is not None
     assert row.status == "error"
     assert "incomplete_snapshot" in (row.error_message or "")
+
+
+async def test_contract_rejected_snapshot_not_published(test_session, monkeypatch):
+    """契约拒绝（关键字段覆盖率过低）：不写价表/快照表，记 rejected 与 freshness error。"""
+    await _seed_stale_normal_bars(test_session)
+
+    async def _bad_rows(client):
+        return [{"ticker": "600519", "close": 10.8}]
+
+    monkeypatch.setattr(ms, "_fetch_snapshot", _bad_rows)
+
+    result, _ = await _run_update(monkeypatch, "2026-11-30", test_session)
+
+    assert result["status"] == "skipped"
+    assert result["reason"] == "contract_rejected"
+    target = dt.date(2026, 11, 30)
+    prices = (
+        (await test_session.execute(select(StockPrice).where(StockPrice.date == target)))
+        .scalars()
+        .all()
+    )
+    assert prices == []
+    snaps = (
+        (
+            await test_session.execute(
+                select(StockSnapshot).where(StockSnapshot.trade_date == target)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert snaps == []
+    fresh = await _market_freshness(test_session)
+    assert fresh is not None
+    assert fresh.status == "error"
+    assert "contract_rejected" in (fresh.error_message or "")
+    assert "覆盖率过低" in (fresh.error_message or "")
+    runs = (
+        (
+            await test_session.execute(
+                select(IngestRun).where(IngestRun.dataset == "market_snapshot")
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(runs) == 1
+    assert runs[0].status == "rejected"
+    assert "覆盖率过低" in (runs[0].error_message or "")
+    assert runs[0].file_path is not None
+    assert Path(runs[0].file_path).is_file()
+
+
+async def test_ok_update_writes_snapshot_and_ingest_run(test_session, monkeypatch):
+    """日更成功：同一事务写 stock_snapshot，并记 ingest_runs(ok) + 原始文件。"""
+    await _seed_stale_normal_bars(test_session)
+
+    result, _ = await _run_update(monkeypatch, "2026-11-30", test_session)
+
+    assert result["status"] == "ok"
+    target = dt.date(2026, 11, 30)
+    snaps = (
+        (
+            await test_session.execute(
+                select(StockSnapshot).where(StockSnapshot.trade_date == target)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(snaps) == 1
+    snap = snaps[0]
+    assert snap.ticker == "600519"
+    assert snap.name == "贵州茅台"
+    assert snap.price == pytest.approx(10.8)
+    assert snap.turnover == pytest.approx(0.5)
+    assert snap.market_cap == pytest.approx(20000 * 1e4)
+    assert snap.float_market_cap == pytest.approx(10000 * 1e4)
+    assert snap.source == "sina"
+
+    runs = (
+        (
+            await test_session.execute(
+                select(IngestRun).where(IngestRun.dataset == "market_snapshot")
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(runs) == 1
+    run = runs[0]
+    assert run.source == "sina"
+    assert run.status == "ok"
+    assert run.row_count == 1
+    assert run.trade_date == target
+    assert run.file_path is not None
+    assert Path(run.file_path).is_file()
+    assert run.content_hash is not None
 
 
 async def test_same_day_rerun_corrects_existing_bar(test_session, monkeypatch):

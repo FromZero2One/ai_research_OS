@@ -1,4 +1,4 @@
-"""确定性初筛单测 — 规则求值（纯函数）+ 快照采集（mock akshare）。"""
+"""确定性初筛单测 — 规则求值（纯函数）。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import pytest
 from market.domain import FinancialMetricEntry
 from screener.screening import (
     evaluate_quant_rules,
-    fetch_market_spot,
     rank_candidates,
     score_candidate,
 )
@@ -101,62 +100,6 @@ class TestScoreAndRank:
     def test_rank_truncates(self):
         cands = [{**_c(str(i)), "score": 0.1, "market_cap": float(i)} for i in range(10)]
         assert len(rank_candidates(cands, limit=3)) == 3
-
-
-class TestFetchMarketSpot:
-    async def test_parse_ok(self, monkeypatch):
-        import json
-
-        sample = [
-            {
-                "ticker": "600519",
-                "name": "贵州茅台",
-                "price": 1500.5,
-                "turnover": 0.32,
-                "market_cap": 1.88e12,
-                "float_market_cap": 1.50e12,
-            }
-        ]
-        monkeypatch.setattr(
-            "screener.screening.run_akshare",
-            lambda code, env_args=None, timeout=60: (
-                "__R__:" + json.dumps(sample, ensure_ascii=False)
-            ),
-        )
-        spot = await fetch_market_spot(force_refresh=True)
-        assert spot[0]["ticker"] == "600519"
-        assert spot[0]["price"] == 1500.5
-        assert spot[0]["market_cap"] == 1.88e12
-        assert spot[0]["float_market_cap"] == 1.50e12
-
-    async def test_dirty_numeric_becomes_none(self, monkeypatch):
-        """akshare 对停牌股返回 '-' / NaN → 数值字段清洗为 None（走缺数据路径）。"""
-        import json
-
-        sample = [
-            {
-                "ticker": "000001",
-                "name": "平安银行",
-                "price": "-",
-                "turnover": None,
-                "market_cap": "NaN",
-            }
-        ]
-        monkeypatch.setattr(
-            "screener.screening.run_akshare",
-            lambda code, env_args=None, timeout=60: "__R__:" + json.dumps(sample),
-        )
-        spot = await fetch_market_spot(force_refresh=True)
-        assert spot[0]["price"] is None
-        assert spot[0]["turnover"] is None
-        assert spot[0]["market_cap"] is None
-
-    async def test_akshare_none_raises(self, monkeypatch):
-        monkeypatch.setattr(
-            "screener.screening.run_akshare", lambda code, env_args=None, timeout=60: None
-        )
-        with pytest.raises(Exception):
-            await fetch_market_spot(force_refresh=True)
 
 
 class TestValuationRules:

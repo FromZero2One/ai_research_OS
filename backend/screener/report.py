@@ -196,7 +196,7 @@ def build_report(
     if financial_asof:
         lines.append(f"- 财务数据截至：{financial_asof}")
     if spot_taken_at:
-        lines.append(f"- 快照时间：{spot_taken_at}（新浪源，缓存命中时为缓存采集时间）")
+        lines.append(f"- 快照时间：{spot_taken_at}")
     lines.append("")
     lines.append("## 推荐列表")
     lines.append("")
